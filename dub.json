@@ -1,0 +1,17 @@
+{
+	"authors": [
+		"Chris Piker"
+	],
+	"copyright": "Copyright © 2023, Chris Piker",
+	"description": "Multi-mission telemetery database support",
+	"license": "Apache-2.0",
+	"name": "das2sql",
+	"targetType":"sourceLibrary",
+	"sourcePaths":["."],
+	"importPaths":["."],
+	"dependencies":{
+		"vibe-d": "*",
+		"das2": {"version":"*", "path":"../deps/das2D"}
+	},
+	"excludedSourceFiles":["scripts/*", "test/*"]
+}
