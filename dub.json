@@ -11,7 +11,7 @@
 	"importPaths":["."],
 	"dependencies":{
 		"vibe-d": "*",
-		"das2": {"version":"*", "path":"../deps/das2D"}
+		"das2": {"version":"*", "path":"../das2D"}
 	},
 	"excludedSourceFiles":["scripts/*", "test/*"]
 }

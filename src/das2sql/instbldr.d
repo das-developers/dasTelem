@@ -1,6 +1,6 @@
 /++ Generic channelized instrument data reader, might not work for everything +/
 
-module tracers.l1.trinst;
+module das2sql.instbldr;
 
 import std.algorithm: canFind;
 import std.array:     Appender;
@@ -12,15 +12,6 @@ import std.string:    toUpper;
 
 import das2.log:      debugf, warnf, errorf;
 import das2.producer: StreamFmt;
-
-import tracers.cmdline:    CleanLogger, Logger;
-import tracers.l0.packet:  L0Row, NOT_SEGMENTED, SegState;
-import tracers.l0.telemdb: Answer, Connection, Row, QueryParams, as, rangify;
-//import tracers.l1.common;
-import tracers.l1.decode;
-import tracers.l1.encode;
-
-enum MAX_SEGMENTS = 16;
 
 /* ************************************************************************* */
 

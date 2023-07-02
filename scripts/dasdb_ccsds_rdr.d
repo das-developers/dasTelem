@@ -22,10 +22,9 @@ import std.string:    join, split, startsWith, strip, toLower, toUpper;
 import das2.log:      loglevel, infof, errorf;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
-
-import tracers.cmdline;
-import tracers.l0.packet;
-import tracers.l0.telemdb;
+import das2.producer:  getRdrOpts;
+import das2sql.ccsds;
+import das2sql.dbutil;
 
 /* ************************************************************************ */
 
