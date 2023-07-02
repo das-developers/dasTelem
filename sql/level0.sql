@@ -1,0 +1,549 @@
+-- Basic packet telemetry database structure.  Run this as the postgres user.
+-- 
+-- Create with the SQL statement: 
+--
+--   create database [YOUR_DB] with encoding='UTF8';   
+--
+-- or the command line:
+--
+--   createdb -U postgres -h localhost -E UTF8 [YOUR_DB]
+--
+-- Then load via: 
+--
+--   psql -U postgres -d [YOUR_DB] -h localhost -1 -f [YOUR_DB]
+--
+-- The -1 is important as it makes the load a single transaction
+--
+-- This file provides basic user roles, time and model number handling, and
+-- a listing of CCSDS APIDs.  The companion file, level1.sql, provides higher
+-- level concepts such as data streams and channels.
+
+-- Permissions and Roles ------------------------------------------------------
+-- There are basically to levels of access/permissions
+--
+--  1. DB admin (postgres) can create structure
+--  2. telem_rw can write to input tables (and create tables)
+--  3. telem_ro can select from tables
+--  4. public can't do anything.
+--
+do $do$
+begin
+	if not exists (
+		select from pg_catalog.pg_roles where rolname = 'telem_rw'
+	) then
+		create role telem_rw;  -- not a login role
+	end if;
+end
+$do$;
+
+do $do$
+begin
+	if not exists (
+		select from pg_catalog.pg_roles where rolname = 'telem_ro'
+	) then
+		create role telem_ro;  -- not a login role
+	end if;
+end
+$do$;
+
+do $do$
+begin
+	if not exists (
+		select from pg_catalog.pg_roles where rolname = 'soc_logger'
+	) then
+		create user soc_logger;  -- This *is* a login role
+	end if;
+end
+$do$;
+
+do $do$
+begin
+	if not exists (
+		select from pg_catalog.pg_roles where rolname = 'soc_reader'
+	) then
+		create user soc_reader;  -- This *is* a login role
+	end if;
+end
+$do$;
+
+
+grant telem_ro to soc_logger;
+grant telem_ro to soc_reader;
+
+grant telem_rw to soc_logger;
+
+-- Shutdown other postgres accounts not in the read-only or read-write groups
+revoke all on schema public from public;
+alter default privileges revoke create on schemas from public;
+alter default privileges revoke execute on functions from public;
+
+-- Grant RO role the ability to list tables, functions, etc in the public schema
+grant usage on schema public to telem_ro;
+
+-- Grant RO role the ability to select data from all existing public tables
+grant select on all tables in schema public to telem_ro;
+
+-- Grant the RO role the ability to select data from any new tables that may
+-- be created (and new tables will be created)
+alter default privileges in schema public grant select on tables to telem_ro;
+
+-- IMPORTANT:  
+--   RW user role is defined below, *after* support tables are created
+
+-- Grant the RO role the ability to create temporary tables for intermediate
+-- query results
+grant temporary on database tracers_tlm to telem_ro;
+
+--alter default privileges grant usage on types to telem_ro;
+
+--NOTE: Example of Setting usage for user defined datatypes, if ever needed
+--alter default privileges grant usage on types to telem_ro;
+
+-- Get the current roles for a user (why is this not already in PostgreSQL?)
+create or replace function roles(suser name default '') 
+	returns table(rolname name) 
+as $do$
+begin
+	if length(suser) = 0 then
+	   return query select pg_roles.rolname as rolname from pg_roles
+		       where pg_has_role(current_user,oid,'member');
+	else
+		return query select pg_roles.rolname as rolname from pg_roles
+		       where pg_has_role(suser,oid,'member');
+	end if;
+end;
+$do$ language plpgsql;
+
+-- anyone can see thier own roles, but can't view others (aka no-arg version grant)
+grant execute on function roles(name) to telem_ro;
+
+
+-- Instrument Types ------------------------------------------------------- --
+create table inst_t(
+	instrument varchar(16) not null primary key,
+	title text not null,
+	institution text,
+	tech_name text,
+	tech_email text,
+	sci_name text,
+	sci_email text
+);
+
+
+-- CCSDS AppIDs ----------------------------------------------------------- --
+
+create table apid_t(
+	apid smallint not null primary key,
+	instrument varchar(16) not null references inst_t (instrument) on update cascade,
+	title text -- Title for this data
+);
+
+comment on table apid_t is 'Listing the defined CCSDS App IDs with descriptions';
+
+-- Packet tables ---------------------------------------------------------- --
+
+create table model_t ( 
+	instrument varchar(16) not null,
+	mtoken   varchar(3) not null,
+	model    smallint not null check (model > 0 and model <= 15),
+	label    text not null,
+	info text not null,
+	
+	foreign key(instrument) references inst_t(instrument),
+	primary key (instrument, model)
+
+);
+
+comment on table model_t is
+'Relates embeddable instrument serial numbers to human readable mnemonics.';
+
+-- Assemblies ------------------------------------------------------------- --
+
+-- Often you want to know what sets of instruments were connected at the
+-- same time.  That is the purpose of the assembly table.  It relates 
+-- groups of instruments and a CDPU to a platform.
+--
+-- The most important assemblies are Tracers-A and Tracers-B, but we won't
+-- know those until mission simulation.
+create table assembly_t (
+	host varchar(12) not null,
+	ttbeg  bigint not null,
+	ttend  bigint,
+	cdpu  varchar(3), -- All may be null since not all instruments 
+	ace   varchar(3), -- are always attached.
+	aci   varchar(3),
+	efi   varchar(3),
+	mag   varchar(3),
+	msc   varchar(3),
+	magic varchar(3),
+	notes text,
+	primary key (host, ttbeg)
+);
+
+comment on table assembly_t is 
+'A record of which hardware instances are on which spacecraft at which time.
+This can be used to set the model number';
+
+create or replace function trig_assembly() returns trigger 
+as $do$
+declare
+	rtup RECORD;
+	old_end bigint;
+	new_end bigint;
+begin
+	for rtup in
+		select * from assembly_t where
+			cdpu = NEW.cdpu or ace = NEW.ace or aci = NEW.aci
+			or efi = NEW.efi or mag = NEW.mag or msc = NEW.msc
+			or magic = NEW.magic
+		order by ttbeg
+	loop
+		-- check for null begin times
+		if NEW.ttbeg is null then
+			raise exception 'NEW ttbeg can not be null';
+		end if;
+
+		-- Assmue null end times run VERY far into the future
+		if rtup.ttend is null then
+			old_end = 2951350269184000000;  -- A 90th birthday
+		else
+			old_end = rtup.ttend;
+		end if;
+		if NEW.ttend is null then
+			new_end = 2951350269184000000;  -- A 90th birthday
+		else
+			new_end = NEW.ttend;
+		end if;
+
+		-- Check for overlaps
+		raise notice 'new time (%,%) old time (%,%)', NEW.ttbeg, NEW.ttend, rtup.ttbeg, rtup.ttend;
+		if NEW.ttBeg < old_end and new_end > rtup.ttbeg then
+			raise exception 
+				'An instrument model is already part of another assembly starting at % (%)',
+				rtup.ttbeg, from_tt2k(rtup.ttbeg);
+			return null;
+		end if;
+	end loop;
+
+	return NEW;
+end;
+$do$ language plpgsql;
+
+create trigger trig_assembly before insert or update on assembly_t
+	for each row execute function trig_assembly();
+
+-- Here is an example L0 instrument data table. These are created, typically
+-- by the soc_logger using the "security definer" function makel0table().
+--
+-- create table l0msc_sim_x242_t (
+--   tt2k bigint not null primary key,
+--   slew bigint not null default 0,
+--   segno smallint default null,
+--   mtime timestamp without time zone default( now() at time zone(''utc'')),
+--   crc int not null,
+--   source text check(char_length(source) < 48) not null,
+--   packet bytea not null
+-- );
+
+-- Determine the name of any L0 table ----------------------------------------
+--
+-- This version expects an explicit model token, the other version can determine
+-- the model token from the model id.
+
+create or replace function l0table(nApid int, sModel text) 
+	returns text 
+as $do$
+declare
+	sInst  text;
+	nModel smallint;
+begin
+	select instrument into sInst from apid_t where apid_t.apid = nApid;
+	if not found then 
+		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
+	end if;
+
+	select model into nModel from model_t where 
+		model_t.instrument = sInst and model_t.mtoken = lower(sModel);
+	if not found then
+		raise exception 'Model % is not defined for instrument % ', sModel, sInst;
+	end if;
+
+	return 'l0'||lower(sInst)||'_'||lower(sModel)||'_x'||to_hex(nApid)||'_t';
+end;
+$do$ language plpgsql;
+
+grant execute on function l0table(int, text) to telem_ro;
+
+-- Determine the name of a flight or flatsat L0 table ------------------------
+--
+-- For data after a particular date (aka satellite assembly), the model becames
+-- locked to the platform ID.  Get the table name for that model.  Also tell me
+-- How long this table is good for.
+
+create or replace function l0table(nApid int, nModel int)
+	returns text
+as $do$
+declare
+	sInst text;
+	sModel text;
+	sTable text;
+begin
+	select instrument into sInst from apid_t where apid_t.apid = nApid;
+	if not found then 
+		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
+	end if;
+
+	select mtoken into sModel from model_t where
+		model_t.instrument = sInst and model_t.model = nModel::smallint;
+	if not found then
+		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
+	end if;
+
+	return 'l0'||lower(sInst)||'_'||lower(sModel)||'_x'||to_hex(nApid)||'_t';
+end;
+$do$ language plpgsql;
+
+grant execute on function l0table(int, int) to telem_ro;
+
+-- Get an L0 table name, only if it exists -----------------------------------
+--
+-- These are identical to l0table but returns null if table does not exist
+--
+create or replace function getl0table(nApid int, sModel text)
+	returns text
+as $do$
+declare
+	sTable text;
+	nCount int;
+begin
+	select into sTable l0table(nApid, sModel);
+	select into nCount count(*) from information_schema.tables 
+	   where table_schema = 'public' and table_name = sTable;
+
+	if nCount != 1 then
+		return null;
+	else
+		return sTable;
+	end if;
+end;	   
+$do$ language plpgsql;
+
+grant execute on function getl0table(int, text) to telem_ro;
+
+-- Get an L0 table Name, creating it if does not exist -----------------------
+--
+-- This is a major security aspect of the database.  RW users can create
+-- l0 tables, but only via this function.
+--
+create or replace function makel0table(nApid int, sModel text) 
+	returns text 
+	security definer
+as $do$
+declare
+	sTable text;
+	sCheck text;
+begin
+
+	select l0table into sTable from l0table(nApid, sModel);
+	if not found then
+		raise exception 
+			'Could not determine L0 table for APID % and Model %s',
+			nApid, sModel;
+	end if;
+
+	-- Now create the table if it doesn't exist
+	select table_name into sCheck from information_schema.tables 
+		where table_schema = 'public' and table_name = sTable limit 1;
+
+	if not found then
+		execute format(
+'create table %I ('
+'  tt2k bigint not null primary key,'
+'  slew bigint not null default 0,'
+'  segno smallint default null,'
+'  mtime timestamp without time zone default( now() at time zone(''utc'')),'
+'  crc int not null,'
+'  source text check(char_length(source) < 48) not null,'
+'  packet bytea not null'
+')', sTable);
+
+		-- Allow the read-write role to insert and update these data, but not
+		-- delete them.
+		execute format('grant insert,update on %I to telem_rw;', sTable);
+		
+	end if;
+
+	return sTable;
+end;
+$do$ language plpgsql;
+
+grant execute on function makel0table(int, text) to telem_rw;
+
+create or replace function makel0table(nApid int, nModel int)
+	returns text
+	security definer
+as $do$
+declare
+	sInst text;
+	sModel text;
+	sTable text;
+begin
+	select instrument into sInst from apid_t where apid_t.apid = nApid;
+	if not found then 
+		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
+	end if;
+
+	select mtoken into sModel from model_t where
+		model_t.instrument = sInst and model_t.model = nModel::smallint;
+	if not found then
+		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
+	end if;
+
+	-- Redirect to the other version
+	sTable = makel0table(nApid, sModel);
+
+	return sTable;
+end;
+$do$ language plpgsql;
+
+grant execute on function makel0table(int, int) to telem_rw;
+
+-- Time Handling ---------------------------------------------------------- --
+
+create table time_seg_t (
+	posix_0 int not null primary key,
+	tt2k_0  bigint not null,
+	utc_0 text not null
+);
+
+comment on table time_seg_t is 
+'Piecewise linear tanslation of POSIX seconds to TT2000 nanoseconds with assumed
+constant slope.  Does not work well for times before 1972-01-01 since the TT to
+UTC mapping did not use discrete leap seconds before that time.';
+
+grant select on time_seg_t to telem_ro;
+
+create or replace function from_tt2k(tt2k bigint) returns timestamp as
+$do$
+declare
+	dBillion double precision;
+	nBillion bigint;
+	dUnix double precision;
+	rec record;
+	tt_first bigint;
+	ts timestamp;
+begin
+	dBillion = 1e9::double precision;
+	nBillion = 1e9::bigint;
+	for rec in
+		-- Last item in table is NOT a leapsecond don't consult it
+		select * from time_seg_t where posix_0 != 0 order by posix_0 desc
+	loop
+		if tt2k >= rec.tt2k_0 then
+			dUnix = ((tt2k - rec.tt2k_0)/dBillion) + rec.posix_0;
+			ts = to_timestamp(dUnix) at time zone 'utc';
+			return ts;
+		-- Less then the base time, make sure it's not the previous leapsecond
+		elsif tt2k >= (rec.tt2k_0 - nBillion) then
+			raise exception 'No corresponding timestamp value for leapsecond at TT2000 %', tt2k;
+		end if;
+	end loop;
+
+	select into tt_first min(tt2k_0) from time_seg_t;
+	dUnix =  (tt2k - tt_first)/dBillion;
+	ts = to_timestamp(dUnix) at time zone 'utc';
+	return ts;
+end;
+$do$ language plpgsql;
+
+grant execute on function from_tt2k(bigint) to telem_ro;
+
+comment on function from_tt2k(bigint) is 
+'Convert from TT2000 nanoseconds since the epoch to a timestamp.  Note
+that the actual leapsecond themselves have no representation in a 
+timestamp and so since 1970-01-01 there are 29 individual seconds that
+will not convert, though the vast majority of times are representable
+as a timestamp.';
+
+create or replace function to_tt2k(ts timestamp) returns bigint as
+$do$
+declare
+	rec record;
+	dUnix double precision;
+	dBillion double precision;
+	tt_first bigint;
+	tt2k bigint;
+begin
+	dUnix = extract (epoch from ts);
+	dBillion = 1e9::double precision;
+
+	for rec in 
+		select * from time_seg_t order by posix_0 desc
+	loop
+		if dUnix >= rec.posix_0 then
+			tt2k = ((dUnix - rec.posix_0)*dBillion)::bigint + rec.tt2k_0;
+			return tt2k;
+		end if;
+	end loop;
+
+	select into tt_first min(tt2k_0) from time_seg_t;
+	tt2k = dUnix*dBil::bigint + tt_first;
+	return tt2k;
+end;
+$do$ language plpgsql;
+
+comment on function to_tt2k(timestamp) is 
+	'Given a timestamp without a time zone, convert to nanoseconds since
+	2000-01-01 11:58:55.816.  Note that timestamps in PostgreSQL are only
+	have microseconds precision so the resulting tt2k has an uncertianty
+	of +/- 500 nanoseconds.';
+
+grant execute on function to_tt2k(timestamp) to telem_ro;
+
+-- ------------------------------------------------------------------------ --
+-- L0 Structural data follow                                                --
+-- ------------------------------------------------------------------------ --
+
+-- TT2000 Conversions ----------------------------------------------------- --
+
+insert into time_seg_t (posix_0, tt2k_0, utc_0) values 
+	(1483228800,  536500869184000000, '2017-01-01'),
+	(1435708800,  488980868184000000, '2015-07-01'),
+	(1341100800,  394372867184000000, '2012-07-01'),
+	(1230768000,  284040066184000000, '2009-01-01'),
+	(1136073600,  189345665184000000, '2006-01-01'),
+	( 915148800,  -31579135816000000, '1999-01-01'),
+	( 867715200,  -79012736816000000, '1997-07-01'),
+	( 820454400, -126273537816000000, '1996-01-01'),
+	( 773020800, -173707138816000000, '1994-07-01'),
+	( 741484800, -205243139816000000, '1993-07-01'),
+	( 709948800, -236779140816000000, '1992-07-01'),
+	( 662688000, -284039941816000000, '1991-01-01'),
+	( 631152000, -315575942816000000, '1990-01-01'),
+	( 567993600, -378734343816000000, '1988-01-01'),
+	( 489024000, -457703944816000000, '1985-07-01'),
+	( 425865600, -520862345816000000, '1983-07-01'),
+	( 394329600, -552398346816000000, '1982-07-01'),
+	( 362793600, -583934347816000000, '1981-07-01'),
+	( 315532800, -631195148816000000, '1980-01-01'),
+	( 283996800, -662731149816000000, '1979-01-01'),
+	( 252460800, -694267150816000000, '1978-01-01'),
+	( 220924800, -725803151816000000, '1977-01-01'),
+	( 189302400, -757425552816000000, '1976-01-01'),
+	( 157766400, -788961553816000000, '1975-01-01'),
+	( 126230400, -820497554816000000, '1974-01-01'),
+	(  94694400, -852033555816000000, '1973-01-01'),
+	(  78796800, -867931156816000000, '1972-07-01'),
+	(  63072000, -883655957816000000, '1972-01-01'),
+	
+	-- Warning: Mapping is not linear for dates below Jan. 1st, 1972. but we're
+	-- pretending it is. The actual TT2000 value for 1970-01-01 is listed here, 
+	-- but those seconds don't have a slope of 1e9 with tt2000 seconds, so we're
+	-- going to patch in a linear version since there are no mission times
+	-- during 1970-01-01 but we do need to be able to handle that date due to
+	-- errors in the posix time field for some I&T packets.
+	--(       0, -946727959814622001, '1970-01-01')
+
+	(         0, -946727958816000000, '1970-01-01')
+;
+

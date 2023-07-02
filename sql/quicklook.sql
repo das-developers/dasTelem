@@ -1,0 +1,87 @@
+-- Quicklook calibration
+
+drop table if exists cal_t;
+
+-- ------------------------------------------------------------------------- --
+
+create table cal_t (
+	instrument varchar(5) not null,
+	model varchar(3),
+	dataset varchar(16) not null,
+	param varchar(32) not null,
+	use varchar(16) not null default 'center',
+	physdim varchar(32) not null default '',
+	caltype varchar(16) not null check(caltype in ('poly','map')),
+	caldata text[][] not null,
+	units text not null,
+	valtype varchar(8) not null check (valtype in ('bool','int','unit','real','string','datetime')),
+
+	extsrc text,
+	extdate date,
+
+	foreign key (instrument, dataset, param, use) references 
+		var_t (instrument, dataset, param, use) on delete no action 
+		on update cascade,
+
+	unique(instrument, model, dataset, param, use)
+);
+
+comment on table cal_t is
+'Provide a quicklook calibration for a single param
+in a single dataset in a single instrument. Notice
+that the value type of a param can change due to
+calibration.';
+
+comment on column cal_t.extsrc is 
+'External source of the calibration information,
+preferrably a docid number or nextcloud link.';
+
+comment on column cal_t.extdate is
+'The date on which the calibration information 
+was copied out of the external source.';
+
+create or replace function trig_cal() returns trigger
+as $do$
+declare
+	sMid varchar(3);
+	nComp smallint;
+	nNewComp int;
+begin
+
+	-- Non null model numbers must exists for this instrument
+	if NEW.model is not null then
+		select mtoken into sMid from model_t where 
+			mtoken = NEW.model and instrument = NEW.instrument;
+		if not found then
+			raise exception 'Instrument % model % not found in model_t', 
+				NEW.model, NEW.instrument;
+		end if;
+	end if;
+
+	-- Check that caldata has 1 outer dimension, or that
+	-- it has the same number of dimensions as parameter
+	-- components
+	if NEW.caldata is not null then
+		select comps into nComp from var_t where
+			instrument = NEW.instrument and dataset = NEW.dataset and
+			param = NEW.param and use = NEW.use;
+		if not found then
+			raise exception 'Corresponding parameter not found for calibration';
+		end if;
+
+		nNewComp = array_length(NEW.caldata, 1);
+		if ((nNewComp <> 1) and (nComp <> nNewComp)) then
+			raise exception 
+			'For parameter %, caldata array outer size is neither number of components (%), or 1',
+			NEW.param, nComp
+			;
+		end if;
+
+	end if;
+
+	return NEW;
+end
+$do$ language plpgsql;
+
+create trigger trig_cal before insert or update on cal_t
+	for each row execute function trig_cal();
