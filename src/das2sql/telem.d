@@ -1,6 +1,6 @@
 /+ Utilities for interacting with the Tracers Telemetry database +/
 
-module tracers.l0.telemdb;
+module das2sql.telem;
 
 import core.time:     dur;
 import std.algorithm: all, canFind, copy, countUntil, canFind, map;
@@ -16,6 +16,10 @@ import std.stdio:     stderr, stdout;
 import std.string:    chompPrefix, representation, indexOf, split, strip, 
                       toLower, toUpper, tr;
 import std.typecons:  Tuple, tuple;
+
+import das2.log:      errorf;
+
+import das2sql.ccsds;
 
 public import dpq2:  Answer, Connection, ResponseException, PGbytea,
                      QueryParams, Result, Row, as, rangify;
@@ -118,30 +122,6 @@ ushort[] apidsByInst(ref Connection conn, string sInst, string[] pStreams = [])
 	return pRet;
 }
 
-// TrInst + ModelId -> (sTok)
-
-/++ Get a dictionary of all model tokens in the database
- +
- + Returns:
- +    An associative where each key is made up of:
- +       TrInst << 8 | ModelId
- +    and the values are the 
- +/
-string[ushort] getModelToks(ref Connection pConn){
-
-	string[ushort] mRet;
-
-	string sQuery = 
-		"select instrument, mid, mtoken from model_t order by insturment, mid;";
-
-	foreach(row; pConn.exec(sQuery).rangify()){
-		ubyte uInst = cast(ubyte) instByName(row[0].as!string);
-		ubyte uMid  = row[1].as!ubyte;
-		mRet[uInst << 8 | uMid] = row[2].as!string;
-	}
-	return mRet;
-}
-
 /++ Print instrument models in a way that's useful for command line programs +/
 
 int listModels(ref Connection pConn, string sInst)
@@ -175,7 +155,7 @@ int listModels(ref Connection pConn, string sInst)
 }
 
 /++ Print assemblies in a way that's useful for command line programs +/
-int listAssemblies(ref Logger pLog, ref Connection pConn /* var name is nuts */)
+int listAssemblies(ref Connection pConn /* var name is nuts */)
 {
 	QueryParams p;
 	int nAssem = 0;
@@ -272,422 +252,6 @@ string _getL0Table(ref Connection conn, ushort uAppId, char[3] aModel){
 	}
 }
 
-
-/++ Assigning packets to tables.
- + 
- + Matches Assemblies to the platform bits in each packet to pick models numbers.
- + Each packet carries an APID and a platform ID.  These are used to route the packets
- +
- +   PlatFormID = packet.platform
- +   AppID      = packet.apid
- +
- + The basic idea is the assmebly gives the model ID via:
- +
- +   ModelID =  Assemblies[  PlatFormID   ].modelId( AppID )
- +
- + and the model ID can be used to get the table name via:
- +
- +   TableName = makeL0Table( AppID, ModelID )
- +
- + The PlatFormID 3 is special, it signals embedded platform numbers and the lookup
- + above is short circuited:
- +
- +   AppID = packet.apid
- +   ModelID = packet.model
- +
- + which is then used as before to get the tablename
- +
- +  TableName = makeL0Table( AppId, ModelId)
- +
- + The actual assemblies that map to the different platform IDs are set by the aAsm
- + table supplied to the constructor.  This is most commonly used for Assembly 0 to set
- + all model numbers via the command line, with the invocation of:
- +
- +   tracers.l0.block.pkReader()  with setAsmId = 0
- +
- + to squash whatever random platform ID was set by the hardware that day.
- +/
-
-class PktRouter{
-private:
-	Logger _log;
-	bool _embedded;
-	Assembly _assem;
-	bool _mkTables;
-	string[uint] _mTbls;  // Keys are [model] [apid] or'ed together
-	                      //          19 - 16 15 - 0 
-
-	uint[] _pWarn;        // Track complaints: Values are platform << 16 | apid
-
-public:
-	this(ref Logger pLog, bool embedded, Assembly assem, bool mkTables){
-		_assem = assem;
-		_embedded = embedded;
-		_log = pLog;
-		_mkTables = mkTables;
-	}
-
-	/++ Maps input packet index values to database table strings. 
-	 + 
-	 + Packets with no home are assigned to the table '_drop'
-	 +/
-	ulong[][string] route(ref Connection pConn, GsePkt[] pPkts){
-
-		ulong[][string] mTables;
-		uint[] pBadKey;
-
-		mTables["_drop"] = new ulong[0]; // dynamic, but empty, array
-	
-		foreach(iPkt, ref gse; pPkts){
-		
-			// Read embedded models, or look them up.  Embedded platforms
-			// require platform to be 3.
-			ubyte uModel;
-			if(_embedded){
-				uModel = gse.pkt.model;
-				if(gse.pkt.platform != 3){
-					mTables["_drop"] ~= iPkt;
-					if(!_pWarn.canFind(gse.pkt.apid)){
-						_log.error(format!(
-							"Expected embedded platform ID of 3 for AppID 0x%03X data"
-						)(gse.pkt.apid));
-
-						_pWarn ~= (gse.pkt.platform << 16) | gse.pkt.apid;
-					}
-				}
-			}
-			else{
-				// TODO: Assert for flight data that models are 0
-				uModel = _assem.modelId(gse.pkt.apid);
-			}
-
-			// Model 0 is always invalid
-			if(uModel == 0){
-				mTables["_drop"] ~= iPkt;
-				if(!_pWarn.canFind(gse.pkt.apid)){
-					_log.error(format!(
-						"Could not determine the model for AppID 0x%03X data"
-					)(gse.pkt.apid));
-
-					_pWarn ~= (gse.pkt.platform << 16) | gse.pkt.apid;
-				}
-			}
-
-			// Get the table name if we haven't already
-			uint uKey =  (uModel << 16) | gse.pkt.apid;
-			if(pBadKey.canFind(uKey)){
-				mTables["_drop"] ~= iPkt;
-			}
-			else{
-				try{
-					if(!(uKey in _mTbls)){
-						QueryParams p;
-						// Actually make new tables if requested, other wise just get names
-						if(_mkTables){
-							p.sqlCommand = "select makel0table($1, $2);";
-						}
-						else
-							p.sqlCommand = "select l0table($1, $2);";
-							
-						p.argsVariadic(cast(int)gse.pkt.apid, cast(int)uModel);
-						immutable Answer tbl = pConn.execParams(p);
-						_mTbls[uKey] = tbl[0][0].as!string;
-
-						if(_mkTables){
-							_log.infof(
-								"Created new table for APID x%03x, Model %02d: %s", 
-								gse.pkt.apid, uModel, _mTbls[uKey]
-							);
-						}
-					}
-
-					// Add packet index under the correct table name
-					string sTableName = _mTbls[uKey];
-					mTables[sTableName] ~= iPkt;
-				}
-				catch(ResponseException ex){
-					_log.error(ex.msg);
-					mTables["_drop"] ~= iPkt;
-					pBadKey ~= uKey;
-				}
-			}
-		}
-
-		return mTables;
-	}
-}
-
-/+ Format a single row of an L0 telemetry table in PG binary format.
- +
- + Returns:
- +    A non-empty byte slice if the packet could be successfully parsed, an
- +    An empty byte slice if problems arose.
- +/
-
-ubyte[] _formatRow(Logger log, ubyte[] pRowBuf, ref GsePkt gse)
-{
-
-	// Row items are: tt2k, segno, source, crc, packet (so 5)
-	enum NUM_FIELDS = 5;
-	try{
-
-		size_t iOffset = 0;
-		pRowBuf[].write!(short, BE)(NUM_FIELDS, &iOffset);  // 5 fields
-
-		pRowBuf[].write!(int,   BE)(long.sizeof, &iOffset);  // tt2k
-		pRowBuf[].write!(long,  BE)(gse.ttCal, &iOffset);
-
-		if(gse.segno > NOT_SEGMENTED){    // ... and remember how to find basetime
-			pRowBuf[].write!(int,BE)(short.sizeof, &iOffset);
-			pRowBuf[].write!(short,BE)(gse.segno, &iOffset);
-		}
-		else{
-			pRowBuf[].write!(int,BE)(-1, &iOffset);
-		}
-
-		// upto 48 bytes of source file name
-		ubyte[] src = gse.source.representation;
-		int iNull = to!int(src.countUntil(0));
-		if((iNull < 0)||(iNull > 48)) iNull = 48;
-		src.length = iNull;
-
-		pRowBuf[].write!(int,BE)(iNull, &iOffset);
-		pRowBuf[iOffset..iOffset + iNull] = src;
-		iOffset += iNull;
-		
-		int nCrc;
-		if(gse.hasCrc) nCrc = gse.expectCrc;
-		else           nCrc = gse.crc();
-		pRowBuf[].write!(int,   BE)(int.sizeof, &iOffset);    // CRC
-		pRowBuf[].write!(int,  BE)(nCrc, &iOffset);
-
-		ubyte[] data = gse.pkt.bytes;
-		pRowBuf[].write!(int,   BE)(cast(int)(data.length), &iOffset);
-
-		pRowBuf[iOffset..iOffset + data.length] = data;
-		iOffset += data.length;
-
-		ubyte[] aValid = pRowBuf[0..iOffset];
-		return aValid;
-	}
-	catch(PktDataException e){
-		log.errorf("Dropping packet because: %s", e.msg);
-		return [];
-	}
-}
-
-// Copy in packets.  For unsegmented packets this is just an atomic
-// operation.  For segmented packets, the segment numbers must be 
-// calculated first.
-// Returns:  The number copied in and then the number dropped
-
-Tuple!(size_t, size_t) _copyInPkts(
-	Logger log, ref Connection conn, GsePkt[] pPkts, PktRouter pRouter
-){
-	
-	// max buffer size is:
-	//
-	//    19 bytes for header +                            19
-	//     2 bytes for num of fields (5) +                  2
-	//     4 bytes for length + 8 bytes for tt2k +         12
-	//     4 bytes for length + 2 bytes for segno +         6
-	//     4 bytes for length + X bytes for source +        5 - 52
-	//     4 bytes for length + 4 bytes for crc             6
-	//     4 bytes for length + PKT_MAX bytes for packet +  4 + PKT_MAX
-	//
-	//  101 + PKT_MAX  (round off to 112 extra bytes)
-	//  
-	ubyte [MAX_PKT_SZ + 112] aRowBuf;
-
-	aRowBuf[11..20] = 0x00;
-
-	if(pPkts.length == 0) return tuple(0uL,0uL);
-	ulong[][string] mTblToPkts = pRouter.route(conn, pPkts);
-
-	// Okay all our tables now exist, for each key in mTblToPkts do a copy in.
-	// If that fails, fall back to an insert or update
-
-	ubyte[19] aHdr;
-	//                P    G    C    O    P    Y   \n  255   \r   \n   \0
-	aHdr[0..11] = [0x50,0x47,0x43,0x4F,0x50,0x59,0x0A,0xFF,0x0D,0x0A,0x00];
-	aHdr[11..19] = 0x00;
-	ubyte[2] aFooter;
-	aFooter[].write!(short, BE)(-1, 0);
-
-	size_t uDropped = 0;
-	size_t uTotalSent = 0;
-
-	foreach(sTable; mTblToPkts.byKey())  // For each table
-	{
-		if(sTable == "_drop"){
-			uDropped += mTblToPkts[sTable].length;
-			continue;
-		}
-
-		try{
-			size_t uTblPkts = 0;
-			// The fast path
-			string sQuery = format!(
-				"COPY %s (tt2k, segno, source, crc, packet) FROM STDIN WITH (FORMAT binary)"
-			)(sTable);
-			stderr.writeln(sQuery);
-			conn.exec(sQuery);
-
-			conn.putCopyData(aHdr);          // Send the header
-			//aHdr[].copy(stdout.lockingBinaryWriter);
-
-			foreach(i; mTblToPkts[sTable]){ // Send the tuples that match this table
-				ubyte[] aRow = _formatRow(log, aRowBuf, pPkts[i]);
-				if(aRow.length > 0){
-					conn.putCopyData(aRow);
-					//aRow.copy(stdout.lockingBinaryWriter);
-					++uTblPkts;
-				}
-			}
-
-			conn.putCopyData(aFooter);     // Send the footer
-			//aFooter[].copy(stdout.lockingBinaryWriter);
-			conn.putCopyEnd();             // I'm done
-			uTotalSent += uTblPkts;
-		}
-		catch(ResponseException e)
-		{
-			// The slow path
-			log.infof(
-				"Fast binary copy failed:\n   %s\n   Falling back to slower serial insert", 
-				e.msg[6..$].strip().tr("\n"," ")
-			);
-			
-			size_t uTblPkts = 0;
-
-			QueryParams p;
-			p.sqlCommand = format!(
-				"insert into %s (tt2k, segno, source, crc, packet) "~
-				"values ($1, $2, $3, $4, $5) on conflict(tt2k) do update set "~
-				"segno = EXCLUDED.segno, source = EXCLUDED.source,"~
-				"crc = EXCLUDED.crc, packet = EXCLUDED.packet;"
-			)(sTable);
-
-			foreach(i; mTblToPkts[sTable]){ // send all packets that match this table
-				
-				long tt2k = pPkts[i].ttCal;
-				int iNull = to!int(pPkts[i].source[].countUntil('\0'));
-				if(iNull < 0) iNull = 48;
-				string sSource = cast(immutable)(pPkts[i].source[0 .. iNull]);
-				int nCrc;
-				if(pPkts[i].hasCrc)
-					nCrc = pPkts[i].expectCrc;
-				else
-					nCrc = pPkts[i].crc(); // Calculated it at this point if non existant
-				try{
-					p.argsVariadic(
-						pPkts[i].ttCal, pPkts[i].segno, sSource, nCrc, 
-						pPkts[i].pkt.bytes.idup
-					);
-					conn.execParams(p);
-					++uTblPkts;
-				}
-				catch(PktDataException e){
-					log.errorf("Dropping packet because: %s", e.msg);
-				}
-			}
-			uTotalSent += uTblPkts;
-			
-			break;
-		}
-	}
-	return tuple(uTotalSent, uDropped);
-}
-
-/++ Use postgresql binary copy-in to upload many packets at a time
- + 
- + WARNING: This function temporarily reads the entire given packet range
- +   into RAM.  To limit memory usage use the .chunks range algorithm
- +   on any given packet source.
- +
- + Params:
- +   rrPkts  = A range of ranges of GsePkt structures
- +
- +   conn    = The database connection object reference
- +
- +   bEmbedded = Assume the correct platform and models in the stream. This
- +          This is almost never the case unless tis_10file_fix or similar
- +          has been run on the data.
- +
- +   assem   = Model assignments to use instead of embedded values
- +
- +   uReserve = The size of the packet buffer (measure in packets) allocated
- +              on the heap for faster processing.
- +
- + Returns: A tuple of the number of packets copied into the database and the
- +   number dropped.
- +/
-Tuple!(size_t, size_t) batchCopyIn(RoRoP)(
-	RoRoP rrPkts, ref Logger log, ref Connection conn, bool bEmbedded,
-	Assembly assem, size_t uReserve
-)
-	//if(isInputRange!RoRoP && is(ElementType!(ElementType!RoRoP) == CcsdsPkt))
-{
-
-	GsePkt[] pPkts;      // A dynamic packet array with pre-allocated memory
-	pPkts.reserve(uReserve);
-
-	// Get a list of tables to use based off the platform, apid & packet time
-	PktRouter pRouter = new PktRouter(log, bEmbedded, assem, true);
-
-	size_t uInserted = 0, uDropped = 0;
-	foreach(rPkts; rrPkts){
-		pPkts.length = 0;
-
-		foreach(pkt; rPkts)
-			pPkts ~= [pkt];
-		
-		auto tOneIter = _copyInPkts(log, conn, pPkts, pRouter);
-		uInserted += tOneIter[0];
-		uDropped  += tOneIter[1];
-	}
-
-	return tuple(uInserted, uDropped);
-}
-
-
-/++ Dry-run of batchCopyIn(), doesn't call insert, just reports to stdout +/
-Tuple!(size_t, size_t) batchDryRun(RoRoP)(
-	RoRoP rrPkts, ref Logger log, ref Connection conn, bool bEmbedded, 
-	Assembly assem, size_t uReserve
-){
-	GsePkt[] pPkts;      // A dynamic packet array with pre-allocated memory
-	pPkts.reserve(uReserve);
-
-	// Get a list of tables to use based off the platform, apid & packet time
-	PktRouter pRouter = new PktRouter(log, bEmbedded, assem, false);
-
-	size_t uToSend = 0, uToDrop = 0;
-	foreach(rPkts; rrPkts){
-		pPkts.length = 0;
-
-		foreach(pkt; rPkts)
-			pPkts ~= [pkt];
-		
-		ulong[][string] mTblToPkts = pRouter.route(conn, pPkts);
-
-		foreach(sTable; mTblToPkts.byKey())  // For each table
-		{
-			if(sTable == "_drop"){
-				uToDrop += mTblToPkts[sTable].length;
-				continue;
-			}
-
-			log.info(format!"%s <-- Would have copied in %d packets"(
-				sTable, mTblToPkts[sTable].length
-			));
-			uToSend += mTblToPkts[sTable].length;
-		}
-	}
-
-	return tuple(uToSend, uToDrop);
-}
-
 /* ************************************************************************ */
 /* Database Output */
 
@@ -721,8 +285,6 @@ struct L0DbReader
 	ushort[16] _aApid;
 	ushort _validApid;
 	
-	Logger _log;
-
 	// Side effects: Can set empty
 	void _issueQuery(long ttBeg, long ttEnd)
 	{
@@ -762,8 +324,8 @@ struct L0DbReader
 		p.sqlCommand = sQuery;  // TODO make this a params version
 
 		stderr.writefln("INFO:  Sending Query:\n%s", sQuery);
-		//Logger log = new CleanLogger(stderr);
-		//log.infof("Sending:\n%s", _query);
+		
+		//infof("Sending:\n%s", _query);
 
 		_cConn.sendQueryParams(p);
 		_cConn.setSingleRowMode();
@@ -878,12 +440,10 @@ struct L0DbReader
 		_ttHighest = -946727959814622001L;  // 1970-01-01
 		_ttLimit   = ttEnd;     
 
-		//_log = new CleanLogger(stderr);
 		for(int i = 0; i < pApid.length; ++i){ 
 			_aApid[i] = pApid[i];
 			if(i == 15) break;
 		}
-
 
 		_validApid = to!ushort(pApid.length);
 		_row.mtok = aModel;

@@ -1,0 +1,66 @@
+# ############################################################################
+# Platform Variables
+
+#DC=dmd -m64 -g -d
+#INCS=-I$(INST_INC)
+#DEFS=-version=Dpq2_Static
+
+# ########################################################################## #
+# What I'm building
+
+BINS=dasdb_l0meta dasdb_ccsds_rdr tt2k_utc
+
+# ########################################################################## #
+# File Patterns
+
+BUILD_BINS=$(patsubst %, $(BD)/%, $(BINS))
+INST_BINS=$(patsubst %, $(INST_NAT_BIN)/%, $(BINS))
+
+# ########################################################################## #
+# Pattern Rules
+
+$(INST_NAT_BIN)/%:$(BD)/%
+	install -D -m 775 $< $@
+
+$(INST_NAT_BIN)/%.sh:scripts/%.sh
+	install -D -m 775 $< $@	
+
+$(BD)/%:scripts/%.d
+	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single $<
+	mv $(subst .d,,$< )$@
+
+# $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
+
+# ########################################################################## #
+# Explicit Rules
+
+.PHONY: test
+
+build: $(BD) $(BUILD_BINS)
+
+vars:
+	echo "$(PROGS)"
+	echo "$(INST_BINS)"
+
+install: $(INST_BINS)
+
+$(BD):
+	@if [ ! -e "$(BD)" ]; then mkdir $(BD); fi
+
+# Test basic operations, but don't change anything in the database
+test: $(BUILD_BINS)
+	@echo "Dry-Run Test"
+	$(BD)/tis_l0file_import -n -t -y -M cdpu_fm1 test/20230504_160811.ccsds143
+	
+# Install a small amount of LVPS data to make sure it works
+init: $(BUILD_DINS)
+	@echo "Real LVPS Test"
+	$(BD)/tis_l0file_import -n -y -M cdpu_fm1 test/20230504_160811.ccsds143
+
+clean:
+	rm -f -r $(BD)
+	
+distclean:
+	rm -f -r $(BD)
+
+

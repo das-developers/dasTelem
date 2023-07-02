@@ -15,15 +15,12 @@ import std.string:    split, startsWith, strip, toLower;
 import std.system:    Endian;
 import std.traits:    EnumMembers;
 
+import das2.log:      warnf;
 import das2.units:    UNIT_T1970, UNIT_TT2000;
 import das2.time:     DasTime;
 
-import tracers.cmdline:  CleanLogger, Logger, warningf;
-
 alias BE = Endian.bigEndian;
 alias LE = Endian.littleEndian;
-
-enum EnumSize(E) = EnumMembers!E.length;
 
 
 /* ************************************************************************ */
@@ -237,53 +234,12 @@ struct CcsdsPkt {
 		return us & 0x3FFF;
 	}
 
-	@property ubyte model(){ return (data[13] >> 2)&0xF; }
-
-	@property void model(ubyte hw_inst){
-		data[13] &= (128+64+2+1);                 // bits 7,6,        1, 0
-		data[13] |= (hw_inst << 2) & (32+16+8+4); // bits     5,4,3,2,
-	}
-
-	@property string instName(){
-		ushort id = apid();
-		if((0x100 <= id)&&(id < 0x200)) return "cdpu";
-		if((0x200 <= id)&&(id < 0x220)) return "magic";
-		if((0x220 <= id)&&(id < 0x240)) return "mag";
-		if((0x240 <= id)&&(id < 0x260)) return "msc";
-		if((0x260 <= id)&&(id < 0x280)) return "efi";
-		if((0x280 <= id)&&(id < 0x2A0)) return "aci";
-		if((0x2A0 <= id)&&(id < 0x2C0)) return "ace";
-		return "UNK";
-	}
-
-	@property TrInst instrument(){
-		ushort _apid = apid();
-		if((0x100 <= _apid)&&(_apid < 0x200)) return TrInst.CDPU;
-		if((0x200 <= _apid)&&(_apid < 0x220)) return TrInst.MAGIC;
-		if((0x220 <= _apid)&&(_apid < 0x240)) return TrInst.MAG;
-		if((0x240 <= _apid)&&(_apid < 0x260)) return TrInst.MSC;
-		if((0x260 <= _apid)&&(_apid < 0x280)) return TrInst.EFI;
-		if((0x280 <= _apid)&&(_apid < 0x2A0)) return TrInst.ACI;
-		if((0x2A0 <= _apid)&&(_apid < 0x2C0)) return TrInst.ACE;
-
-		return TrInst.INVALID;
-	}
-
-	/++ The insturment ID + model ID OR'ed into a lookup key +/
-	@property ushort modelKey(){
-		ubyte uMod = (data[13] >> 2)&0xF;
-		ubyte uInst = cast(ubyte)instrument();
-		return (uInst << 8) | uMod;
-	}
-
 	@property ubyte platform(){  return (data[13] &0x3);     }
 
 	@property void platform(ubyte platId){
 		data[13] &= 128+64+32+16+8+4;  // bits 7,6,5,4,3,2
 		data[13] |= platId & (2+1);    // bits            ,1,0
 	}
-
-	@property bool isFlight(){ return false; }  // Add check against launch date here!
 
 	@property string platName(){
 		ushort id = platform();
@@ -294,6 +250,8 @@ struct CcsdsPkt {
 		return "UNK";
 	}
 
+
+	// TODO: This are all specific Time encoding mechanisims, generalized them
 	@property int unixTime(){ 
 		int sec = data[6..10].readAs!(int, BE);
 		return sec;
@@ -337,43 +295,7 @@ struct CcsdsPkt {
 /* ************************************************************************ */
 /* Level 0 input and output atomic data units (packets) */
 
-enum GSEPKT_SRC_LEN = 48;
 enum NOT_SEGMENTED = -1;  // Used for unsegmented data
-
-/++ An CCSDS packet along with minor input metadata +/
-struct GsePkt {
-	/++ The calibrated tt2000 time assigned to this packet +/
-	long  ttCal;
-
-	/++ The segment number assigned to this packet -1 = N/A +/
-	short segno      = NOT_SEGMENTED; 
-
-	/++ There is an expected CRC value for this packet +/
-	bool  hasCrc     = false;
-
-	/++ The expected CRC value +/
-	ushort expectCrc = 0;
-
-	/++ The original datafile (or remote IP) from which the packet came +/
-	char[GSEPKT_SRC_LEN] source = '\0'; 
-
-	/++ The offset in the source where the packet was read +/
-	long   offset = -1;
-
-	/++ The packet itself +/
-	CcsdsPkt pkt;
-
-	/++ Get the packet's Spacecraft Event Time as UTC string
-	 +
-	 + Return string does not include the 'Z' suffix since ALL spaceflight
-	 + event times are ALWAYS in UTC.
-	 +/
-	string utc(){
-		DasTime dt = UNIT_TT2000.toTime(ttCal);
-		return dt.isoc(6);
-	}
-
-}
 
 /+ A level 0 packet along with minor output metadata +/
 struct L0Pkt{
@@ -406,12 +328,7 @@ struct L0Pkt{
 
 	// Checking packet contents
 	@property int expectCkSum(){return crc; }
-
-	int checkSum(){ 
-		ushort uCRC = getCrc(ITF_SYNC[], 0xFFFF);
-		uCRC = getCrc(pkt.bytes(), uCRC);
-		return to!int(uCRC);
-	}
+	int checkSum(){ return 0; }
 
 	// Converting to UTC?
 	@property bool hasTt2k(){ return true; }

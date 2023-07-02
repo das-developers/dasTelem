@@ -1,9 +1,9 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-   name "tis_l0db_meta"
-   dependency "l0tracers" version="*" path=".."
-   dependency "dpq2" version="*" path="../../deps/dpq2"
-   dependency "das2" version="*" path="../../deps/das2D"
+   name "dasdb_l0meta"
+   dependency "dpq2" version="*" path="../../dpq2"
+   dependency "das2" version="*" path="../../das2D"
+   dependency "das2sql" version="*" path="../"
    subConfiguration "dpq2" "static"
    subConfiguration "das2" "spice"
 +/
@@ -11,12 +11,12 @@
 import std.format: format;
 import std.stdio:  File, stdout, stderr;
 
+import das2.log:   loglevel, infof;
 import das2.time:  DasTime;
 import das2.units: UNIT_TT2000;
+import das2.producer: getCmdOpts;
 
-import tracers.cmdline:    Logger, CleanLogger, getCmdOpts;
-import tracers.l0.telemdb: Connection, QueryParams, addPassword, as, 
-                           batchCopyIn, rangify;
+import das2sql.telem: Connection, QueryParams, addPassword, as, rangify;
 
 enum string DEF_CONN = "postgresql://soc_logger@localhost/tracers_tlm";
 
@@ -60,12 +60,10 @@ int main(string[] aArgs)
 		are less likely to know about shell redirection directives.", &sOutPath
 	)) return 13;
 
-	Logger log = new CleanLogger(stderr, sLevel);
-
 	// Connect to the database
 	string sConnWithPass = addPassword(sDbConn);
 	Connection conn = new Connection(sConnWithPass);
-	log.infof("Connecting to %s", sConnWithPass);
+	infof("Connecting to %s", sConnWithPass);
 	scope(failure) destroy(conn);
 
 	DasTime dtNow = DasTime("now");

@@ -22,7 +22,8 @@ import std.string:    join, split, startsWith, strip, toLower, toUpper;
 import das2.log:      loglevel, infof, errorf;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
-import das2.producer:  getRdrOpts;
+import das2.producer:  getCmdOpts;
+
 import das2sql.ccsds;
 import das2sql.dbutil;
 
