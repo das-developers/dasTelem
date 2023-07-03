@@ -2,7 +2,7 @@
  +
  + 
  +/
-module tracers.l1.encode;
+module dastelem.encode;
 
 import std.algorithm: canFind, map, maxElement;
 import std.array:     Appender;

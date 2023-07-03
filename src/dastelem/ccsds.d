@@ -1,5 +1,5 @@
 /+ Packet utilities for TIS data +/
-module das2sql.ccsds;
+module dastelem.ccsds;
 
 import core.stdc.string: strlen;
 

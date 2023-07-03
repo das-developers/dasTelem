@@ -1,6 +1,6 @@
 /++ Generic channelized instrument data reader, might not work for everything +/
 
-module das2sql.instbldr;
+module dastelem.instbldr;
 
 import std.algorithm: canFind;
 import std.array:     Appender;

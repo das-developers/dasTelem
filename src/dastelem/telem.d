@@ -1,6 +1,6 @@
 /+ Utilities for interacting with the Tracers Telemetry database +/
 
-module das2sql.telem;
+module dastelem.telem;
 
 import core.time:     dur;
 import std.algorithm: all, canFind, copy, countUntil, canFind, map;

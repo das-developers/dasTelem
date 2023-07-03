@@ -1,12 +1,9 @@
 /++ Tracer L0 packet decoder that understands L1 coordinates. +/
-module tracers.l1.decode;
+module dastelem.decode;
 
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
-
-import tracers.l0.telemdb: as, Row;
-import tracers.l0.packet: L0Pkt;
 
 import das2.log:      warnf;
 import das2.units:    Units, UNIT_DIMENSIONLESS;
