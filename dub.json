@@ -5,7 +5,7 @@
 	"copyright": "Copyright © 2023, Chris Piker",
 	"description": "Multi-mission telemetery database support",
 	"license": "Apache-2.0",
-	"name": "das2sql",
+	"name": "dastelem",
 	"targetType":"sourceLibrary",
 	"sourcePaths":["."],
 	"importPaths":["."],

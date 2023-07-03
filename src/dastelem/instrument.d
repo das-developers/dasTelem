@@ -1,6 +1,6 @@
 /++ Generic channelized instrument data reader, might not work for everything +/
 
-module dastelem.instbldr;
+module dastelem.instrument;
 
 import std.algorithm: canFind;
 import std.array:     Appender;

@@ -8,7 +8,7 @@
 # ########################################################################## #
 # What I'm building
 
-BINS=dasdb_l0meta dasdb_ccsds_rdr tt2k_utc
+BINS=dasdb_lv0_meta dasdb_lv0_reader dasdb_lv1_reader tt2k_utc
 
 # ########################################################################## #
 # File Patterns

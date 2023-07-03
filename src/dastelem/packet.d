@@ -1,5 +1,5 @@
 /+ Packet utilities for TIS data +/
-module dastelem.ccsds;
+module dastelem.packet;
 
 import core.stdc.string: strlen;
 

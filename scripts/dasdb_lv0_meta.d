@@ -1,24 +1,23 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-   name "dasdb_l0meta"
+   name "dasdb_lv0_meta"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "das2" version="*" path="../../das2D"
-   dependency "das2sql" version="*" path="../"
+   dependency "dastelem" version="*" path="../"
    subConfiguration "dpq2" "static"
    subConfiguration "das2" "spice"
 +/
 
 import std.format: format;
 import std.stdio:  File, stdout, stderr;
+import std.process: environment;
 
 import das2.log:   loglevel, infof;
 import das2.time:  DasTime;
 import das2.units: UNIT_TT2000;
 import das2.producer: getCmdOpts;
 
-import das2sql.telem: Connection, QueryParams, addPassword, as, rangify;
-
-enum string DEF_CONN = "postgresql://soc_logger@localhost/tracers_tlm";
+import dastelem.dbase: Connection, QueryParams, addPassword, as, rangify;
 
 /* ************************************************************************ */
 
@@ -26,7 +25,9 @@ int main(string[] aArgs)
 {
 	string sLevel;
 	string sOutPath;
-	string sDbConn = DEF_CONN;
+	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
+	if("DASTELEM" in environment)
+		sDbConn = environment["DASTELEM"];
 
 	if(! getCmdOpts(aArgs,
 		"tis_l0db_meta",  // prog name
@@ -44,7 +45,12 @@ int main(string[] aArgs)
 		the output stream.  By default information is sent to the standard
 		output stream unless the -o option is used to select an output file.",
 
-		"Author: Chris Piker <chris-piker@uiowa.edu>", // footer
+		"ENVIRONMENT\v
+		DASTELEM - Sets default PostgreSQL connection string, may still be
+		overridden using the -d option.\v
+		\v
+		AUTHOR\v
+		Chris Piker <chris-piker@uiowa.edu>", // footer
 
 		// arguments
 		"level|l",
@@ -52,7 +58,7 @@ int main(string[] aArgs)
 		Defaults to info.", &sLevel,
 
 		"database|d",
-		"A postgres connection string.  Defaults to \""~DEF_CONN~"\"",
+		"A postgres connection string.  Defaults to \""~sDbConn~"\"",
 		&sDbConn,
 
 		"output|o",
@@ -70,7 +76,7 @@ int main(string[] aArgs)
 
 	File fOut = sOutPath.length > 0 ? File(sOutPath, "w") : stdout;
 
-	fOut.writef("\"TRACERS META\",\"Exported\",\"%s\"\r\n", dtNow.isoc(0));
+	fOut.writef("\"DAS TELEM META\",\"Exported\",\"%s\"\r\n", dtNow.isoc(0));
 	fOut.write("\r\n\r\n"); // table separator
 	
 	QueryParams p;

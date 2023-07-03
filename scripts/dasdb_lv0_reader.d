@@ -1,10 +1,9 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-	name "tis_l0db_ccsds"
-	dependency "das2" version="*" path="../../deps/das2D"
-   dependency "dpq2" version="*" path="../../deps/dpq2"
-   dependency "vibe-d" version="*"
-   dependency "l0tracers" version="*" path=".."
+	name "dasdb_lv0_reader"
+	dependency "das2" version="*" path="../../das2D"
+   dependency "dpq2" version="*" path="../../dpq2"
+   dependency "dastelem" version="*" path="../"
    subConfiguration "das2" "spice"
    subConfiguration "dpq2" "static"
 +/
@@ -24,12 +23,10 @@ import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 import das2.producer:  getCmdOpts;
 
-import das2sql.ccsds;
-import das2sql.dbutil;
+import dastelem.packet;
+import dastelem.dbase;
 
 /* ************************************************************************ */
-
-enum string DEF_CONN = "postgresql://soc_reader@localhost/tracers_tlm";
 
 int main(string[] pArgs){
 	const string name = "tis_l0db_ccsds";
@@ -37,11 +34,13 @@ int main(string[] pArgs){
 	string sLevel = "info";
 	string sStreams;
 	string sApids;
-	string sDbConn = DEF_CONN;
-	string streamStd = "3.0";
 	bool bRealTime = false;
 	bool bAllPkts = false;
 	bool bListModels = false;
+
+	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
+	if("DASTELEM" in environment)
+		sDbConn = environment["DASTELEM"];
 	
 	if(! getCmdOpts(pArgs,
 		name, // name

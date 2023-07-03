@@ -1,12 +1,12 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 
-	name "tis_l1db_das"
-	dependency "vibe-d" version="*"
-	dependency "l0tracers" version="*" path="../../l0tracers"
+	name "dasdb_lv1_reader"
 	dependency "das2" version="*" path="../../deps/das2D"
 	dependency "dpq2" version="*" path="../../deps/dpq2"
-	dependency "l1tracers" version="*" path=".."
+   dependency "dastelem" version="*" path="../"
+   subConfiguration "das2" "spice"
+   subConfiguration "dpq2" "static"	
 
 	configuration "das3" {
 		targetName "tis_l1db_das"

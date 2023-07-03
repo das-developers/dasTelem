@@ -1,6 +1,6 @@
 /+ Utilities for interacting with the Tracers Telemetry database +/
 
-module dastelem.telem;
+module dastelem.dbase;
 
 import core.time:     dur;
 import std.algorithm: all, canFind, copy, countUntil, canFind, map;
@@ -19,7 +19,7 @@ import std.typecons:  Tuple, tuple;
 
 import das2.log:      errorf;
 
-import das2sql.ccsds;
+import dastelem.packet;
 
 public import dpq2:  Answer, Connection, ResponseException, PGbytea,
                      QueryParams, Result, Row, as, rangify;
