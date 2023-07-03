@@ -10,7 +10,7 @@
 --
 -- Then load via: 
 --
---   psql -U postgres -d [YOUR_DB] -h localhost -1 -f [YOUR_DB]
+--   psql -U postgres -d [YOUR_DB] -h localhost -1 -f level0.sql
 --
 -- The -1 is important as it makes the load a single transaction
 --
@@ -18,20 +18,42 @@
 -- a listing of CCSDS APIDs.  The companion file, level1.sql, provides higher
 -- level concepts such as data streams and channels.
 
+-- Drop any software operations tables that exist but *DO NOT* drop any 
+-- telemetry data tables!!
+
+drop table if exists cal_t;
+
+drop table if exists subcom_t;
+drop table if exists chan_t;
+drop table if exists var_t;
+drop table if exists pdprops_t;
+drop table if exists param_t;
+drop table if exists dsprops_t;
+drop table if exists dataset_t;
+drop table if exists iprops_t;
+drop table if exists mprops_t;
+
+drop table if exists time_seg_t;
+drop table if exists assembly_t;
+drop table if exists model_t;
+drop table if exists apid_t;
+drop table if exists inst_t;
+
+
 -- Permissions and Roles ------------------------------------------------------
 -- There are basically to levels of access/permissions
 --
 --  1. DB admin (postgres) can create structure
---  2. telem_rw can write to input tables (and create tables)
---  3. telem_ro can select from tables
+--  2. tlm_write can write to input tables (and create tables)
+--  3. tlm_read can select from tables
 --  4. public can't do anything.
 --
 do $do$
 begin
 	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'telem_rw'
+		select from pg_catalog.pg_roles where rolname = 'tlm_write'
 	) then
-		create role telem_rw;  -- not a login role
+		create role tlm_write;  -- not a login role
 	end if;
 end
 $do$;
@@ -39,9 +61,9 @@ $do$;
 do $do$
 begin
 	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'telem_ro'
+		select from pg_catalog.pg_roles where rolname = 'tlm_read'
 	) then
-		create role telem_ro;  -- not a login role
+		create role tlm_read;  -- not a login role
 	end if;
 end
 $do$;
@@ -49,9 +71,9 @@ $do$;
 do $do$
 begin
 	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'soc_logger'
+		select from pg_catalog.pg_roles where rolname = 'tlm_logger'
 	) then
-		create user soc_logger;  -- This *is* a login role
+		create user tlm_logger;  -- This *is* a login role
 	end if;
 end
 $do$;
@@ -59,45 +81,46 @@ $do$;
 do $do$
 begin
 	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'soc_reader'
+		select from pg_catalog.pg_roles where rolname = 'tlm_reader'
 	) then
-		create user soc_reader;  -- This *is* a login role
+		create user tlm_reader;  -- This *is* a login role
 	end if;
 end
 $do$;
 
 
-grant telem_ro to soc_logger;
-grant telem_ro to soc_reader;
+grant tlm_read to tlm_logger;
+grant tlm_read to tlm_reader;
 
-grant telem_rw to soc_logger;
+grant tlm_write to tlm_logger;
 
--- Shutdown other postgres accounts not in the read-only or read-write groups
+-- Shutdown other postgres accounts on this server that are not in the telemetry
+-- read or write group
 revoke all on schema public from public;
 alter default privileges revoke create on schemas from public;
 alter default privileges revoke execute on functions from public;
 
--- Grant RO role the ability to list tables, functions, etc in the public schema
-grant usage on schema public to telem_ro;
+-- Grant tlm_read group the ability to list tables, functions, etc in the public schema
+grant usage on schema public to tlm_read;
 
 -- Grant RO role the ability to select data from all existing public tables
-grant select on all tables in schema public to telem_ro;
+grant select on all tables in schema public to tlm_read;
 
 -- Grant the RO role the ability to select data from any new tables that may
 -- be created (and new tables will be created)
-alter default privileges in schema public grant select on tables to telem_ro;
+alter default privileges in schema public grant select on tables to tlm_read;
 
 -- IMPORTANT:  
 --   RW user role is defined below, *after* support tables are created
 
 -- Grant the RO role the ability to create temporary tables for intermediate
 -- query results
-grant temporary on database tracers_tlm to telem_ro;
+grant temporary on database tracers_tlm to tlm_read;
 
---alter default privileges grant usage on types to telem_ro;
+--alter default privileges grant usage on types to tlm_read;
 
 --NOTE: Example of Setting usage for user defined datatypes, if ever needed
---alter default privileges grant usage on types to telem_ro;
+--alter default privileges grant usage on types to tlm_read;
 
 -- Get the current roles for a user (why is this not already in PostgreSQL?)
 create or replace function roles(suser name default '') 
@@ -115,13 +138,13 @@ end;
 $do$ language plpgsql;
 
 -- anyone can see thier own roles, but can't view others (aka no-arg version grant)
-grant execute on function roles(name) to telem_ro;
+grant execute on function roles(name) to tlm_read;
 
 
 -- Instrument Types ------------------------------------------------------- --
 create table inst_t(
 	instrument varchar(16) not null primary key,
-	title text not null,
+	label text not null,
 	institution text,
 	tech_name text,
 	tech_email text,
@@ -135,7 +158,7 @@ create table inst_t(
 create table apid_t(
 	apid smallint not null primary key,
 	instrument varchar(16) not null references inst_t (instrument) on update cascade,
-	title text -- Title for this data
+	label text -- Title for this data
 );
 
 comment on table apid_t is 'Listing the defined CCSDS App IDs with descriptions';
@@ -233,7 +256,7 @@ create trigger trig_assembly before insert or update on assembly_t
 	for each row execute function trig_assembly();
 
 -- Here is an example L0 instrument data table. These are created, typically
--- by the soc_logger using the "security definer" function makel0table().
+-- by the tlm_logger using the "security definer" function makel0table().
 --
 -- create table l0msc_sim_x242_t (
 --   tt2k bigint not null primary key,
@@ -272,7 +295,7 @@ begin
 end;
 $do$ language plpgsql;
 
-grant execute on function l0table(int, text) to telem_ro;
+grant execute on function l0table(int, text) to tlm_read;
 
 -- Determine the name of a flight or flatsat L0 table ------------------------
 --
@@ -303,7 +326,7 @@ begin
 end;
 $do$ language plpgsql;
 
-grant execute on function l0table(int, int) to telem_ro;
+grant execute on function l0table(int, int) to tlm_read;
 
 -- Get an L0 table name, only if it exists -----------------------------------
 --
@@ -328,7 +351,7 @@ begin
 end;	   
 $do$ language plpgsql;
 
-grant execute on function getl0table(int, text) to telem_ro;
+grant execute on function getl0table(int, text) to tlm_read;
 
 -- Get an L0 table Name, creating it if does not exist -----------------------
 --
@@ -369,7 +392,7 @@ begin
 
 		-- Allow the read-write role to insert and update these data, but not
 		-- delete them.
-		execute format('grant insert,update on %I to telem_rw;', sTable);
+		execute format('grant insert,update on %I to tlm_write;', sTable);
 		
 	end if;
 
@@ -377,7 +400,7 @@ begin
 end;
 $do$ language plpgsql;
 
-grant execute on function makel0table(int, text) to telem_rw;
+grant execute on function makel0table(int, text) to tlm_write;
 
 create or replace function makel0table(nApid int, nModel int)
 	returns text
@@ -406,7 +429,7 @@ begin
 end;
 $do$ language plpgsql;
 
-grant execute on function makel0table(int, int) to telem_rw;
+grant execute on function makel0table(int, int) to tlm_write;
 
 -- Time Handling ---------------------------------------------------------- --
 
@@ -421,7 +444,7 @@ comment on table time_seg_t is
 constant slope.  Does not work well for times before 1972-01-01 since the TT to
 UTC mapping did not use discrete leap seconds before that time.';
 
-grant select on time_seg_t to telem_ro;
+grant select on time_seg_t to tlm_read;
 
 create or replace function from_tt2k(tt2k bigint) returns timestamp as
 $do$
@@ -456,7 +479,7 @@ begin
 end;
 $do$ language plpgsql;
 
-grant execute on function from_tt2k(bigint) to telem_ro;
+grant execute on function from_tt2k(bigint) to tlm_read;
 
 comment on function from_tt2k(bigint) is 
 'Convert from TT2000 nanoseconds since the epoch to a timestamp.  Note
@@ -498,7 +521,7 @@ comment on function to_tt2k(timestamp) is
 	have microseconds precision so the resulting tt2k has an uncertianty
 	of +/- 500 nanoseconds.';
 
-grant execute on function to_tt2k(timestamp) to telem_ro;
+grant execute on function to_tt2k(timestamp) to tlm_read;
 
 -- ------------------------------------------------------------------------ --
 -- L0 Structural data follow                                                --

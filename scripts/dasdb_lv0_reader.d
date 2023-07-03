@@ -14,6 +14,7 @@ import std.algorithm: canFind, copy, map;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
+import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout;
 import std.string:    join, split, startsWith, strip, toLower, toUpper;
@@ -74,7 +75,7 @@ int main(string[] pArgs){
 		to info.", &sLevel,
 		
 		"database|d",
-		"A postgres connection string.  Defaults to \""~DEF_CONN~"\" if not
+		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 		
 		"apids|a",
@@ -103,10 +104,11 @@ int main(string[] pArgs){
 
 	loglevel(sLevel);
 
-	if(pArgs.length < 4){
+	if(pArgs.length < 2){
 		errorf(format!(
-			"Usage: %s INST MODEL BEGIN END [opitons].  Use -h for more help."
-		)(name));
+			"Usage: %s INST MODEL BEGIN END [options].\n"~
+			"       %s -L INST\v Use -h for more help."
+		)(name, name));
 		return 13;
 	}
 
@@ -122,6 +124,14 @@ int main(string[] pArgs){
 		}
 	}
 	else{
+
+		if(pArgs.length < 4){
+			errorf(format!(
+				"Usage: %s INST MODEL BEGIN END [opitons].  Use -h for more help."
+			)(name));
+			return 13;
+		}
+
 		sModel = pArgs[2].toLower();
 		sBeg   = pArgs[3];
 		sEnd   = pArgs[4];
@@ -143,65 +153,74 @@ int main(string[] pArgs){
 
 	string[] pStreams;
 	ushort[] pApids;
+	size_t uPktsIn = 0;
+	int nRet = 0;
 	
 	infof("Connecting to %s", sDbConn);
-	Connection conn = new Connection(sDbConn);
-	scope(exit) destroy(conn);
-
-	// The -L option takes us down a whole different path, we're not even a das
-	// reader at that point
-	if(bListModels){
-		return listModels(conn, sInst);
-	}
-
 	try{
-		TrInst inst = instByName(sInst);
-		if(inst == TrInst.INVALID)
-			throw new Exception(format!"Invalid instrument name %s"(sInst));
-
-		// Get the list of AppIDs for the expected stream types, or just read
-		// a specific list.
-		if(sApids.length == 0){
-			pApids = apidsByInst(conn, sInst);
-			if(pApids.length == 0)
+		Connection conn = new Connection(sDbConn);
+		scope(exit) destroy(conn);
+	
+		// The -L option takes us down a whole different path, we're not even a das
+		// reader at that point
+		if(bListModels){
+			if((nRet = listApids(conn, sInst)) !=0) return nRet;
+			return listModels(conn, sInst);
+		}
+	
+		try{
+			if(!isInstrument(conn, sInst))
+				throw new Exception(format!"Invalid instrument name %s"(sInst));
+	
+			// Get the list of AppIDs for the expected stream types, or just read
+			// a specific list.
+			if(sApids.length == 0){
+				pApids = apidsByInst(conn, sInst);
+				if(pApids.length == 0)
+					throw new Exception(format!(
+						"No APIDS in for stream type(s) %s for instrument %s"
+					)(sStreams, sInst));
+			}
+			else{
+				pApids = _parseApids(sApids);
+				if(pApids.length == 0)
+					throw new Exception(format!"Could not parse AppIDs in argument %s"(sApids));
+			}
+	
+			if(sModel.length != 3){
 				throw new Exception(format!(
-					"No APIDS in for stream type(s) %s for instrument %s"
-				)(sStreams, sInst));
+					"Invalid model, %s.  Model abbreviations are always 3-letters "~
+					"long. Use -M "
+				)(sModel));
+			}
+			copy(sModel, aModel[0..$]);
+	
+			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
+			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
 		}
-		else{
-			pApids = _parseApids(sApids);
-			if(pApids.length == 0)
-				throw new Exception(format!"Could not parse AppIDs in argument %s"(sApids));
+		catch(Exception ex){
+			errorf(ex.toString());
+			return 13;
 		}
-
-		if(sModel.length != 3){
-			throw new Exception(format!(
-				"Invalid model, %s.  Model abbreviations are always 3-letters "~
-				"long. Use -M "
-			)(sModel));
+	
+		ubyte[] data;  // Need a place to store the lvalue during iteration
+	
+		try{
+			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
+				.tee!(_ => uPktsIn++)
+				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+				.copy(stdout.lockingBinaryWriter());
 		}
-		copy(sModel, aModel[0..$]);
-
-		ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
-		ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
+		catch(Exception ex){
+			errorf(ex.toString());
+			return 7;
+		}
 	}
-	catch(Exception ex){
-		errorf(ex.msg);
-		return 13;
-	}
-
-	size_t uPktsIn = 0;
-	ubyte[] data;  // Need a place to store the lvalue during iteration
-
-	try{
-		l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-			.tee!(_ => uPktsIn++)
-			.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
-			.copy(stdout.lockingBinaryWriter());
-	}
-	catch(Exception ex){
-		errorf(ex.msg);
-		return 7;
+	catch(ConnectionException ex){
+		errorf(format!(
+			"Could not connect to the telemetry database because:\n       %s"
+		)(ex.msg));
+		infof("Try changing your connection settings and check the pg_hba.conf file.");
 	} 
 
 	infof("%d CCSDS packets output", uPktsIn);
@@ -220,7 +239,7 @@ ushort[] _parseApids(string sApid){
 		case 4: s = s[2..$]; break;
 		default: break;
 		}
-		a ~= to!ushort(s);
+		a ~= to!ushort(s, 16); // convert as hex
 	}
 	return a;
 }

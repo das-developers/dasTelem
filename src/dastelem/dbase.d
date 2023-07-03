@@ -21,8 +21,9 @@ import das2.log:      errorf;
 
 import dastelem.packet;
 
-public import dpq2:  Answer, Connection, ResponseException, PGbytea,
-                     QueryParams, Result, Row, as, rangify;
+public import dpq2:  Answer, Connection, ResponseException, 
+                     PGbytea, QueryParams, Result, Row, as, rangify;
+public import dpq2.connection: ConnectionException;
 
 /* ************************************************************************ */
 /* Something is in the database was unexpected */
@@ -63,6 +64,16 @@ string addPassword(string sDbConn, bool bPrompt=false)
 	}
 	else
 		return sDbConn;
+}
+
+/++ Check the given string to see if it matches a defined instrument name +/
+bool isInstrument(ref Connection conn, string sInst)
+{
+	QueryParams p;
+	p.sqlCommand = "select count(*) from inst_t where instrument = $1;";
+	p.argsVariadic(sInst.toUpper());
+	long n = conn.execParams(p)[0][0].as!long;
+	return (n == 1);
 }
 
 /* ************************************************************************ */
@@ -122,6 +133,29 @@ ushort[] apidsByInst(ref Connection conn, string sInst, string[] pStreams = [])
 	return pRet;
 }
 
+/++ Print APIDs for an instrument in a way that's useful for command line programs +/
+int listApids(ref Connection pConn, string sInst){
+	int nApids = 0;
+	QueryParams p;
+
+	stderr.write( format!("%s Packet IDs:\n")(sInst.toUpper()) );	
+
+	p.sqlCommand = "select 'x'||to_hex(apid::int) as apid,label from apid_t where instrument = $1;";
+	p.argsVariadic(sInst.toUpper());
+
+	foreach(row; pConn.execParams(p).rangify()){
+		stderr.write(format!("   %s: %s\n")(row[0].as!string, row[1].as!string));
+		++nApids;
+	}
+
+	if(nApids == 0){
+		errorf(format!"%s has no listed level 0 packet IDs."(sInst.toUpper()));
+		return 6;
+	}
+
+	return 0;
+}
+
 /++ Print instrument models in a way that's useful for command line programs +/
 
 int listModels(ref Connection pConn, string sInst)
@@ -132,22 +166,20 @@ int listModels(ref Connection pConn, string sInst)
 	stderr.write(format!"%s Models:\n"(sInst.toUpper()));
 
 	p.sqlCommand = 
-		"select mtoken, mid, label, title from model_t "~
+		"select mtoken, model, label, info from model_t "~
 		"where instrument = $1 "~
-		"order by mid";
+		"order by model";
 	p.argsVariadic(sInst.toUpper());
 	
 	foreach(row; pConn.execParams(p).rangify()){
-		stderr.write(format!("   %s_%s:  MID %02d  Name %s  Info %s\n")(
+		stderr.write(format!("   %s_%s:  MID %02d  LABEL %s  INFO %s\n")(
 			sInst.toLower(), row[0].as!string, row[1].as!short, row[2].as!string,
 			row[3].as!string
 		));
 		++nModels;
 	}
 	if(!nModels){
-		stderr.write(format!(
-			"ERROR: %s has no listed hardware models.")(sInst.toUpper())
-		);
+		errorf(format!("%s has no listed hardware models.")(sInst.toUpper()));
 		return 6;
 	}
 

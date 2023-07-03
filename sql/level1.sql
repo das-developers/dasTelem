@@ -18,6 +18,8 @@
 --    because the comment display functionality in psql preserves newlines in
 --    the source.
 
+drop table if exists cal_t;
+
 drop table if exists subcom_t;
 drop table if exists chan_t;
 drop table if exists var_t;
