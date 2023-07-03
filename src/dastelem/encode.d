@@ -2,7 +2,7 @@
  +
  + 
  +/
-module dastelem.dataset;
+module dastelem.encode;
 
 import std.algorithm: canFind, map, maxElement;
 import std.array:     Appender;
@@ -16,9 +16,9 @@ import das2.log:      errorf;
 import das2.producer: PktBuf, StreamFmt, TagType, ValueType, USE_HEAP;
 import das2.units:    Units, UNIT_DIMENSIONLESS;
 
-import dastelem.dbase: as, Row;
+import dastelem.dbase: Connection, Row, as, rangify;
 
-import dastelem.channel;
+import dastelem.decode;
 
 alias rep = representation;
 

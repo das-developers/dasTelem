@@ -206,7 +206,7 @@ int main(string[] pArgs){
 		ubyte[] data;  // Need a place to store the lvalue during iteration
 	
 		try{
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
+			lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 				.tee!(_ => uPktsIn++)
 				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 				.copy(stdout.lockingBinaryWriter());

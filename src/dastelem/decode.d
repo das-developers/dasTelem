@@ -1,5 +1,5 @@
 /++ Tracer L0 packet decoder that understands L1 coordinates. +/
-module dastelem.channel;
+module dastelem.decode;
 
 import std.conv:      to;
 import std.exception: enforce;

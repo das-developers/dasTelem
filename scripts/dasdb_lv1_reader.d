@@ -2,8 +2,8 @@
 /+ dub.sdl:
 
 	name "dasdb_lv1_reader"
-	dependency "das2" version="*" path="../../deps/das2D"
-	dependency "dpq2" version="*" path="../../deps/dpq2"
+	dependency "das2" version="*" path="../../das2D"
+	dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
    subConfiguration "das2" "spice"
    subConfiguration "dpq2" "static"	
@@ -43,11 +43,9 @@ import das2.producer: Property, StreamFmt, StreamExc, getRdrOpts, flushBinWriter
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
-import tracers.l0.packet:  instByName, TrInst;
-import tracers.l0.telemdb: Answer, apidsByInst, setsByInst, Connection,
-                           QueryParams, l0DbReader, rangify, as;
-import tracers.l1:         trL0ToDas, aceL0ToDas, aciL0ToDas, efiL0ToDas, 
-                           magL0ToDas, mscL0ToDas, magicL0ToDas;
+import dastelem.dbase: Answer, Connection, QueryParams,
+                       lv0DbReader, isInstrument, apidsByInst, setsByInst;
+import dastelem.codec: dasCodec;
 
 /* Static ***************************************************************** */
 
@@ -226,8 +224,7 @@ int main(string[] argv){
 	scope(exit) destroy(conn);
 	
 	try{
-		TrInst inst = instByName(sInst);
-		if(inst == TrInst.INVALID)
+		if(!isInstrument(conn, sInst))
 			throw new Exception(format!"Invalid instrument name %s"(sInst));
 
 		// Get the output datasets for a given instrument, optionally filtered
@@ -298,54 +295,10 @@ version(das2){
 
 	// Any troubles that appear at this point should be sever errors
 	try{
-		switch(sInst){
-
-		// Let's try the generic reader for the CDPU
-		case "cdpu":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++)
-				.instL0ToDas!DASVER(conn, "cdpu", pSets, pVars, bQuicklook, iModel)
-				.flushBinWriter();
-			break;
-		case "ace":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++)
-				.aceL0ToDas!DASVER(pSets, pVars, bQuicklook, iModel)
-				.flushBinWriter();
-			break;
-		case "aci":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++)
-				.aciL0ToDas!DASVER(pSets, pVars, bQuicklook, iModel)
-				.flushBinWriter();
-			break;
-		case "efi":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++)
-				.efiL0ToDas!DASVER(pSets, pVars, bQuicklook, iModel)
-				.flushBinWriter();
-			break;
-		case "mag":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++).magL0ToDas!DASVER(pSets, pVars, bQuicklook)
-				.flushBinWriter();
-			break;
-		case "msc":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++).mscL0ToDas!DASVER(pSets, pVars, bQuicklook)
-				.flushBinWriter();
-			break;
-		case "magic":
-			l0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-				.tee!(_ => uPktsIn++).magicL0ToDas!DASVER(pSets, pVars, bQuicklook)
-				.flushBinWriter();
-			break;
-		default:
-			writeException!DASVER(
-				StreamExc.Query, format!"Unknown instrument type %s"(sInst)
-			);
-			break;
-		}
+		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
+			.tee!(_ => uPktsIn++)
+			.dasCodec!DASVER(conn, sInst, pApids, pSets, pVars, bQuicklook, iModel)
+			.flushBinWriter();
 	}
 	catch(Exception ex){
 		return writeException!DASVER(StreamExc.Server, ex.toString());

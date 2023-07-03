@@ -303,7 +303,7 @@ string _getL0Table(ref Connection conn, ushort uAppId, char[3] aModel){
  + TODO: This reader has a bug in that IF a needed table is created After
  +       the program starts it will NOT detect the new addition.
  +/
-struct L0DbReader
+struct Lv0DbReader
 {
 
 	Connection _cConn;  // connection is a class, uses reference semantics
@@ -497,9 +497,9 @@ struct L0DbReader
 
 /+ Return binary rows from one of the L0 tables +/
 
-L0DbReader l0DbReader(
+Lv0DbReader lv0DbReader(
 	Connection conn, char[3] aModel, const(ushort[]) pApid, 
 	long ttBeg, long ttEnd, bool bRealTime, bool bMonotonic = true
 ){
-	return L0DbReader(conn, aModel, pApid, ttBeg, ttEnd, bRealTime, bMonotonic);
+	return Lv0DbReader(conn, aModel, pApid, ttBeg, ttEnd, bRealTime, bMonotonic);
 }
