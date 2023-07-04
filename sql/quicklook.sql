@@ -23,6 +23,8 @@ create table cal_t (
 		var_t (instrument, dataset, param, use) on delete no action 
 		on update cascade,
 
+	foreign key (instrument, model) references model_t (instrument, model),
+
 	unique(instrument, model, dataset, param, use)
 );
 
@@ -50,8 +52,8 @@ begin
 
 	-- Non null model numbers must exists for this instrument
 	if NEW.model is not null then
-		select mtoken into sMid from model_t where 
-			mtoken = NEW.model and instrument = NEW.instrument;
+		select model into sMid from model_t where 
+			model = NEW.model and instrument = NEW.instrument;
 		if not found then
 			raise exception 'Instrument % model % not found in model_t', 
 				NEW.model, NEW.instrument;

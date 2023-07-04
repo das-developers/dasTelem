@@ -26,19 +26,18 @@ drop table if exists cal_t;
 drop table if exists subcom_t;
 drop table if exists chan_t;
 drop table if exists var_t;
-drop table if exists pdprops_t;
+drop table if exists pprop_t;
 drop table if exists param_t;
-drop table if exists dsprops_t;
+drop table if exists dprop_t;
 drop table if exists dataset_t;
-drop table if exists iprops_t;
-drop table if exists mprops_t;
-
 drop table if exists time_seg_t;
 drop table if exists assembly_t;
+drop table if exists mprop_t;
 drop table if exists model_t;
 drop table if exists apid_t;
+drop table if exists iprop_t;
 drop table if exists inst_t;
-
+drop table if exists prop_t;
 
 -- Permissions and Roles ------------------------------------------------------
 -- There are basically to levels of access/permissions
@@ -167,9 +166,9 @@ comment on table apid_t is 'Listing the defined CCSDS App IDs with descriptions'
 
 create table model_t ( 
 	instrument varchar(16) not null,
-	mtoken   varchar(3) not null,
-	model    smallint not null check (model > 0 and model <= 15),
-	label    text not null,
+	model      varchar(3) not null,
+	mid        smallint not null check (mid > 0 and mid <= 15),
+	label      text not null,
 	info text not null,
 	
 	foreign key(instrument) references inst_t(instrument),

@@ -45,7 +45,7 @@ import das2.units:    UNIT_TT2000;
 
 import dastelem.dbase: Answer, Connection, QueryParams,
                        lv0DbReader, isInstrument, apidsByInst, setsByInst;
-import dastelem.codec: dasCodec;
+import dastelem.builder: dasCodec;
 
 /* Static ***************************************************************** */
 

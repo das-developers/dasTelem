@@ -23,12 +23,13 @@ drop table if exists cal_t;
 drop table if exists subcom_t;
 drop table if exists chan_t;
 drop table if exists var_t;
-drop table if exists pdprops_t;
+drop table if exists pprop_t;
 drop table if exists param_t;
-drop table if exists dsprops_t;
+drop table if exists dprop_t;
 drop table if exists dataset_t;
-drop table if exists iprops_t;
-drop table if exists mprops_t;
+drop table if exists iprop_t;
+drop table if exists mprop_t;
+drop table if exists prop_t;
 
 -- Paramaters ("variables" in CDF) within a dataset 
 
@@ -86,7 +87,7 @@ drop table if exists mprops_t;
 
 
 -- Level one data constructs ----------------------------------------------- --
-create table mprops_t (
+create table prop_t (
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
@@ -94,11 +95,11 @@ create table mprops_t (
 	unique(pname)
 );
 
-comment on table mprops_t is 
-'Properties to attach to all streams for the mission';
+comment on table prop_t is 
+'Properties to attach to all streams for the mission project';
 
 
-create table iprops_t (
+create table iprop_t (
 	instrument varchar(5) not null references inst_t (instrument) on update cascade,
 
 	pname varchar(32) not null check(char_length(pname) > 0),
@@ -112,13 +113,26 @@ create table iprops_t (
 	unique(instrument, pname)
 );
 
-comment on table iprops_t is 
+comment on table iprop_t is 
 'Properties to attach to any stream for an instrument.';
 
--- dataset
---   pdim  (axis, is coord ) ?
---     var (use, )
---      func, chan by 'apid'
+create table mprop_t (
+	instrument varchar(5) not null,
+	model      varchar(3) not null,
+
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+	pval text not null,
+
+	foreign key(instrument, model) references model_t(instrument, model),
+	unique(instrument, model, pname)
+);
+
+comment on table mprop_t is 
+'Properties to attach to all streams for an instrument
+model';
+
 
 create table dataset_t (
 	seq int not null, -- Set by trigger below
@@ -173,7 +187,7 @@ create trigger trig_dataset before insert or update on dataset_t
 	for each row execute function trig_dataset();
 
 
-create table dsprops_t (
+create table dprop_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 
@@ -188,7 +202,7 @@ create table dsprops_t (
 	unique(instrument,dataset,pname)
 );
 
-comment on table dsprops_t is
+comment on table dprop_t is
 'Properties to attached to the dataset on 
 stream out.';
 
@@ -247,7 +261,7 @@ create trigger trig_param before insert or update on param_t
 	for each row execute function trig_param();
 
 
-create table pdprops_t (
+create table pprop_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 	param varchar(32) not null,
@@ -263,7 +277,7 @@ create table pdprops_t (
 	unique(instrument,dataset,param,pname)
 );
 
-comment on table dsprops_t is
+comment on table dprop_t is
 'Properties to attached to a parameter on stream out.';
 
 
@@ -328,7 +342,7 @@ begin
 	insert into param_t (instrument, dataset, param, pdim) values
 		(sInst, sDs, sAxis, 'time');
 
-	insert into pdprops_t (instrument, dataset, param, pname, pval) values
+	insert into pprop_t (instrument, dataset, param, pname, pval) values
 		(sInst, sDs, sAxis, 'label', 'UTC');
 
 	insert into var_t (instrument, dataset, param, datasrc, valtype, units) values
@@ -357,11 +371,11 @@ begin
 		values (sInst, sDs, sPhysDim, sParam, bDefOut);
 
 	if sLabel is not null then
-		insert into pdprops_t (instrument, dataset, param, pname, pval)
+		insert into pprop_t (instrument, dataset, param, pname, pval)
 			values (sInst, sDs, sParam, 'label', sLabel);
 	end if;
 	if sInfo is not null then
-		insert into pdprops_t (instrument, dataset, param, pname, pval)
+		insert into pprop_t (instrument, dataset, param, pname, pval)
 			values (sInst, sDs, sParam, 'info', sInfo);
 	end if;
 

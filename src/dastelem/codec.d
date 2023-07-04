@@ -15,31 +15,6 @@ import das2.producer: StreamFmt;
 import dastelem.decode;
 import dastelem.encode;
 
-/++ Returns a Level 0 to Level 1 packet transcoder configured using database tables 
- +
- + The following tables are required: dataset_t, param_t, var_t, chan_t for 
- + Level 1 output.  cal_t is required for quicklook output.
- +
- + Params:
- +    rPkts - An input range suppling L0 packets.
- +    pConn - A postgresql connection object.
- +    sInst - The instrument for which data are desired.
- +    iModel - The model number of the instrument for which data are desired.
- +    pApid - If non-empty, drop any input packets that don't match this list of IDs.
- +    pSets - If non-empty, only stream data for the given datasets.
- +    pParams - If non-empty, only output parameters in this set.
- +    bQL - If true, apply quicklook calibrations to the data on output.
- +/
-DasCodec!(SF, R) dasCodec(StreamFmt SF, R)(
-	R rPkts, ref Connection pConn, string sInst, ubyte iModel, 
-	const(ushort[]) pApid, string[] pSets, string[] pParams, bool bQL, 
-){
-
-	// Create the decoders for the given datasets
-
-	return null;
-}
-
 /* ************************************************************************* */
 /++ Expectations on input L0Pkt elements +/
 
