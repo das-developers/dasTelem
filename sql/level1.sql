@@ -92,6 +92,7 @@ create table prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
 	pval text not null,
+	punits text not null default '',
 	unique(pname)
 );
 
@@ -106,6 +107,7 @@ create table iprop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
 	pval text not null,
+	punits text not null default '',
 
 	foreign key (instrument) references inst_t (instrument) 
 		on delete no action on update cascade,
@@ -124,6 +126,7 @@ create table mprop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
 	pval text not null,
+	punits text not null default '',
 
 	foreign key(instrument, model) references model_t(instrument, model),
 	unique(instrument, model, pname)
@@ -195,6 +198,7 @@ create table dprop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
 	pval text not null,
+	punits text not null default '',
 
 	foreign key (instrument, dataset) references dataset_t (instrument, dataset) 
 		on delete no action on update cascade,
@@ -270,6 +274,7 @@ create table pprop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
 	pval text not null,
+	punits text not null default '',
 
 	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param) 
 		on delete no action on update cascade,
