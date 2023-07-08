@@ -1,4 +1,5 @@
 /++ L0 to L1 & Quicklook Stream transformers +/
+
 module dastelem.codec;
 
 import std.algorithm: canFind;
@@ -10,7 +11,7 @@ import std.stdio:     stderr;
 import std.string:    toUpper;
 
 import das2.log:      debugf, warnf, errorf;
-import das2.producer: StreamFmt;
+import das2.producer: Property, StreamFmt;
 
 import dastelem.decode;
 import dastelem.encode;
@@ -27,6 +28,10 @@ enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
 
 /* ************************************************************************* */
 
+/++ Transfrom L0 packet streams to L1/QL packet streams
+ +
+ + 
+ +/
 struct DasCodec(StreamFmt SF, PR)
    if(isInputRange!R && isUsableL0Pkt!(ElementType!R))
 {  
@@ -46,121 +51,24 @@ private:
 
    /* Start of public interface */
 public:
-   this(
-      PR packets, ref Connection pConn, string sInst, string[] pDataSets,  
-      string[] pParams, bool bQuicklook = false, ubyte uModel = 0
-   ){
+   this(PR packets, JSONValue conf){
       _inst = sInst.toUpper();
       _rows = rows;
       _outBuf.clear();
+      _decoders = mDecoder;
+      _encoders = mEncoder;
+      _quickLook = bCalib;
 
-      // Get datasets to output
-      //   from component channels
-      //     from source apids
+      // Internally this range object has the encoders own the decoders
+      // but for fast iteration, there is also an index of decoders by apid.
+      foreach(enc; mEncoder){
+         foreach(dec; mEncoder){
+
+
+
+         }
+      }
       
-      // Find out what my datasets are
-      QueryParams qDs;
-      qDs.sqlCommand = "select instrument,dataset,l1id,qlid,label,info 
-from dataset_t where instrument = $1 order by seq;";
-      qDs.argsVariadic(_inst.toUpper());
-
-      immutable(Answer) mDs = pConn.execParams(qDs);
-      if(mDs.length == 0){
-         throw new Exception(format!"DB does not define any datasets for %s."(_inst));
-      }
-
-      foreach(ds; mDs.rangify()){
-         string sDs = ds["dataset"].as!string;
-         if((pSets.length == 0)||pSets.canFind(sDs)){
-            _encoders[sDs] = Encoder!SF(ds, bQuicklook);
-         }
-      }
-
-      // Get the list of parameters to stream in each dataset.  If no parameter
-      // sub-select was provied, just send everything in each dataset
-      bool bAnyOut = false;
-      foreach(ref encoder; _encoders){
-         QueryParams qParam;
-         qParam.sqlCommand = "select 
-  seq, param, comps, rank, label, complbl, info, param_t.valtype as rawvt, 
-  caltype, cal_t.physdim as caldim, cal_t.units as calunits,
-  cal_t.valtype as calvt, caldata 
-from 
-  param_t left join cal_t using (instrument,dataset,param)
-where 
-  instrument = $1 and dataset ilike $2 order by seq;";
-         qParam.argsVariadic(_inst, encoder.name);
-         debugf("query:  %s\n  args: %s, %s", qParam.sqlCommand, _inst, encoder.name);
-
-         immutable(Answer) mParams = pConn.execParams(qParam);
-         debugf("result: %d rows", mParams.length);
-
-         foreach(param; mParams.rangify()){
-            string sParam = param["param"].as!string;
-            if((pParams.length == 0)||pParams.canFind(sParam)){
-               encoder.addParam(param);
-               bAnyOut = true;
-            }
-         }
-
-         if(!bAnyOut)
-            continue;
-
-         // Find the APIDs with channels that can supply the parameters
-         bool bAnyIn = false;
-         
-         QueryParams qChan;
-         qChan.sqlCommand = format!("
-select
-  param_t.seq, param_t.param, param_t.rank, param_t.comps,
-  chan_t.start, chan_t.bits, chan_t.items, chan_t.pad, chan_t.coordinc,
-  chan_t.incunit, chan_t.incdim, chan_t.apid, 
-  chan_t.subpkt, chan_t.subid, subpkt_t.start as substart, subpkt_t.bits as subbits,
-  subpkt_t.idbits as subidbits, subpkt_t.occurs as suboccurs, 
-  subpkt_t.pad as subpad, subpkt_t.nanoinc an subinc
-from
-  param_t left join( chan_t left join subpkt_t using (apid,subpkt))
-  using (instrument,dataset,param)
-where 
-  param_t.instrument = '%s' and param_t.dataset='%s' and param in (
-    '%s'
-  )
-order by 
-  seq, apid;")(_inst, encoder.name, encoder.paramList());
-         debugf("query: %s", qChan.sqlCommand);
-
-         immutable(Answer) mChan = pConn.execParams(qChan);
-         debugf("result: %d rows", mChan.length);
-
-         foreach(chan; mChan.rangify()){
-            ushort uApid = chan["apid"].as!ushort;
-            string sChanParam = chan["param"].as!string;
-            if(!(uApid in _decoders)){ // make decoders on demand
-               _decoders[uApid] = Decoder(_inst, uApid);
-            }
-
-            int nChanIdx = _decoders[uApid].addChan(chan);
-            if(nChanIdx < 0){
-               warnf("Ignoring ill-defined channel for param %s in %0x3X", 
-                  sChanParam, uApid
-               );
-               continue;
-            }
-
-            // Add lookup for a particular channel in a particular APID
-            // for a particular parameter in a particular dataset.
-            encoder.addParamSrc(
-               chan["param"].as!string, uApid, nChanIdx.to!(ushort)
-            );
-            bAnyIn = true;
-         }
-
-         if(!bAnyIn)
-            errorf(
-               "No decoder channels are defined for instrument %s, dataset %s.",
-               _inst, encoder.name
-            );
-      }
 
       // Set the front item
       _setFront();      

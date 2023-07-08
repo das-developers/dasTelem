@@ -1,6 +1,6 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-   name "dasdb_lv0_meta"
+   name "dastlm_l0db_meta"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "das2" version="*" path="../../das2D"
    dependency "dastelem" version="*" path="../"

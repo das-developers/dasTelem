@@ -1,7 +1,7 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 
-	name "dasdb_lv1_reader"
+	name "dastlm_l1db_reader"
 	dependency "das2" version="*" path="../../das2D"
 	dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
@@ -9,13 +9,13 @@
    subConfiguration "dpq2" "static"	
 
 	configuration "das3" {
-		targetName "tis_l1db_das"
+		targetName "dastlm_l1db_reader"
 		targetType "executable"
 		versions   "das3"
 	}
 
 	configuration "das2" {
-		targetName "tis_l1db_das2"
+		targetName "dastlm_l1db_reader2"
 		targetType "executable"
 		versions   "das2"
 	}
@@ -32,6 +32,7 @@ import std.algorithm: copy, canFind, map;
 import std.conv:      ConvException, to;
 import std.exception: enforce;
 import std.format:    format;
+import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, stderr;
 import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
@@ -43,9 +44,10 @@ import das2.producer: Property, StreamFmt, StreamExc, getRdrOpts, flushBinWriter
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
-import dastelem.dbase: Answer, Connection, QueryParams,
-                       lv0DbReader, isInstrument, apidsByInst, setsByInst;
-import dastelem.builder: dasCodec;
+import dastelem.dbase: as, rangify, Answer, Connection, QueryParams,
+                       lv0DbReader, isInstrument, apidsByInst, setsByInst,
+                       codecConfig;
+//import dastelem.codec:  dasCodec;
 
 /* Static ***************************************************************** */
 
@@ -73,8 +75,6 @@ version(das3){
 	const string STREAM_VER = "v3.0";
 }
 
-enum string DEF_CONN = "postgresql://soc_reader@localhost/tracers_tlm";
-
 /* ************************************************************************ */
 
 int main(string[] argv){
@@ -83,12 +83,16 @@ int main(string[] argv){
 	string sSets;
 	string sApids;
 	string sParams;
-	string sDbConn = DEF_CONN;
 	string streamStd = "3.0";
 	bool bRealTime = false;
 	bool bAllPkts = false;
 	bool bListInfo = false;
 	bool bQuicklook = false;
+	bool bPrnConf = false;
+
+	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
+	if("DASTELEM" in environment)
+		sDbConn = environment["DASTELEM"];
 
 	if(! getRdrOpts!DASVER(argv,
 		PROG, // name
@@ -129,12 +133,17 @@ int main(string[] argv){
 		types, AppIDs and Channels from the telemetery database for the given
 		instrument to stderr.",  &bListInfo,
 
+		"codec|c",
+		"A debug option.  Don't actually output any data, just print the codec
+		configuration that would have been used for packet translation.",
+		&bPrnConf,
+
 		"level|l",
 		"The console logging level, one of debug, info, warning, error.  Defaults
 		to info.", &sLevel,
 
-		"database|b",
-		"A postgres connection string.  Defaults to \""~DEF_CONN~"\" if not
+		"database|d",
+		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 
 		"datasets|S",
@@ -145,7 +154,7 @@ int main(string[] argv){
 		heterogeneous stream. To list an instrument's datasets use the -L option.",
 		&sSets,
 
-		"apids|a",
+		"apids|A",
 		"A comma separated list of *hexidecimal* CCSDS Application Identifiers 
 		(AppIDs) to output.  AppIDS may be prefixed with 'x' or '0x' if desired,
 		but all values will be interpreted as hexidecimal numbers even without
@@ -173,7 +182,6 @@ int main(string[] argv){
 		a dead-end processing chain and will not be converted to higher level
 		products.", &bQuicklook
 		
-
 	)) return 13;
 
 	loglevel(sLevel);
@@ -188,26 +196,36 @@ int main(string[] argv){
 		return _listInstrumentInfo(argv[1], sDbConn);
 	}
 
-	if(argv.length < 4){
+	if(bPrnConf){
+		if(argv.length < 3){
+			stderr.writeln("Model name not specified, use -h for more help.");
+			return 4;	
+		}
+	}
+
+	if((argv.length < 4)&&(!bPrnConf)){
 		writeStreamHeader!DASVER();
 		return writeException!DASVER(StreamExc.Query,
 			format!"Usage: %s [options] INST MODEL BEGIN END.  Use -h for more help."(PROG)
 		);
 	}
 
-	string sInst  = argv[1].toLower();
+	string sInst  = argv[1].toUpper();
 	string sModel = argv[2].toLower();
-	string sBeg   = argv[3];
-	string sEnd   = argv[4];
+	string sBeg, sEnd;
+	if(!bPrnConf){ 
+		sBeg = argv[3];
+		sEnd = argv[4];
 
-	// Convert the special times, now and forever
-	if(sBeg == "now")
-		sBeg = DasTime("now").isoc(3);
+		// Convert the special times, now and forever
+		if(sBeg == "now")
+			sBeg = DasTime("now").isoc(3);
 
-	if(sEnd == "forever"){
-		DasTime dtTmp = DasTime("now");
-		dtTmp.year = dtTmp.year + 1;
-		sEnd = dtTmp.isoc(0);
+		if(sEnd == "forever"){
+			DasTime dtTmp = DasTime("now");
+			dtTmp.year = dtTmp.year + 1;
+			sEnd = dtTmp.isoc(0);
+		}
 	}
 
 	// Covert the human readable options to query values
@@ -217,7 +235,7 @@ int main(string[] argv){
 	long     ttBeg, ttEnd;
 	string[] pSets;
 	ushort[] pApids;
-	string[] pVars = sParams.split(",");
+	string[] pParams = sParams.split(",");
 
 	infof("Connecting to %s", sDbConn);
 	Connection conn = new Connection(sDbConn);
@@ -250,8 +268,10 @@ int main(string[] argv){
 		aModel = model[0];
 		iModel = model[1];
 
-		ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
-		ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
+		if(!bPrnConf){
+			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
+			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
+		}
 	}
 	catch(Exception ex){
 		writeStreamHeader!DASVER();
@@ -289,15 +309,31 @@ version(das2){
 	if(_isRank2ScalarWaveform(pApids))
 		pProps ~= Property("renderer","waveform");
 }
-	writeStreamHeader!DASVER(pProps);
+	
+	if(!bPrnConf)
+		writeStreamHeader!DASVER(pProps);
 
 	size_t uPktsIn = 0;
 
+	// Build a codec definition using the database as an input source
+	// (Though not applicable here, simpiler codecs might be defined from 
+	//  static JSON configs)
+	auto conf = codecConfig(
+		conn, sInst, iModel, pApids, pSets, pParams, bQuicklook
+	);
+
+	if(bPrnConf){
+		stderr.write(conf.toPrettyString());
+		return 0;
+	}
+
 	// Any troubles that appear at this point should be sever errors
+	ubyte[] data; // del-me once codec compiles
 	try{
 		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.tee!(_ => uPktsIn++)
-			.dasCodec!DASVER(conn, sInst, pApids, pSets, pVars, bQuicklook, iModel)
+			//.dasCcsdsCodec!DASVER(conf)
+			.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.flushBinWriter();
 	}
 	catch(Exception ex){
@@ -347,7 +383,7 @@ Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sMo
 	string _model = sModel.toLower();
 
 	QueryParams p;
-	p.sqlCommand = "select mtoken,mid from model_t where instrument = $1 and mtoken = $2";
+	p.sqlCommand = "select model,mid from model_t where instrument = $1 and model = $2";
 	p.argsVariadic(_inst, _model);
 	immutable Answer mTbl = pConn.execParams(p);
 	if(mTbl.length == 0){
@@ -364,7 +400,7 @@ Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sMo
  */
 string[] _getDatasets(ref Connection conn, string sInst, string sSets = [])
 {
-	string[] pAllStreams = setsByInst(conn, sInst);
+	string[] pAllStreams = setsByInst(conn, sInst.toUpper());
 
 	if(pAllStreams.length == 0)
 		throw new Exception(format!("Instrument '%s' is unknown.")(sInst));
@@ -400,7 +436,7 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	string[] pModels;
 	int nRet = 0;
 
-	p.sqlCommand = "select mtoken from model_t where instrument = $1";
+	p.sqlCommand = "select model from model_t where instrument = $1";
 	p.argsVariadic(sInst.toUpper());
 	
 	foreach(row; conn.execParams(p).rangify()){

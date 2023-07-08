@@ -8,7 +8,7 @@
 # ########################################################################## #
 # What I'm building
 
-BINS=dasdb_lv0_meta dasdb_lv0_reader dasdb_lv1_reader tt2k_utc
+BINS=dastlm_l0db_meta dastlm_l0db_reader dastlm_l1db_reader dastlm_l1db_reader2 tt2k_utc
 
 # ########################################################################## #
 # File Patterns
@@ -28,6 +28,11 @@ $(INST_NAT_BIN)/%.sh:scripts/%.sh
 $(BD)/%:scripts/%.d
 	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single $<
 	mv $(subst .d,,$< )$@
+
+# Build using -c das2 (version(das2) in code)
+$(BD)/%2:scripts/%.d
+	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single -c das2 $<
+	mv $(subst .d,2,$<) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
 

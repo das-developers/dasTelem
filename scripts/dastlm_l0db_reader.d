@@ -1,6 +1,6 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-	name "dasdb_lv0_reader"
+	name "dastlm_l0db_reader"
 	dependency "das2" version="*" path="../../das2D"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"

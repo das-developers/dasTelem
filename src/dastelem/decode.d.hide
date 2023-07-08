@@ -302,7 +302,7 @@ package struct Decoder {
 	}
 
 	/++ Extended construction, add a channel and return it's index +/
-	int addChan(Row row){
+	int addChan(string[string] mConfig){
 		if(row["start"].isNull)
 			return -1;
 		_chans ~= Channel(row);
