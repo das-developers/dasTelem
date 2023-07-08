@@ -319,11 +319,11 @@ version(das2){
 	// (Though not applicable here, simpiler codecs might be defined from 
 	//  static JSON configs)
 	auto conf = codecConfig(
-		conn, sInst, iModel, pApids, pSets, pParams, bQuicklook
+		conn, sInst, cast(string)(aModel[]), pApids, pSets, pParams, bQuicklook
 	);
 
 	if(bPrnConf){
-		stderr.write(conf.toPrettyString());
+		stdout.write(conf.toPrettyString());
 		return 0;
 	}
 

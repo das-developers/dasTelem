@@ -511,10 +511,18 @@ Lv0DbReader lv0DbReader(
 /* ************************************************************************ */
 /* Codec Configuration */
 
+string[string] g_mDbToDasType;
+
 private void _addProps(
 	ref JsonValue jv, string sPrefix, ref Connection pConn, string sTable, 
 	string[string] mWhere = null
 ){
+
+	if(g_mDbToDasType.length == 0)
+		g_mDbToDasType = [
+			"b":"bool", "dt":"datetime", "dtr":"datetimeRange", "i":"int", 
+			"ir":"intRange", "r":"real", "rr":"realRange", "s":"string"
+		];
 
 	string[] pCols = ["pname", "ptype", "pval", "punits"];
 	string sQuery;
@@ -533,9 +541,30 @@ private void _addProps(
 	infof("Sending: %s", sQuery);
 	foreach(mRow; pConn.exec(sQuery).rangify()){
 
+		string sTmp;
 		string[string] mProp;
-		foreach(sCol; pCols)
-			mProp[format!"%s%s"(sPrefix, sCol)] = mRow[sCol].as!string;
+		foreach(sCol; pCols){
+			switch(sCol){
+			case "pname":
+				sTmp = mRow[sCol].as!string;
+				mProp["name"] = format!"%s%s%s"(sPrefix, sTmp[0..1].toUpper(), sTmp[1..$]);
+				break;
+			case "ptype":
+				sTmp = mRow[sCol].as!string;
+				if(sTmp != "s")
+					mProp["type"] = g_mDbToDasType[sTmp];
+				break;
+			case "pval":
+				mProp["value"] = mRow[sCol].as!string;
+				break;
+			case "punits":
+				sTmp = mRow[sCol].as!string;
+				if(sTmp.length > 0)
+					mProp[sCol[1..$]] = sTmp;
+				break;
+			default:  enforce(false, "Inrecognized DB Schema change"); break;
+			}
+		}
 		
 		jv.array ~= JsonValue(mProp);
 	}
@@ -551,30 +580,30 @@ private void _addProps(
  +    rPkts - An input range suppling L0 packets.
  +    pConn - A postgresql connection object.
  +    sInst - The instrument for which data are desired.
- +    iModel - The model number of the instrument for which data are desired.
+ +    sModel - The model name of the instrument for which data are desired.
  +    pApid - If non-empty, drop any input packets that don't match this list of IDs.
  +    pSets - If non-empty, only stream data for the given datasets.
  +    pParams - If non-empty, only output parameters in this set.
- +    bQL - If true, apply quicklook calibrations to the data on output.
+ +    bCalib - If true, apply quicklook calibrations to the data on output.
  +/
-JsonValue codecConfig(ref Connection pConn, string sInst, ubyte iModel, 
+JsonValue codecConfig(ref Connection pConn, string sInst, string sModel, 
 	const(ushort[]) pApid, string[] pSets, string[] pParams, bool bCalib, 
 ){
 
-	JsonValue jvConf = parseJson(`{"props":[], "datasets":{}}`);
+	JsonValue jvConf = parseJson(`{"properties":[], "datasets":{}}`);
 
 	string sINST = sInst.toUpper();
 
 	// Mission properties
-	_addProps(jvConf["props"], "", pConn, "prop_t");
+	_addProps(jvConf["properties"], "", pConn, "prop_t");
 
 	// Instrument properties
-	_addProps(jvConf["props"], "inst_", pConn, "iprop_t", ["instrument":sInst]);
+	_addProps(jvConf["properties"], "inst", pConn, "iprop_t", ["instrument":sInst]);
 
 	// Model properties
 	_addProps(
-		jvConf["props"], "model_", pConn, "mprop_t", 
-		["instrument":sInst, "model":to!string(iModel)]
+		jvConf["properties"], "model", pConn, "mprop_t", 
+		["instrument":sInst, "model":sModel]
 	);
 
 	return jvConf;
