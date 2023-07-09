@@ -585,33 +585,132 @@ private void _addProps(
  +    pSets - If non-empty, only stream data for the given datasets.
  +    pParams - If non-empty, only output parameters in this set.
  +    bCalib - If true, apply quicklook calibrations to the data on output.
+ +
+ + Returns:
+ +    A JSONValue structure. If filter conditions eliminate all possible 
+ +    data output, the isNull property of the returned structure will be true.
  +/
 JsonValue codecConfig(ref Connection pConn, string sInst, string sModel, 
 	const(ushort[]) pApid, string[] pSets, string[] pParams, bool bCalib, 
 ){
 
-	JsonValue jvConf = parseJson(`{"properties":[], "datasets":{}}`);
-
 	string sINST = sInst.toUpper();
 
-	// Mission properties
-	_addProps(jvConf["properties"], "", pConn, "prop_t");
+	// The inputs can be overly specified. Filtering by APID can automatically
+	// eliminate some datasets, and filtering by properies can eliminate 
+	// others.  Get the list of datasets left after all filters are applied
+	string sQuery = "select distinct chan_t.dataset, dataset_t.seq from chan_t"~
+	" left join dataset_t using (instrument, dataset)";
 
-	// Instrument properties
-	_addProps(jvConf["properties"], "inst", pConn, "iprop_t", ["instrument":sInst]);
+	string[] pWhere = [format!"chan_t.instrument = '%s'"(sINST)];
+	if(pApid.length > 0) 
+		pWhere ~= format!"chan_t.apid in (%s)"(
+			pApid.map!(n => to!string(n)).join(", ")
+		);
+	if(pParams.length > 0)
+		pWhere ~= format!"chan_t.param in ('%s')"(pParams.join("', '"));
+	if(pSets.length > 0) 
+		pWhere ~= format!"chan_t.dataset in ('%s')"(pSets.join("', '"));
 
-	// Model properties
-	_addProps(
-		jvConf["properties"], "model", pConn, "mprop_t", 
+	sQuery ~= format!" where %s order by dataset_t.seq;"(pWhere.join(" and "));
+
+	string[] pDs;
+	foreach(mRow; pConn.exec(sQuery).rangify()){
+		pDs ~= mRow[0].as!string;
+	}
+
+	if(pDs.length == 0)	
+		return JsonValue();
+
+	// Looks like something can be read
+	JsonValue jvConf = parseJson(`{"properties":[], "datasets":{}}`);
+
+	// Add Mission, Instrument and Model Properties
+	_addProps(jvConf["properties"], "",      pConn, "prop_t");
+	_addProps(jvConf["properties"], "inst",  pConn, "iprop_t", ["instrument":sINST]);
+	_addProps(jvConf["properties"], "model", pConn, "mprop_t", 
 		["instrument":sInst, "model":sModel]
 	);
 
-	return jvConf;
+	// Now loop over all the datasets identified above
+	sQuery = format!(
+		"select instrument, dataset, l1id, qlid from dataset_t where "~
+		"instrument = '%s' and dataset in ('%s') order by seq;"
+	)(sINST, pDs.join("', '"));
+
+	foreach(mDs; pConn.exec(sQuery).rangify()){
+		string sDs = mDs["dataset"].as!string;
+
+		JsonValue jvDs = parseJson(
+			`{"name":"", "id":0, "properties":[], "coords":{}, "data":{}}`
+		);
+
+		string sId = bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string;
+		jvDs["id"] = sId;
+		jvDs["name"] = sDs;
+
+		// Add any properties for the dataset
+		_addProps(jvDs["properties"], "", pConn, "dprop_t", [
+			"instrument":sINST, "dataset":sDs
+		]);
+
+
+		// Now loop over all the parameters and parameter properites
+
+		// TODO: Get all applicable parameter properties for this 
+		//       datasets as a single table to cut down on DB traffic!
+
+		QueryParams p;
+		p.sqlCommand = "select "~
+		"instrument,dataset,param,pdim,use,coord,comps,cnames,datasrc,valtype,"~
+		"vardata,units,shape "~
+		"from param_t left join var_t using (instrument,dataset,param) "~
+		"where instrument = $1 and dataset = $2 order by seq,use;";
+		p.argsVariadic(sINST, sDs);
+
+		foreach(mVarRow; pConn.execParams(p).rangify()){
+			string sParam = mVarRow["param"].as!string;
+			string sClass = mVarRow["coord"].as!bool ? "coords" : "data";
+			
+			if(! (sParam in jvDs[sClass])){
+				jvDs[sClass][sParam] = parseJson(format!(
+					`{"physDim":"%s", "properties":[]}`
+				)(mVarRow["pdim"].as!string));
+
+				_addProps(
+					jvDs[sClass][sParam]["properties"], "", pConn, "pprop_t",
+					["instrument":sINST, "dataset":sDs, "param": sParam]
+				);
+			}
+
+			JsonValue jvParam = jvDs[sClass][sParam];
+			
+			string sUse = mVarRow["use"].as!string;
+			
+			jvParam[sUse] = [
+				"valType":mVarRow["valtype"].as!string,
+				"units":mVarRow["units"].as!string,
+			];
+			//string[] pShape = mVarRow["shape"].as!(string[]);
+			//jvParam[sUse]["iSize"] = pShape[0];
+			//if(pShape.length > 1) jvParam[sUse]["jSize"] = pShape[1];
+			//if(pShape.length > 2) jvParam[sUse]["kSize"] = pShape[3];
+
+
+			if(mVarRow["comps"].as!short != 1){
+				jvParam[sUse]["vecClass"] = "cartesian";
+
+				//foreach(sComp; mVarRow["cnames"].as!(string[]))
+				//	jvParam[sUse]["components"] = ["name":sComp];
+			}
+		}
+	
+		jvConf["datasets"][sId] = jvDs;
+	}
+
 
 /*
 	// Create a multi-channel decoder for each L0 packet ID of interest
-	Decoder[ushort] mDecoder;
-
 	string[] pCols = [
 		"subcom", "instrument", "dataset", "param", "use", "apid", "subid", 
 		"items", "bytes", "enc", "isseq", "start", "bits", "pad", "padevery",
@@ -659,66 +758,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			pDs ~= [sDs];
 	}
 
-
-
-	// Create a dataset encoder for each given dataset
-	DasEncoder!(SF)[string] mEncoder;
-
-	// Now loop over all the datasets
-	sQuery = format!(
-		"select (instrument, dataset, l1id, qlid) from dataset_t where "~
-		"instrument = '%s' and dataset in ('%s') order by seq;"
-	)(sINST, pDs.join(", "));
-
-	foreach(mRow; pConn.execParams(p).rangify()){
-		string sDs = mRow["dataset"].as!string;
-
-		QueryParams subp;
-		subp.sqlCommand = "select pname, ptype, pval from dprop_t where instrument = $1"~
-			" and dataset = $2 order by pname;";
-		subp.argsVariadic(sINST, sDs);
-
-		Property[] pDsProps = pConn.execParams(p).rangify.map!(mRow => Property(
-			mRow["pname"].as!string, mRow["ptype"].as!string, 
-			mRow["ptype"].as!string, mRow["punits"].as!string
-		)).array;
-
-		ushort uPktId = bCalib ? mRow["qlid"].as!ushort : mRow["l1id"].as!ushort;
-		mEncoder[sDs] = DasEncoder!SF(sDs, uPktId, pDsProps, bCalib);
-
-		// Now loop over all the parameters and parameter properites
-		subp.subCommand = "select "~
-		"instrument,dataset,pdim,param,use,coord,copms,cnames,datasrc,valtype,"~
-		"vardata,units,shape "~
-		"from param_t left join var_t using (instrument,dataset,param) "~
-		"where instrument = $1 and dataset in = $2 order by seq,use;";
-		subp.argsVariadic(sINST, sDs);
-
-		foreach(mSubRow; pConn.execParams(subp).rangify()){
-			string sParam = mSubRow["param"];
-
-			string[string] mConfig;
-
-			foreach(sCol; pCols)
-				mConfig[sCol] = mRow[sCol].as!string;
-
-
-			QueryParams ssubp;
-			ssubp.sqlCommand = "select pname, ptype, pval from pprop_t where instrument = $1"~
-				" and dataset = $2 and param = $3 order by pname;";
-			ssubp.argsVariadic(sINST, sDs, sParam);
-
-			Property[] pParamProps = pConn.execParams(p).rangify.map!(mRow => Property(
-				mRow["pname"].as!string, mRow["ptype"].as!string, 
-				mRow["ptype"].as!string, mRow["punits"].as!string
-			)).array;
-
-			mEncoder[sDs].addParam(mConfig, pParamProps);
-		}
-	}
-
-	return DasCodec!(R,SF)(R, sINST, pGlobalProps, mDecoder, mEncoder, bCalib);
-	*/
+*/
+	return jvConf;
 }
 
 // Other builds for other codecs or for DasCodecs from other input data go here...

@@ -146,7 +146,7 @@ int main(string[] argv){
 		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 
-		"datasets|S",
+		"datasets|D",
 		"A comma separated list of datasets to output, for example 'MDC_Survey'
 		will provide a back orbit vector magnetometer data created from all
 		AppIDs that provide MAG survey science data.  By default, a time slice
@@ -321,6 +321,17 @@ version(das2){
 	auto conf = codecConfig(
 		conn, sInst, cast(string)(aModel[]), pApids, pSets, pParams, bQuicklook
 	);
+
+	if(conf.isNull){
+		if(bPrnConf)
+			infof("No datasets match your selection criteria.");
+		else{
+			writeStreamHeader!DASVER(pProps);
+			return writeException!DASVER(
+				StreamExc.Query, "No datasets match your selection criteria."
+			);
+		}
+	}
 
 	if(bPrnConf){
 		stdout.write(conf.toPrettyString());
