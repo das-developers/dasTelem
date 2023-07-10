@@ -22,9 +22,10 @@ import das2.log:      errorf, infof;
 
 import dastelem.packet;
 
-public import dpq2:  Answer, Connection, ResponseException, 
-                     PGbytea, QueryParams, Result, Row, as, rangify;
-public import dpq2.connection: ConnectionException;
+public import dpq2:  Answer, Array, as, asArray, Connection, ResponseException, 
+                     PGbytea, QueryParams, Result, Row, rangify,
+                     ConnectionException, Value;
+//public import dpq2.connection: ConnectionException;
 
 alias JsonValue = JSONValue;  // Just a style thing
 alias parseJson = parseJSON; 
@@ -513,16 +514,63 @@ Lv0DbReader lv0DbReader(
 
 string[string] g_mDbToDasType;
 
+private void _initValType(){
+	g_mDbToDasType = [
+		"b":"bool", "dt":"datetime", "dtr":"datetimeRange", "i":"int", 
+		"ir":"intRange", "r":"real", "rr":"realRange", "s":"string"
+	];
+}
+
+private JsonValue _mkProp(ref Row mRow, string sPrefix)
+{
+	string sTmp;
+	string[string] mProp; // Build up the array
+	foreach(sCol; ["pname", "ptype", "pval", "punits"]){
+		switch(sCol){
+		case "pname":
+			sTmp = mRow[sCol].as!string;
+			mProp["name"] = format!"%s%s%s"(sPrefix, sTmp[0..1].toUpper(), sTmp[1..$]);
+			break;
+		case "ptype":
+			sTmp = mRow[sCol].as!string;
+			if(sTmp != "s")
+				mProp["type"] = g_mDbToDasType[sTmp];
+			break;
+		case "pval":
+			mProp["value"] = mRow[sCol].as!string;
+			break;
+		case "punits":
+			sTmp = mRow[sCol].as!string;
+			if(sTmp.length > 0)
+				mProp[sCol[1..$]] = sTmp;
+			break;
+		default:  enforce(false, "Inrecognized DB Schema change"); break;
+		}
+	}
+	return JsonValue(mProp);
+}
+
+private void _addProps(
+	ref JsonValue jv, string sPrefix, ref immutable(Answer) mProps,
+	string sDataset, string sParam
+){
+	if(g_mDbToDasType.length == 0)
+		_initValType();
+
+	foreach(mRow; mProps.rangify()){
+		if((mRow["dataset"].as!string == sDataset)&&
+			(mRow["param"].as!string == sParam))
+			jv.array ~= _mkProp(mRow, sPrefix);
+	}
+}
+
 private void _addProps(
 	ref JsonValue jv, string sPrefix, ref Connection pConn, string sTable, 
 	string[string] mWhere = null
 ){
 
 	if(g_mDbToDasType.length == 0)
-		g_mDbToDasType = [
-			"b":"bool", "dt":"datetime", "dtr":"datetimeRange", "i":"int", 
-			"ir":"intRange", "r":"real", "rr":"realRange", "s":"string"
-		];
+		_initValType();
 
 	string[] pCols = ["pname", "ptype", "pval", "punits"];
 	string sQuery;
@@ -539,35 +587,45 @@ private void _addProps(
 	}
 	
 	infof("Sending: %s", sQuery);
-	foreach(mRow; pConn.exec(sQuery).rangify()){
+	foreach(mRow; pConn.exec(sQuery).rangify())
+		jv.array ~= _mkProp(mRow, sPrefix);
+	
+}
 
-		string sTmp;
-		string[string] mProp;
-		foreach(sCol; pCols){
-			switch(sCol){
-			case "pname":
-				sTmp = mRow[sCol].as!string;
-				mProp["name"] = format!"%s%s%s"(sPrefix, sTmp[0..1].toUpper(), sTmp[1..$]);
-				break;
-			case "ptype":
-				sTmp = mRow[sCol].as!string;
-				if(sTmp != "s")
-					mProp["type"] = g_mDbToDasType[sTmp];
-				break;
-			case "pval":
-				mProp["value"] = mRow[sCol].as!string;
-				break;
-			case "punits":
-				sTmp = mRow[sCol].as!string;
-				if(sTmp.length > 0)
-					mProp[sCol[1..$]] = sTmp;
-				break;
-			default:  enforce(false, "Inrecognized DB Schema change"); break;
-			}
-		}
-		
-		jv.array ~= JsonValue(mProp);
+// Convert an array of string postgresql data into a type json array
+private JsonValue _pgAryToJv(T)(immutable(Value) pgVal)
+	if(!is(T : bool))
+{
+	Array pIn = pgVal.asArray;
+	T[] pOut;
+	pOut.length = pIn.length;
+	foreach(i; 0..pIn.length){
+		pOut[i] = to!T( pIn[i].as!(string) );
 	}
+	return JsonValue(pOut);
+}
+
+private JsonValue _pgAryToJv(T)(immutable(Value) pgVal)
+	if( is(T: bool))
+{
+	Array pIn = pgVal.asArray;
+	T[] pOut;
+	pOut.length = pIn.length;
+	foreach(i; 0..pIn.length){
+		string sVal = pIn[i].as!string;
+		pOut[i] = ((sVal.length > 0) && "tT1".canFind(sVal[0]));
+	}
+	return JsonValue(pOut);
+}
+
+private JsonValue _mkParam(
+	string sDataset, string sParam, string sPhysDim, ref immutable(Answer) mProps
+){
+	JsonValue jv = parseJson(format!(
+		`{"name":"%s", "physDim":"%s", "properties":[]}`
+	)(sParam, sPhysDim));
+	_addProps(jv["properties"], "", mProps, sDataset, sParam);
+	return jv;
 }
 
 /++ Returns a Level 0 to Level 1 or Quicklook packet codec configured using
@@ -641,75 +699,159 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	foreach(mDs; pConn.exec(sQuery).rangify()){
 		string sDs = mDs["dataset"].as!string;
 
-		JsonValue jvDs = parseJson(
-			`{"name":"", "id":0, "properties":[], "coords":{}, "data":{}}`
-		);
+		JsonValue jvDs = parseJson(format!(
+			`{"name":"%s", "properties":[], "data":[]}`
+		)(sDs));
 
 		string sId = bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string;
-		jvDs["id"] = sId;
-		jvDs["name"] = sDs;
-
+		
 		// Add any properties for the dataset
 		_addProps(jvDs["properties"], "", pConn, "dprop_t", [
 			"instrument":sINST, "dataset":sDs
 		]);
 
-
-		// Now loop over all the parameters and parameter properites
-
-		// TODO: Get all applicable parameter properties for this 
-		//       datasets as a single table to cut down on DB traffic!
-
+		// Get all the parameter properties for this dataset
 		QueryParams p;
+		p.sqlCommand = "select dataset, param, pname, ptype, pval, punits from "~
+			"pprop_t where instrument = $1 and dataset = $2;";
+		p.argsVariadic(sINST, sDs);
+		immutable(Answer) mPProps = pConn.execParams(p);
+
+
+		// Get all the params and variables for this dataset
 		p.sqlCommand = "select "~
-		"instrument,dataset,param,pdim,use,coord,comps,cnames,datasrc,valtype,"~
-		"vardata,units,shape "~
+		"instrument,dataset,param,pdim,use,coord,comps,cnames::text[] as cnames"~
+		",datasrc,valtype,vardata::text[] as vardata,units,shape "~
 		"from param_t left join var_t using (instrument,dataset,param) "~
 		"where instrument = $1 and dataset = $2 order by seq,use;";
 		p.argsVariadic(sINST, sDs);
 
 		foreach(mVarRow; pConn.execParams(p).rangify()){
 			string sParam = mVarRow["param"].as!string;
-			string sClass = mVarRow["coord"].as!bool ? "coords" : "data";
-			
-			if(! (sParam in jvDs[sClass])){
-				jvDs[sClass][sParam] = parseJson(format!(
-					`{"physDim":"%s", "properties":[]}`
-				)(mVarRow["pdim"].as!string));
+			string sPhysDim = mVarRow["pdim"].as!string;
 
-				_addProps(
-					jvDs[sClass][sParam]["properties"], "", pConn, "pprop_t",
-					["instrument":sINST, "dataset":sDs, "param": sParam]
-				);
+			JsonValue jvParam;
+			if( mVarRow["coord"].as!bool == true){
+				string sCoordKey;
+				switch(sParam){
+					case "x":
+					case "y":
+					case "z":
+					case "r":   
+					case "rho": 
+					case "theta":
+					case "phi":   sCoordKey = (sParam ~= "Coord"); break;
+					case "ρ":     sCoordKey = "rhoCoord"; break;
+					case "θ":     sCoordKey = "thetaCoord"; break;
+					case "φ":     sCoordKey = "phiCoord"; break;
+					default:  enforce(false, format!"Unknown coordinate: '%s'"(sParam));
+				}
+
+				if(!(sCoordKey in jvDs)){
+					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
+					jvDs[sCoordKey] = jvParam;
+				}
+				jvParam = jvDs[sCoordKey];
+			}
+			else{
+				// Loop over data list and find this parameter, if it exists
+				foreach(i, jv; jvDs["data"].array){
+					if(("name" in jv)&&(jv["name"] == JsonValue(sParam))){
+						jvParam = jvDs["data"][i];
+						break;
+					}
+				}
+				if(jvParam.isNull()){
+					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
+					jvDs["data"].array ~= jvParam;
+				}
+				jvParam = jvDs["data"].array[$-1];
 			}
 
-			JsonValue jvParam = jvDs[sClass][sParam];
-			
+			// Similar items for vectors or scalars
+			string sValType = mVarRow["valtype"].as!string;
+			JsonValue jvVar = [ "valType": sValType, "units":mVarRow["units"].as!string];
+
 			string sUse = mVarRow["use"].as!string;
-			
-			jvParam[sUse] = [
-				"valType":mVarRow["valtype"].as!string,
-				"units":mVarRow["units"].as!string,
-			];
-			//string[] pShape = mVarRow["shape"].as!(string[]);
-			//jvParam[sUse]["iSize"] = pShape[0];
-			//if(pShape.length > 1) jvParam[sUse]["jSize"] = pShape[1];
-			//if(pShape.length > 2) jvParam[sUse]["kSize"] = pShape[3];
+			if(sUse != "center")
+				jvVar["use"] = sUse;
 
+			int[] pShape = mVarRow["shape"].as!(int[]);
+			foreach(i, sDim; ["iSize","jSize","kSize"]){
+				if(pShape.length > i)
+					jvVar[sDim] = pShape[i];
+			}
 
+			// Handle the packet, sequence or values sub-element
+			string sDataSrc = mVarRow["datasrc"].as!string;
+			if(sDataSrc == "vals"){
+				// Handle real, integer, string etc. differently;
+				Value pData = mVarRow["vardata"];
+				switch(sValType){
+				case "int":  jvVar["values"] = _pgAryToJv!int(pData);    break;
+				case "uint": jvVar["values"] = _pgAryToJv!uint(pData);   break;
+				case "real": jvVar["values"] = _pgAryToJv!real(pData);   break;
+				case "bool": jvVar["values"] = _pgAryToJv!bool(pData);   break;
+				default:     jvVar["values"] = _pgAryToJv!string(pData); break;
+				}
+			}
+			else if(sDataSrc == "seq"){
+				Array pData = mVarRow["vardata"].asArray;
+				string[] pStr = [pData[0].as!string, pData[1].as!string];
+				switch(sValType){
+				case "int":
+					jvVar["sequence"] = ["minval":to!long(pStr[0]), "interval":to!long(pStr[1])
+					];
+					break;
+				case "unit":
+					jvVar["sequence"] = ["minval":to!ulong(pStr[0]), "interval":to!ulong(pStr[1])];
+					break;
+				case "real":
+					jvVar["sequence"] = ["minval":to!double(pStr[0]), "interval":to!double(pStr[1])];
+					break;
+				default:
+					enforce(false, format!"Unsupported valType for sequence '%s'"(sValType));
+				}
+			}
+			else {
+				int nItems = 1;
+				if(pShape.length > 1) foreach(i; 1..pShape.length) nItems *= pShape[i];
+
+				// Leave an empty hole where the channels will drop into a L0 PktId dictionary
+				jvVar["packet"] = parseJson(format!`{"numItems":%d, "channels":{}}`(nItems));
+			}
+
+			// If this item is a vector add the component defintions either way, drop it
+			// in the right list
 			if(mVarRow["comps"].as!short != 1){
-				jvParam[sUse]["vecClass"] = "cartesian";
+				jvVar["vecClass"] = "cartesian";
 
-				//foreach(sComp; mVarRow["cnames"].as!(string[]))
-				//	jvParam[sUse]["components"] = ["name":sComp];
+				foreach(i; 0..mVarRow["cnames"].asArray.length){
+					string sComp = mVarRow["cnames"].asArray[i].as!string;
+					if(i == 0)
+						jvVar["components"] = [["name":sComp]];
+					else
+						jvVar["components"] ~= [["name":sComp]];
+				}
+
+				if(!("vectors" in jvParam)) 
+					jvParam.object["vectors"] = parseJson(`[]`);
+
+				jvParam["vectors"].array ~= jvVar;
+			}
+			else{
+				if(!("scalars" in jvParam))
+					jvParam.object["scalars"] = parseJson(`[]`);
+
+				jvParam["scalars"].array ~= jvVar;
 			}
 		}
 	
 		jvConf["datasets"][sId] = jvDs;
 	}
 
-
 /*
+
 	// Create a multi-channel decoder for each L0 packet ID of interest
 	string[] pCols = [
 		"subcom", "instrument", "dataset", "param", "use", "apid", "subid", 
@@ -720,11 +862,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	sQuery = format!("select (\n"~
 		"%s\n"~
 		") from \n"~
-		"   chan_t left join subcom_t using (subcom) where instrument = '%s'\n"
-	)(pCols.join(", "), sINST);
-
-	if(pSets.length > 0)
-		sQuery ~= format!"   and dataset in ('%s')\n"(pSets.join("', '"));
+		"   chan_t left join subcom_t using (subcom) where instrument = '%s'\n"~
+		"   and dataset in ('%s')\n"
+	)(pCols.join(", "), sINST, pDs.join("', '"));
 
 	if(pParams.length > 0)
 		sQuery ~= format!"   and param in ('%s')\n"(pParams.join("', '"));
@@ -736,15 +876,16 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	sQuery ~= "order by dataset,param,chan_t.apid;";
 
-	// On the side, keep a list of datasets that will matter, by the nature of the
-	// query above, this is already reduced to the datasets we have to care about.
-	string[] pDs;
-
 	foreach(mRow; pConn.exec(sQuery).rangify()){
 
+		// Build a one of:
+		// 1. A channel
+
 		string[string] mConfig;
-		foreach(sCol; pCols)
+		foreach(sCol; pCols){
+			if(["apid","bytes","bits"]canFind(sCol))
 			mConfig[sCol] = mRow[sCol].as!string;
+		}
 		
 		ushort uApid = mRow["apid"].as!ushort;
 		if(!(uApid in mDecoder)){
@@ -758,7 +899,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			pDs ~= [sDs];
 	}
 
-*/
+	*/
+
 	return jvConf;
 }
 

@@ -1,0 +1,1784 @@
+{
+    "datasets": {
+        "70": {
+            "data": [
+                {
+                    "name": "B_tscs",
+                    "physDim": "B",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "MAG SCI @ 128 Hz"
+                        }
+                    ],
+                    "vectors": [
+                        {
+                            "components": [
+                                {
+                                    "name": "Bx"
+                                },
+                                {
+                                    "name": "By"
+                                },
+                                {
+                                    "name": "Bz"
+                                }
+                            ],
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int",
+                            "vecClass": "cartesian"
+                        }
+                    ]
+                }
+            ],
+            "name": "BDC_Burst",
+            "properties": [
+                {
+                    "name": "Info",
+                    "value": "Fluxgate Magnetic Field 3-Vectors sampled at 128 Hz"
+                },
+                {
+                    "name": "Label",
+                    "value": "Magnetic Field, 128 Hz"
+                }
+            ],
+            "xCoord": {
+                "name": "xCoord",
+                "physDim": "time",
+                "properties": [],
+                "scalars": [
+                    {
+                        "iSize": -1,
+                        "packet": {
+                            "channels": {},
+                            "numItems": 1
+                        },
+                        "units": "TT2000",
+                        "valType": "datetime"
+                    }
+                ]
+            }
+        },
+        "72": {
+            "data": [
+                {
+                    "name": "B_tscs",
+                    "physDim": "B",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "MAG SCI @ 128 Hz"
+                        }
+                    ],
+                    "vectors": [
+                        {
+                            "components": [
+                                {
+                                    "name": "Bx"
+                                },
+                                {
+                                    "name": "By"
+                                },
+                                {
+                                    "name": "Bz"
+                                }
+                            ],
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int",
+                            "vecClass": "cartesian"
+                        }
+                    ]
+                }
+            ],
+            "name": "BDC_Survey",
+            "properties": [
+                {
+                    "name": "Info",
+                    "value": "Fluxgate Magnetic Field 3-Vectors sampled at 128 Hz"
+                },
+                {
+                    "name": "Label",
+                    "value": "Magnetic Field, 128 Hz"
+                }
+            ],
+            "xCoord": {
+                "name": "xCoord",
+                "physDim": "time",
+                "properties": [],
+                "scalars": [
+                    {
+                        "iSize": -1,
+                        "packet": {
+                            "channels": {},
+                            "numItems": 1
+                        },
+                        "units": "TT2000",
+                        "valType": "datetime"
+                    }
+                ]
+            }
+        },
+        "74": {
+            "data": [
+                {
+                    "name": "sync_ctr",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Sync CTR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax3_accp_oor",
+                    "physDim": "key",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis3 ACCU OOR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax2_accp_oor",
+                    "physDim": "key",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis2 ACCU OOR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax1_accp_oor",
+                    "physDim": "key",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 ACCU OOR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "sync_flg",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Sync Flag"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "por_flg",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "POR Flag"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "fifo_full_empty",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FIFO Full\/Empty"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax3_dac_oor",
+                    "physDim": "key",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis3 DAC OOR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax2_dac_oor",
+                    "physDim": "key",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis2 DAC OOR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax1_dac_oor",
+                    "physDim": "key",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 DAC OOR"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "mag_id",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Instrument ID"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "fpga_ver_maj",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FPGA Major Ver"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "fpga_ver_min",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FPGA Minor Ver"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "vcmd_ctr",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "V Cmd Count"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "icmd_ctr",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "I Cmd Count"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "dac_setpt_ax1",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 DAC Set Pt"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "dac_setpt_ax2",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis2 DAC Set Pt"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "dac_setpt_ax3",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis3 DAC Set Pt"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "agnd",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "2.5V Ref (AGND)"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax1_phase",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 Phase"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax2_phase",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 Phase"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax3_phase",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 Phase"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_dz_stop",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "DRV DZ Stop"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_dz_strt",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "DRV DZ Start"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "fb_dth_frq",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FB Dth Freq"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "fb_dth_mag",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FB Dth Mag."
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "4v0r",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "4.0 V Ref"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "conv_sw_freq",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Switching Freq"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "sin_frq",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Sine Freq"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "sin_mag",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Sine Mag."
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax3_sdinv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis3 SDINV"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax2_sdinv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis2 SDINV"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax1_sdinv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 SDINV"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "hk_sdinv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "HK SDINV"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax3_dac",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis3 DAC"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax2_dac",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis2 DAC"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ax1_dac",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Axis1 DAC"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "megamux1",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Mega MUX 1"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "megamux0",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Mega MUX 2"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "sprt",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "SPRT?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "z_tst",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Z_tst?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "y_tst",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Y_tst?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "x_tst",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "X_tst?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "output_src",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Ouput Src"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_tlm_en",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Drive TLM Enable"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_en",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Drive Enable"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "ac_gain",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "AC Gain"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "eprt",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "EPRT?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "dgb_src_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Debug Src Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "dgb_ax_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Debug Axis Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "dgb_ch_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Debug Chan Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "fifo_cap_en",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FIFO Cap Enable"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "fifo_cap",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FIFO Cap"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "tlm_rate",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "TLM Rate"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "pps_inv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "PPS Inv?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "reset",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Reset"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "fg_sync",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "FG Sync?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "hk_mux_mode",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "HK MUX Mode"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "hk_mux_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "HK MUX Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "z_inv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Z Inv?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "z_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Z Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "y_inv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Y Inv?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "y_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Y Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "x_inv",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "X Inv?"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "bool"
+                        }
+                    ]
+                },
+                {
+                    "name": "x_sel",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "X Sel"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_ph_ctrl",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Drive Phase Ctrl"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "1v2d",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "1.2V Ref"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "pps_rate",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "PPS Rate"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "pps_elapsed",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "PPS Elapsed"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "3v3rd",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "3.3V Ref"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "pps_width",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "PPS Width"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_ph_delay",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Drive Phase Delay"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "drv_ph_width",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Drive Phase Width"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                },
+                {
+                    "name": "v_drive",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "V Drive"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                },
+                {
+                    "name": "5v0",
+                    "physDim": "",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "5.0V ???"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1
+                            },
+                            "units": "",
+                            "valType": "int"
+                        }
+                    ]
+                }
+            ],
+            "name": "HSK",
+            "properties": [
+                {
+                    "name": "Label",
+                    "value": "Housekeeping"
+                }
+            ],
+            "xCoord": {
+                "name": "xCoord",
+                "physDim": "time",
+                "properties": [],
+                "scalars": [
+                    {
+                        "iSize": -1,
+                        "packet": {
+                            "channels": {},
+                            "numItems": 1
+                        },
+                        "units": "TT2000",
+                        "valType": "datetime"
+                    }
+                ]
+            }
+        }
+    },
+    "properties": [
+        {
+            "name": "Mission",
+            "value": "TRACERS"
+        },
+        {
+            "name": "instDatContactEmail",
+            "value": "chris-piker@uiowa.edu"
+        },
+        {
+            "name": "instDatContactName",
+            "value": "Chris Piker"
+        },
+        {
+            "name": "instEngContactEmail",
+            "value": "ericorrill@timoneerspace.com"
+        },
+        {
+            "name": "instEngContactName",
+            "value": "Eric Orrill"
+        },
+        {
+            "name": "instInstitution",
+            "value": "UCLA"
+        },
+        {
+            "name": "instLabel",
+            "value": "DC Magnetometer"
+        },
+        {
+            "name": "instSciContactEmail",
+            "value": "strangeway@epss.ucla.edu"
+        },
+        {
+            "name": "instSciContactName",
+            "value": "Robert Strangeway"
+        },
+        {
+            "name": "modelId",
+            "value": "fm1"
+        },
+        {
+            "name": "modelInfo",
+            "value": "Flight Model #1"
+        },
+        {
+            "name": "modelLabel",
+            "value": "FM-1"
+        }
+    ]
+}

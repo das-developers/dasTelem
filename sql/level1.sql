@@ -302,7 +302,13 @@ create table var_t (
 	vardata text[] default null,
 
 	units varchar(32) not null default '',
-	shape varchar(12)[] not null default '{"*"}',
+	-- Wanted to use a string array here, but downstream programs work better
+	-- with an int array instead (I'm looking at you dpq2).  Here's what the 
+	-- values mean:
+	--   variable does not change when changing this index:              0
+	--   variable changes with this index, and index range is variable: -1
+	--   variable changes with this index, and index has a fixed range: >0	
+	shape int[] not null default array[-1],
 	
 	-- If more then one component, have a component label
 	check( (comps = 1) or (cnames is not null)),
@@ -329,10 +335,12 @@ comment on column var_t.shape is
 in a dataset must have a compatable shape.  This means that
 if a variable is a function of an index, it must have the
 same index range as all other varibles in the dataset for 
-that index.  The following shapes are all compatable: 
-{"*","10","20"}  {"", "10", "20"}  {"*","",""} {"*","","20"}
-the following shapes are NOT compatable: 
-{"*","10","20"}  {"10","",""}  {"*", "", "30"}';
+that index.  (The special values -1 and -3 are used as 
+follows.  -1 = Variable length in dimesion (var), -3 no
+length in dimension (n/a).  The following shapes are all
+compatable:  {-1,10,20}  {0,10,20} {-1,0,0} 
+{var,n/a,20} the following shapes are NOT compatable: 
+{var,10,20} {10,null,null} {var, null, 30}';
 
 
 create or replace procedure coord_time(
@@ -387,7 +395,7 @@ begin
 	insert into var_t (
 		instrument, dataset, param, use, comps, datasrc, valtype, shape
 	) values (
-		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, array['*']
+		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, array[-1]
 	);
 end
 $do$ language plpgsql;
