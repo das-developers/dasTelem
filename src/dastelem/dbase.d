@@ -586,7 +586,7 @@ private void _addProps(
 		);
 	}
 	
-	infof("Sending: %s", sQuery);
+	//infof("Sending: %s", sQuery);
 	foreach(mRow; pConn.exec(sQuery).rangify())
 		jv.array ~= _mkProp(mRow, sPrefix);
 	
@@ -628,6 +628,74 @@ private JsonValue _mkParam(
 	return jv;
 }
 
+
+private bool _addVarChan(
+	ref JsonValue jvDs, string sParam, string sUse, string sL0Id, ref JsonValue jvChan
+){
+	JsonValue* pJvParam = null;
+	foreach(ref jvCoord; jvDs["coords"].object){
+		if(jvCoord["name"].str == sParam){
+			pJvParam = &jvCoord;
+			break;
+		}
+	}
+	if(!pJvParam){
+		foreach(ref jvData; jvDs["data"].array){
+			if(jvData["name"].str == sParam){
+				pJvParam = &jvData;
+				break;
+			}
+		}	
+	}
+
+	if(!pJvParam){
+		errorf("No coordinate or data parameter named '%s' in the dataset", sParam);
+		return false;
+	}
+
+	// Now look in the scalar or vector arrays for this variable
+	JsonValue* pJvVar;
+	OUTER: foreach(sClass; ["scalars","vectors"]){
+		if(sClass in *pJvParam){
+			foreach(ref jvScalar; (*pJvParam)[sClass].array){
+				if(jvScalar["use"].str == sUse){
+					pJvVar = &jvScalar;
+					break OUTER;
+				}
+			}
+		}
+	}
+	if(!pJvVar){
+		errorf("No variable with use '%s' in parameter '%s'.", sUse, sParam);
+		return false;
+	}
+
+	if(!("packet" in (*pJvVar))){
+		errorf("'packet' section not present in variable '%s:%s'", sParam, sUse);
+		return false;
+	}
+
+	JsonValue* pJvPkt = &((*pJvVar)["packet"]);
+	if(!("channels" in (*pJvPkt))){
+		errorf(
+			"'channels' dictionary missing from packet section of variable '%s:%s'",
+			sParam, sUse
+		);
+		return false;
+	}
+
+	JsonValue* pJvChans = &((*pJvPkt)["channels"]);
+		
+	// This makes the assumption that one L0 packet supplies only one channel
+	// per associated variable. (not that channels can supply cartesian vectors)
+	pJvChans.object[sL0Id] = jvChan;
+
+	//infof("My channel is %s", jvChan.toString());
+	//infof("And they attach to %s", jvChans.toString());
+
+	return true;
+}
+			
 /++ Returns a Level 0 to Level 1 or Quicklook packet codec configured using
  + database tables and provided filters.
  +
@@ -681,7 +749,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		return JsonValue();
 
 	// Looks like something can be read
-	JsonValue jvConf = parseJson(`{"properties":[], "datasets":{}}`);
+	JsonValue jvConf = parseJson(format!(
+		`{"instrument":"%s", "properties":[], "datasets":{}}`
+	)(sINST));
 
 	// Add Mission, Instrument and Model Properties
 	_addProps(jvConf["properties"], "",      pConn, "prop_t");
@@ -690,7 +760,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		["instrument":sInst, "model":sModel]
 	);
 
-	// Now loop over all the datasets identified above
+	// STAGE 1: Build all the datasets identified above
 	sQuery = format!(
 		"select instrument, dataset, l1id, qlid from dataset_t where "~
 		"instrument = '%s' and dataset in ('%s') order by seq;"
@@ -700,10 +770,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs = mDs["dataset"].as!string;
 
 		JsonValue jvDs = parseJson(format!(
-			`{"name":"%s", "properties":[], "data":[], "coords":{}}}`
-		)(sDs));
-
-		string sId = bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string;
+			`{"level1Id":"%s","name":"%s", "properties":[], "data":[], "coords":{}}}`
+		)(bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string, sDs));		
 		
 		// Add any properties for the dataset
 		_addProps(jvDs["properties"], "", pConn, "dprop_t", [
@@ -770,11 +838,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			// Similar items for vectors or scalars
 			string sValType = mVarRow["valtype"].as!string;
-			JsonValue jvVar = [ "valType": sValType, "units":mVarRow["units"].as!string];
-
-			string sUse = mVarRow["use"].as!string;
-			if(sUse != "center")
-				jvVar["use"] = sUse;
+			JsonValue jvVar = [ 
+				"valType": sValType, "units":mVarRow["units"].as!string, 
+				"use": mVarRow["use"].as!string
+			];
 
 			int[] pShape = mVarRow["shape"].as!(int[]);
 			foreach(i, sDim; ["iSize","jSize","kSize"]){
@@ -847,21 +914,21 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 		}
 	
-		jvConf["datasets"][sId] = jvDs;
+		jvConf["datasets"][sDs] = jvDs;
 	}
 
-/*
-
-	// Create a multi-channel decoder for each L0 packet ID of interest
+	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest
+	
 	string[] pCols = [
-		"subcom", "instrument", "dataset", "param", "use", "apid", "subid", 
-		"items", "bytes", "enc", "isseq", "start", "bits", "pad", "padevery",
-		"seqbeg", "seqinc", "idstart", "idbits", "numids", "idpad", "idenc"
+		"subcom", "instrument", "dataset", "param", "use", "chan_t.apid", "items", 
+		"bytes", "enc", "isseq", "start", "bits", "pad", "padevery", 
+		"seqbeg::text[] as seqbeg", "seqinc::text[] as seqinc", 
+		"subcom","subid","idstart", "idbits", "numids", "idpad", "idenc"
 	];
 
-	sQuery = format!("select (\n"~
+	sQuery = format!("select \n"~
 		"%s\n"~
-		") from \n"~
+		" from \n"~
 		"   chan_t left join subcom_t using (subcom) where instrument = '%s'\n"~
 		"   and dataset in ('%s')\n"
 	)(pCols.join(", "), sINST, pDs.join("', '"));
@@ -869,37 +936,66 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(pParams.length > 0)
 		sQuery ~= format!"   and param in ('%s')\n"(pParams.join("', '"));
 
-	if(pSets.length > 0)
+	if(pApid.length > 0)
 		sQuery ~= format!"   and chan_t.apid in (%s)\n"(
 			pApid.map!(n => format!"x'%03X'::int"(n)).join(", ")
 		);
 
 	sQuery ~= "order by dataset,param,chan_t.apid;";
+	QueryParams qpGetChans;
+	qpGetChans.sqlCommand = sQuery;
 
-	foreach(mRow; pConn.exec(sQuery).rangify()){
+	foreach(mChan; pConn.execParams(qpGetChans).rangify()){
 
-		// Build a one of:
-		// 1. A channel
+		string sL0PktId = to!string(mChan["apid"].as!short);
+		string sDs = mChan["dataset"].as!string;
 
-		string[string] mConfig;
-		foreach(sCol; pCols){
-			if(["apid","bytes","bits"]canFind(sCol))
-			mConfig[sCol] = mRow[sCol].as!string;
+		// Do the things that are the same for all channel types
+		JsonValue jvChan = parseJson(format!(
+			`{"level0Id":%s,"items":%d, "bytes":%d, "enc":"%s"}`)(sL0PktId, 
+			mChan["items"].as!int, mChan["bytes"].as!short, mChan["enc"].as!string
+		));
+
+		// Handle sequence channels
+		if(mChan["isseq"].as!bool){
+			jvChan["seqbeg"] = mChan["seqbeg"].as!(string[]);
+			jvChan["seqinc"] = mChan["seqbeg"].as!(string[]);
 		}
-		
-		ushort uApid = mRow["apid"].as!ushort;
-		if(!(uApid in mDecoder)){
-			mDecoder[uApid] = Decoder(sINST, uApid);
+		else{
+			// Will at least be a commutated channel, may be a subcom channel
+			jvChan["bits"] = mChan["bits"].as!short;
+			foreach(i, s; ["start", "pad", "padevery"]){
+				if(!(mChan[s].isNull))
+					jvChan[s] = mChan[s].as!(int[]);
+			}
+			
+			//Is subcom?
+			if(!mChan["subcom"].isNull){
+				jvChan["subid"] = mChan["subid"].as!(int[]);
+
+				// Note on numids.  If numids == items, then we have to look up a
+				// subid for each value instead of applying the same ID to all items.
+				//
+				// When the subcom ID is not the expected value, codec should emitt fill
+				foreach(s; ["idstart","numids","idpad"])
+					jvChan[s] = mChan[s].as!int;
+
+				jvChan["idbits"]  = mChan["idbits"].as!short;
+				jvChan["idenc"] = mChan["idenc"].as!string;
+			}
 		}
 
-		mDecode[uApid].addChan(mConfig);
+		// Now attach this channel to a variable
+		string sParam = mChan["param"].as!string;
+		string sUse = mChan["use"].as!string;
+		enforce(
+			_addVarChan(jvConf["datasets"][sDs], sParam, sUse, sL0PktId, jvChan),
+			format!"Could not locate channels object for %s, %s, %s:%s"(
+				sINST, sDs, sParam, sUse
+		));
 
-		string sDs = mRow["dataset"].as!string;
-		if(!pDs.canFind(sDs))
-			pDs ~= [sDs];
 	}
 
-	*/
 
 	return jvConf;
 }
