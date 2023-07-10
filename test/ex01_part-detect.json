@@ -1,0 +1,215 @@
+{
+    "datasets": {
+        "20": {
+            "coords": {
+                "phi": {
+                    "name": "φ",
+                    "physDim": "angle",
+                    "properties": [
+                        {
+                            "name": "CDF_varfmt",
+                            "value": "#[assembly]s_l%#[level]s_ace_anode_angle"
+                        },
+                        {
+                            "name": "Label",
+                            "value": "Look Direction in payload coords"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": 0,
+                            "jSize": 0,
+                            "kSize": 21,
+                            "sequence": {
+                                "interval": 10.0,
+                                "minval": -10.0
+                            },
+                            "units": "degrees",
+                            "valType": "real"
+                        }
+                    ]
+                },
+                "rho": {
+                    "name": "ρ",
+                    "physDim": "energy",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Electron Energy"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": 0,
+                            "jSize": 50,
+                            "kSize": 0,
+                            "units": "eV",
+                            "valType": "real",
+                            "values": [
+                                20.0,
+                                22.870000000000001,
+                                26.1499999999999986,
+                                29.9100000000000001,
+                                34.2000000000000028,
+                                39.1099999999999994,
+                                44.7199999999999989,
+                                51.1400000000000006,
+                                58.4799999999999969,
+                                66.8700000000000045,
+                                76.4699999999999989,
+                                87.4500000000000028,
+                                100.0,
+                                114.400000000000006,
+                                130.800000000000011,
+                                149.5,
+                                171.0,
+                                195.5,
+                                223.599999999999994,
+                                255.699999999999989,
+                                292.399999999999977,
+                                334.399999999999977,
+                                382.399999999999977,
+                                437.199999999999989,
+                                500.0,
+                                571.799999999999955,
+                                653.799999999999955,
+                                747.700000000000045,
+                                855.0,
+                                977.700000000000045,
+                                1118.0,
+                                1279.0,
+                                1462.0,
+                                1672.0,
+                                1912.0,
+                                2186.0,
+                                2500.0,
+                                2859.0,
+                                3269.0,
+                                3738.0,
+                                4275.0,
+                                4889.0,
+                                5590.0,
+                                6393.0,
+                                7310.0,
+                                8359.0,
+                                9559.0,
+                                10930.0,
+                                12500.0,
+                                14290.0
+                            ]
+                        }
+                    ]
+                },
+                "z": {
+                    "name": "z",
+                    "physDim": "time",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "UTC"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "jSize": 0,
+                            "kSize": 0,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 0
+                            },
+                            "units": "TT2000",
+                            "valType": "int"
+                        }
+                    ]
+                }
+            },
+            "data": [
+                {
+                    "name": "flux",
+                    "physDim": "flux",
+                    "properties": [
+                        {
+                            "name": "Label",
+                            "value": "Electron Distribution"
+                        }
+                    ],
+                    "scalars": [
+                        {
+                            "iSize": -1,
+                            "jSize": 50,
+                            "kSize": 21,
+                            "packet": {
+                                "channels": {},
+                                "numItems": 1050
+                            },
+                            "units": "",
+                            "valType": "uint"
+                        }
+                    ]
+                }
+            ],
+            "name": "EPD",
+            "properties": [
+                {
+                    "name": "Info",
+                    "value": "210 degree in-plane scans in 49 energies"
+                },
+                {
+                    "name": "Label",
+                    "value": "Electron Distribution"
+                }
+            ]
+        }
+    },
+    "properties": [
+        {
+            "name": "Mission",
+            "value": "TRACERS"
+        },
+        {
+            "name": "instDatContactEmail",
+            "value": "chris-piker@uiowa.edu"
+        },
+        {
+            "name": "instDatContactName",
+            "value": "Chris Piker"
+        },
+        {
+            "name": "instEngContactEmail",
+            "value": "antonio-washington@uiowa.edu"
+        },
+        {
+            "name": "instEngContactName",
+            "value": "Antonio Washington"
+        },
+        {
+            "name": "instInstitution",
+            "value": "The University of Iowa"
+        },
+        {
+            "name": "instLabel",
+            "value": "Analyzer for Cusp Electrons"
+        },
+        {
+            "name": "instSciContactEmail",
+            "value": "jasper-halekas@uiowa.edu"
+        },
+        {
+            "name": "instSciContactName",
+            "value": "Jasper Halekas"
+        },
+        {
+            "name": "modelId",
+            "value": "fm1"
+        },
+        {
+            "name": "modelInfo",
+            "value": "Flight Model #1"
+        },
+        {
+            "name": "modelLabel",
+            "value": "FM-1"
+        }
+    ]
+}

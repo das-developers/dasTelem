@@ -700,7 +700,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs = mDs["dataset"].as!string;
 
 		JsonValue jvDs = parseJson(format!(
-			`{"name":"%s", "properties":[], "data":[]}`
+			`{"name":"%s", "properties":[], "data":[], "coords":{}}}`
 		)(sDs));
 
 		string sId = bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string;
@@ -740,18 +740,18 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					case "r":   
 					case "rho": 
 					case "theta":
-					case "phi":   sCoordKey = (sParam ~= "Coord"); break;
-					case "ρ":     sCoordKey = "rhoCoord"; break;
-					case "θ":     sCoordKey = "thetaCoord"; break;
-					case "φ":     sCoordKey = "phiCoord"; break;
+					case "phi":   sCoordKey = sParam; break;
+					case "ρ":     sCoordKey = "rho"; break;
+					case "θ":     sCoordKey = "theta"; break;
+					case "φ":     sCoordKey = "phi"; break;
 					default:  enforce(false, format!"Unknown coordinate: '%s'"(sParam));
 				}
 
-				if(!(sCoordKey in jvDs)){
+				if(!(sCoordKey in jvDs["coords"])){
 					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
-					jvDs[sCoordKey] = jvParam;
+					jvDs["coords"][sCoordKey] = jvParam;
 				}
-				jvParam = jvDs[sCoordKey];
+				jvParam = jvDs["coords"][sCoordKey];
 			}
 			else{
 				// Loop over data list and find this parameter, if it exists
