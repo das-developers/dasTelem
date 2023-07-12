@@ -8,7 +8,7 @@ import std.array:     array, join;
 import std.ascii:     isAlphaNum;
 import std.bitmanip:  write;
 import std.conv:      to;
-import std.datetime:  DateTime;
+import std.datetime:  Date, DateTime;
 import std.exception: enforce;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
@@ -529,7 +529,10 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 		switch(sCol){
 		case "pname":
 			sTmp = mRow[sCol].as!string;
-			mProp["name"] = format!"%s%s%s"(sPrefix, sTmp[0..1].toUpper(), sTmp[1..$]);
+			if(sPrefix.length > 0)
+				mProp["name"] = format!"%s%s%s"(sPrefix, sTmp[0..1].toUpper(), sTmp[1..$]);
+			else
+				mProp["name"] = sTmp;
 			break;
 		case "ptype":
 			sTmp = mRow[sCol].as!string;
@@ -621,56 +624,37 @@ private JsonValue _pgAryToJv(T)(immutable(Value) pgVal)
 private JsonValue _mkParam(
 	string sDataset, string sParam, string sPhysDim, ref immutable(Answer) mProps
 ){
-	JsonValue jv = parseJson(format!(
-		`{"name":"%s", "physDim":"%s", "properties":[]}`
-	)(sParam, sPhysDim));
+	JsonValue jv = parseJson(format!`{"physDim":"%s", "properties":[], "vars":{}}`(sParam));
 	_addProps(jv["properties"], "", mProps, sDataset, sParam);
 	return jv;
 }
 
+//private JsonValue* getParam(ref JsonValue jvDs, string sParam){
+//	return null;
+//}
 
 private bool _addVarChan(
 	ref JsonValue jvDs, string sParam, string sUse, string sL0Id, ref JsonValue jvChan
 ){
 	JsonValue* pJvParam = null;
-	foreach(ref jvCoord; jvDs["coords"].object){
-		if(jvCoord["name"].str == sParam){
-			pJvParam = &jvCoord;
-			break;
-		}
-	}
-	if(!pJvParam){
-		foreach(ref jvData; jvDs["data"].array){
-			if(jvData["name"].str == sParam){
-				pJvParam = &jvData;
-				break;
-			}
-		}	
-	}
 
-	if(!pJvParam){
+	if(sParam in jvDs["coords"])
+		pJvParam = &(jvDs["coords"][sParam]);
+	else if (sParam in jvDs["data"])
+		pJvParam = &(jvDs["data"][sParam]);
+	else {
 		errorf("No coordinate or data parameter named '%s' in the dataset", sParam);
 		return false;
 	}
 
-	// Now look in the scalar or vector arrays for this variable
-	JsonValue* pJvVar;
-	OUTER: foreach(sClass; ["scalars","vectors"]){
-		if(sClass in *pJvParam){
-			foreach(ref jvScalar; (*pJvParam)[sClass].array){
-				if(jvScalar["use"].str == sUse){
-					pJvVar = &jvScalar;
-					break OUTER;
-				}
-			}
-		}
-	}
-	if(!pJvVar){
-		errorf("No variable with use '%s' in parameter '%s'.", sUse, sParam);
+	if(!(sUse in (*pJvParam)["vars"])){
+		errorf("Variable '%s:%s' not defined.", sUse, sParam);
 		return false;
 	}
 
-	if(!("packet" in (*pJvVar))){
+	JsonValue* pJvVar = &((*pJvParam)["vars"][sUse]);
+
+	if(!("packet" in *pJvVar)){
 		errorf("'packet' section not present in variable '%s:%s'", sParam, sUse);
 		return false;
 	}
@@ -750,7 +734,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	// Looks like something can be read
 	JsonValue jvConf = parseJson(format!(
-		`{"instrument":"%s", "properties":[], "datasets":{}}`
+		`{"properties":[{"name":"instrument", "value":"%s"}], "datasets":{}}`
 	)(sINST));
 
 	// Add Mission, Instrument and Model Properties
@@ -770,7 +754,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs = mDs["dataset"].as!string;
 
 		JsonValue jvDs = parseJson(format!(
-			`{"level1Id":"%s","name":"%s", "properties":[], "data":[], "coords":{}}}`
+			`{"pktId":"%s","name":"%s", "properties":[], "data":{}, "coords":{}}}`
 		)(bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string, sDs));		
 		
 		// Add any properties for the dataset
@@ -794,9 +778,12 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		"where instrument = $1 and dataset = $2 order by seq,use;";
 		p.argsVariadic(sINST, sDs);
 
+		int[] pDsShape;
+
 		foreach(mVarRow; pConn.execParams(p).rangify()){
-			string sParam = mVarRow["param"].as!string;
+			string sParam   = mVarRow["param"].as!string;
 			string sPhysDim = mVarRow["pdim"].as!string;
+			string sUse     = mVarRow["use"].as!string;
 
 			JsonValue jvParam;
 			if( mVarRow["coord"].as!bool == true){
@@ -823,30 +810,32 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 			else{
 				// Loop over data list and find this parameter, if it exists
-				foreach(i, jv; jvDs["data"].array){
-					if(("name" in jv)&&(jv["name"] == JsonValue(sParam))){
-						jvParam = jvDs["data"][i];
-						break;
-					}
-				}
-				if(jvParam.isNull()){
+				if(!(sParam in jvDs["data"])){
 					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
-					jvDs["data"].array ~= jvParam;
+					jvDs["data"][sParam] = jvParam;
 				}
-				jvParam = jvDs["data"].array[$-1];
+				jvParam = jvDs["data"][sParam];
 			}
 
 			// Similar items for vectors or scalars
 			string sValType = mVarRow["valtype"].as!string;
-			JsonValue jvVar = [ 
-				"valType": sValType, "units":mVarRow["units"].as!string, 
-				"use": mVarRow["use"].as!string
-			];
-
+			JsonValue jvVar = ["valType": sValType, "units":mVarRow["units"].as!string];
+			
 			int[] pShape = mVarRow["shape"].as!(int[]);
-			foreach(i, sDim; ["iSize","jSize","kSize"]){
-				if(pShape.length > i)
-					jvVar[sDim] = pShape[i];
+			jvVar["shape"] = pShape;
+			if(pDsShape.length < pShape.length){
+				pDsShape.length = pShape.length; // inits to 0
+			}
+			foreach(i; 0..pShape.length){
+				if(pDsShape[i] == 0)
+					pDsShape[i] = pShape[i];
+				else
+					enforce(
+						(pShape[i] == 0)||(pShape[i] == pDsShape[i]),
+						format!"Variable %s:%s shape %s does not match dataset %s shape %s"(
+							sParam, sUse, pShape, sDs, pDsShape
+						)
+					);
 			}
 
 			// Handle the packet, sequence or values sub-element
@@ -888,9 +877,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				jvVar["packet"] = parseJson(format!`{"numItems":%d, "channels":{}}`(nItems));
 			}
 
-			// If this item is a vector add the component defintions either way, drop it
-			// in the right list
+			// If this item is a vector add the component defintions
 			if(mVarRow["comps"].as!short != 1){
+				jvVar["varType"]  = "vector";
 				jvVar["vecClass"] = "cartesian";
 
 				foreach(i; 0..mVarRow["cnames"].asArray.length){
@@ -900,23 +889,18 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					else
 						jvVar["components"] ~= [["name":sComp]];
 				}
-
-				if(!("vectors" in jvParam)) 
-					jvParam.object["vectors"] = parseJson(`[]`);
-
-				jvParam["vectors"].array ~= jvVar;
 			}
 			else{
-				if(!("scalars" in jvParam))
-					jvParam.object["scalars"] = parseJson(`[]`);
-
-				jvParam["scalars"].array ~= jvVar;
+				jvVar["varType"] = "scalar";				
 			}
+			
+			jvParam["vars"][sUse] = jvVar;
 		}
 	
+		jvDs["shape"] = pDsShape;
 		jvConf["datasets"][sDs] = jvDs;
 	}
-
+ 
 	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest
 	
 	string[] pCols = [
@@ -996,8 +980,136 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	}
 
+	//return jvConf;
+
+	// STAGE 3: Attach calibration data if this is quicklook.  
+	//   Try for a model specific calibration if present, if not get a default
+	//   version with model == null
+
+	if(!bCalib)
+		return jvConf;
+
+	sQuery = format!(
+		"select model, dataset, param, use, physdim, caltype, "~
+		"caldata::text[][] as caldata, array_length(caldata, 1) as ncomp, "~
+		"units, valtype, extsrc, extdate from cal_t where instrument = '%s'"
+	)(sINST);
+	if(sModel.length > 0)
+		sQuery ~= format!" and ((model is null) or (model = '%s'))"(sModel);
+	else
+		sQuery ~= format!" and model is null";
+	if(pParams.length > 0)
+		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
+	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
+	sQuery ~= " order by dataset, param;";
+	QueryParams p;
+	p.sqlCommand = sQuery;
+
+	// Must query as strings in order to handle arrays of unknown dimensionality
+	// (bummer), otherwise we have to cast the data as the right type in 
+	// order to read it, but we don't know the type until we read it (catch22)
+
+	foreach(mCal; pConn.execParams(p).rangify()){
+		// Get the value which will recive the
+		string sDs =    mCal["dataset"].as!string;
+		string sParam = mCal["param"].as!string;
+		string sUse =   mCal["use"].as!string;
+		
+		JsonValue* pParam;
+		if(sParam in jvConf["datasets"][sDs]["data"])
+			pParam = &(jvConf["datasets"][sDs]["data"][sParam]);
+		else if(sParam in jvConf["datasets"][sDs]["coords"])
+			pParam = &(jvConf["datasets"][sDs]["coords"][sParam]);
+		else
+			enforce(false, format!"Parameter %s not present in dataset %s"(sParam, sDs));
+
+		// Calibration can change the physical dimension
+		(*pParam)["physDim"] = mCal["physdim"].as!string;
+
+		// Add properties for the calibration data source and when it was refereneced
+		if(!mCal["extsrc"].isNull)
+			(*pParam)["properties"].array ~= JsonValue([
+				"name":"calDataSource", "value":mCal["extsrc"].as!string
+			]);
+		if(!mCal["extsrc"].isNull){
+			string sCalDate = mCal["extdate"].as!Date.toISOExtString();
+			(*pParam)["properties"].array ~= JsonValue([
+				"name":"calDate", "type":"datetime", "value":sCalDate
+			]);
+		}
+
+		// Get the cals map
+		if(!("cals" in (*pParam))) 
+			(*pParam)["cals"] = parseJson(`{}`);
+
+		string sCalType = mCal["calType"].as!string;
+		string sValType = mCal["valType"].as!string;
+		(*pParam)["cals"][sUse] = [
+			"units": mCal["units"].as!string, "valType": sValType,  "calType": sCalType
+		];
+
+		// Now create either a polynomial or map item for each component
+		int nComps = mCal["ncomp"].as!int;
+
+		// If this is a vector, we're going to need a component dictionary
+		string[] pComp;
+		if(nComps > 1){
+			infof("Vector cal");
+			JsonValue jvVarComps = (*pParam)["vars"][sUse]["components"];
+			foreach(i; 0..jvVarComps.array.length)
+				pComp ~= [jvVarComps[i]["name"].str];
+
+			(*pParam)["cals"][sUse]["components"] = parseJson(format!`{%s}`(
+				pComp.map!(s => format!`"%s":{}`(s) ).join(", ")
+			));
+		}
+
+		string[][] pCalData = mCal["caldata"].as!(string[][]);
+		foreach(i; 0..nComps){
+			// What to attach it to
+			JsonValue* pCal;
+			if(nComps > 1)
+				pCal = &((*pParam)["cals"][sUse]["components"][pComp[i]]);
+			else
+				pCal = &((*pParam)["cals"][sUse]);
+
+
+			// Convert string calibration data into the right json type
+			switch(sCalType){
+
+			case "poly":   // Poly cals only work for real value outputs
+				if(sValType != "real")
+					enforce(false, format!(
+						"Polynomial calibrations required real value outputs, not %s"
+					)(sValType));
+				(*pCal)["polynomial"] = pCalData[i].map!(s => to!double(s)).array;
+				break; 
+
+			case "map":   // map cals work for many types of outputs
+
+				switch(sValType){
+					case "real":
+						(*pCal)["map"] = pCalData[i].map!(s => to!double(s)).array;
+						break;
+					case "int":
+					case "unit":
+						(*pCal)["map"] = pCalData[i].map!(s => to!int(s)).array;
+						break;
+					default:
+						(*pCal)["map"] = pCalData[i];
+				}
+				break;
+
+			default:
+				enforce(false, format!"Unknown calibration type: %s"(sCalType));
+			}
+		}
+	}
 
 	return jvConf;
 }
 
 // Other builds for other codecs or for DasCodecs from other input data go here...
+
+
+
