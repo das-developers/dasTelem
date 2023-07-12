@@ -32,6 +32,7 @@ import std.algorithm: copy, canFind, map;
 import std.conv:      ConvException, to;
 import std.exception: enforce;
 import std.format:    format;
+import std.json:      JSONValue;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, stderr;
@@ -45,9 +46,9 @@ import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams,
-                       lv0DbReader, isInstrument, apidsByInst, setsByInst,
-                       codecConfig;
-//import dastelem.codec:  dasCodec;
+                       lv0DbReader, isInstrument, apidsByInst, setsByInst;
+                       
+import dastelem.config: codecConfig;
 
 /* Static ***************************************************************** */
 
@@ -282,36 +283,21 @@ int main(string[] argv){
 	try{
 		//sCal  = raw ? "Level 0" : "Level 1";
 		string sSuffix;
-		if(pSets.length)
-			sSuffix = " - " ~ pSets.join(", ").replace('_', ' ');
+		if(pApids.length)
+			sSuffix = format!"(APID %s)"( pApids.map!(n => format!"x%X"(n)).join(", "));
+		else
+			sSuffix = "";
 		
-		if(pApids.length){
-			if(sSuffix.length) sSuffix ~= " - ";
-			sSuffix ~= "APID " ~ pApids.map!(n => format!"x%X"(n)).join(", ");
-		}
 		string sDataLevel = "Level 1";
 		if(bQuicklook) sDataLevel = "QuickLook";
-		sTitle = format!"%s %s - %s - %s"(
+		sTitle = format!"%s %s - %s %s"(
 			sInst.toUpper(), sModel.toUpper(), sDataLevel, sSuffix
 		);
 	}
 	catch(ConvException ex){
-		writeStreamHeader!DASVER;
+		writeStreamHeader!DASVER();
 		return writeException!DASVER(StreamExc.Query, ex.toString());
 	}
-
-	// Write a stream header with the given property set
-	Property[] pProps;
-	pProps ~= Property("title", sTitle);
-
-version(das2){
-	// Hack in waveform table setting for Autoplot compatibility
-	if(_isRank2ScalarWaveform(pApids))
-		pProps ~= Property("renderer","waveform");
-}
-	
-	if(!bPrnConf)
-		writeStreamHeader!DASVER(pProps);
 
 	size_t uPktsIn = 0;
 
@@ -326,17 +312,25 @@ version(das2){
 		if(bPrnConf)
 			infof("No datasets match your selection criteria.");
 		else{
-			writeStreamHeader!DASVER(pProps);
+			writeStreamHeader!DASVER();
 			return writeException!DASVER(
 				StreamExc.Query, "No datasets match your selection criteria."
 			);
 		}
 	}
 
+	conf["properties"].array ~= JSONValue(["name":"title","value": sTitle]);
+
 	if(bPrnConf){
 		stdout.write(conf.toPrettyString());
 		return 0;
 	}
+
+version(das2){
+	// Hack in waveform table setting for Autoplot compatibility
+	if(_isRank2ScalarWaveform(pApids))
+		conf["properties"].array ~= JSONValue(["name":"renderer","value":"waveform"]);
+}
 
 	// Any troubles that appear at this point should be sever errors
 	ubyte[] data; // del-me once codec compiles
