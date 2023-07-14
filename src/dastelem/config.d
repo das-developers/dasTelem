@@ -2,7 +2,7 @@
 
 module dastelem.config;
 
-import std.algorithm: canFind, map;
+import std.algorithm: canFind, map, sort;
 import std.array:     array;
 import std.conv:      to;
 import std.exception: enforce;
@@ -16,10 +16,10 @@ import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
 
 import das2.log:  infof, errorf;
 
-/* ************************************************************************ */
+private alias JsonValue = JSONValue;  // Just a style thing
+private alias parseJson = parseJSON; 
 
-alias JsonValue = JSONValue;  // Just a style thing
-alias parseJson = parseJSON; 
+/* ************************************************************************ */
 
 string[string] g_mDbToDasType;
 
@@ -133,7 +133,7 @@ private JsonValue _pgAryToJv(T)(immutable(Value) pgVal)
 private JsonValue _mkParam(
 	string sDataset, string sParam, string sPhysDim, ref immutable(Answer) mProps
 ){
-	JsonValue jv = parseJson(format!`{"physDim":"%s", "properties":[], "vars":{}}`(sParam));
+	JsonValue jv = parseJson(format!`{"physDim":"%s", "properties":[], "vars":{}}`(sPhysDim));
 	_addProps(jv["properties"], "", mProps, sDataset, sParam);
 	return jv;
 }
@@ -263,7 +263,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs = mDs["dataset"].as!string;
 
 		JsonValue jvDs = parseJson(format!(
-			`{"pktId":"%s","name":"%s", "properties":[], "data":{}, "coords":{}}}`
+			`{"pktId":"%s","name":"%s", "properties":[], "coords":{}}, `~
+			`"data":{}, "order":[]}`
 		)(bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string, sDs));		
 		
 		// Add any properties for the dataset
@@ -282,12 +283,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// Get all the params and variables for this dataset
 		p.sqlCommand = "select "~
 		"instrument,dataset,param,pdim,use,coord,comps,cnames::text[] as cnames"~
-		",datasrc,valtype,vardata::text[] as vardata,units,shape "~
+		",datasrc,valtype,vardata::text[] as vardata,units,shape,seq "~
 		"from param_t left join var_t using (instrument,dataset,param) "~
 		"where instrument = $1 and dataset = $2 order by seq,use;";
 		p.argsVariadic(sINST, sDs);
 
 		int[] pDsShape;
+		string[int] mDsOrder;
 
 		foreach(mVarRow; pConn.execParams(p).rangify()){
 			string sParam   = mVarRow["param"].as!string;
@@ -322,6 +324,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				if(!(sParam in jvDs["data"])){
 					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
 					jvDs["data"][sParam] = jvParam;
+					mDsOrder[ mVarRow["seq"].as!int ] = sParam;
 				}
 				jvParam = jvDs["data"][sParam];
 			}
@@ -406,6 +409,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			jvParam["vars"][sUse] = jvVar;
 		}
 	
+		int[] keys = mDsOrder.keys;
+		keys.sort();
+		jvDs["order"] = keys.map!(s => mDsOrder[s]).array;
 		jvDs["shape"] = pDsShape;
 		jvConf["datasets"][sDs] = jvDs;
 	}

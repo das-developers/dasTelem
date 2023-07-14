@@ -49,6 +49,7 @@ import dastelem.dbase: as, rangify, Answer, Connection, QueryParams,
                        lv0DbReader, isInstrument, apidsByInst, setsByInst;
                        
 import dastelem.config: codecConfig;
+import dastelem.codec:  streamCodec;
 
 /* Static ***************************************************************** */
 
@@ -57,17 +58,6 @@ version(das2){
 
 	const string PROG = "tis_l0db_das2";
 	const string STREAM_VER = "v2.2";
-
-	// List the APIDs that are going to need a renderer property for Autoplot 
-	// compatability.  
-	immutable(ushort[]) g_aNeedsRenderer = [0x267];
-	
-	bool _isRank2ScalarWaveform(ushort[] pApids){
-		foreach(apid; g_aNeedsRenderer){
-			if(pApids.canFind(apid)) return true;
-		}
-		return false;
-	}
 }
 version(das3){
 	immutable(StreamFmt) DASVER = StreamFmt.v30;
@@ -326,19 +316,13 @@ int main(string[] argv){
 		return 0;
 	}
 
-version(das2){
-	// Hack in waveform table setting for Autoplot compatibility
-	if(_isRank2ScalarWaveform(pApids))
-		conf["properties"].array ~= JSONValue(["name":"renderer","value":"waveform"]);
-}
-
 	// Any troubles that appear at this point should be sever errors
 	ubyte[] data; // del-me once codec compiles
 	try{
 		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.tee!(_ => uPktsIn++)
-			//.dasCcsdsCodec!DASVER(conf)
-			.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+			.streamCodec!(DASVER)(conf, bQuicklook)
+			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.flushBinWriter();
 	}
 	catch(Exception ex){
