@@ -284,8 +284,8 @@ begin
 		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
 	end if;
 
-	select model into nModel from model_t where 
-		model_t.instrument = sInst and model_t.mtoken = lower(sModel);
+	select mid into nModel from model_t where 
+		model_t.instrument = sInst and model_t.model = lower(sModel);
 	if not found then
 		raise exception 'Model % is not defined for instrument % ', sModel, sInst;
 	end if;
@@ -315,8 +315,8 @@ begin
 		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
 	end if;
 
-	select mtoken into sModel from model_t where
-		model_t.instrument = sInst and model_t.model = nModel::smallint;
+	select model into sModel from model_t where
+		model_t.instrument = sInst and model_t.mid = nModel::smallint;
 	if not found then
 		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
 	end if;
@@ -415,7 +415,7 @@ begin
 		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
 	end if;
 
-	select mtoken into sModel from model_t where
+	select model into sModel from model_t where
 		model_t.instrument = sInst and model_t.model = nModel::smallint;
 	if not found then
 		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
