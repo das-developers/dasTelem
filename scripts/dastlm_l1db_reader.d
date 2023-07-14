@@ -51,6 +51,8 @@ import dastelem.dbase: as, rangify, Answer, Connection, QueryParams,
 import dastelem.config: codecConfig;
 import dastelem.codec:  streamCodec;
 
+alias JsonValue = JSONValue;
+
 /* Static ***************************************************************** */
 
 version(das2){
@@ -294,7 +296,7 @@ int main(string[] argv){
 	// Build a codec definition using the database as an input source
 	// (Though not applicable here, simpiler codecs might be defined from 
 	//  static JSON configs)
-	auto conf = codecConfig(
+	JsonValue conf = codecConfig(
 		conn, sInst, cast(string)(aModel[]), pApids, pSets, pParams, bQuicklook
 	);
 
@@ -309,7 +311,7 @@ int main(string[] argv){
 		}
 	}
 
-	conf["properties"].array ~= JSONValue(["name":"title","value": sTitle]);
+	conf["properties"].array ~= JsonValue(["name":"title","value": sTitle]);
 
 	if(bPrnConf){
 		stdout.write(conf.toPrettyString());

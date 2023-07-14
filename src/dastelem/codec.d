@@ -18,13 +18,14 @@ import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
 
 import dastelem.packet: SegState, NOT_SEGMENTED;
 
-// TODO: Remove this
+// TODO: Remove these
 enum MAX_SEGMENTS = 16;
+enum MAX_L0IDS    = 32;
 
 
 private alias rep = representation;  // Just a style thing
-private alias JsonValue = JSONValue;  
-private alias parseJson = parseJSON;
+alias JsonValue = JSONValue;
+alias parseJson = parseJSON;
 
 /* ************************************************************************* */
 /++ Expectations on input L0Pkt elements +/
@@ -53,9 +54,7 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
  +
  + 
  +/
-struct StreamCodec(
-	size_t MAX_L0IDS = 32, StreamFmt SF = StreamFmt.v30, PR
-)
+struct StreamCodec(StreamFmt SF, PR)
 	if(isInputRange!PR && isUsableL0Pkt!(ElementType!PR))
 {
 	alias L0PKT = ElementType!PR;
@@ -210,7 +209,7 @@ private:
 		// And now for the gift that keeps on giving... the timeoffset kludge
 		// from das2. (Ugh, this one of many expediant, and bad, ideas in das2)
 		static if(SF == StreamFmt.v22){
-			foreach(sDs; jvConf["datasets"]){
+			foreach(sDs; jvConf["datasets"].object.byKey()){
 				if("x" in jvConf["datasets"][sDs]["coords"]){
 					if("offset" in jvConf["datasets"][sDs]["coords"]["x"]["vars"]){
 						pProp ~= Property("renderer","waveform");
@@ -233,11 +232,10 @@ private:
  +    bCalib  = Transform L1 data to L2 using calibration information in the
  +              config
  +/
-StreamCodec!(MAX_L0IDS, SF, PR) streamCodec(
-	size_t MAX_L0IDS = 32, StreamFmt SF = StreamFmt.v30, PR
-)(PR packets, JsonValue jvConf, bool bCalib)
-{
-	return StreamCodec!(MAX_L0IDS, SF, PR)(packets, jvConf, bCalib);
+StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
+	PR packets, JsonValue jvConf, bool bCalib
+){
+	return StreamCodec!(SF, PR)(packets, jvConf, bCalib);
 }
 
 /* ************************************************************************* */
@@ -321,7 +319,7 @@ public:
 			packet.write("</packet>\n".rep);
 		}
 		
-		_pHeader = packet.bytes();  // Okay due to "USE_HEAP" above
+		_pHeader = packet.bytes().array;  // Okay due to "USE_HEAP" above?
 	}
 
 	/++ Return list of all Level0 IDs I can read something from +/
@@ -391,12 +389,12 @@ private:
 			//
 			// If there is a Z coordinate, it can't convert to das2
 
-			foreach(sCoord; ["z","phi","theta","r","phi"]){
+			if(bCoord && ["z","phi","theta","r","phi"].canFind(sParam)){
 				throw new Exception(format!(
 					"'%s' coordinate present, codec output is not das2 compatable."~
 					" For das2 clients, run das3 output through a coordinate "~
 					"reduction program first."
-				)(sCoord));
+				)(sParam));
 			}
 
 			packet.writef!"<x name=\"\" units=\"\" type=\"\" />";
