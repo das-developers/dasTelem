@@ -263,7 +263,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs = mDs["dataset"].as!string;
 
 		JsonValue jvDs = parseJson(format!(
-			`{"pktId":"%s","name":"%s", "properties":[], "coords":{}}, `~
+			`{"pktId":"%s","name":"%s", "properties":[], "coords":{}, `~
 			`"data":{}, "order":[]}`
 		)(bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string, sDs));		
 		

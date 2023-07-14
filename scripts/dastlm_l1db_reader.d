@@ -440,7 +440,7 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	}
 
 	p.sqlCommand = "select "~
-	"distinct dataset, dataset_t.label, 'x'||to_hex(apid::int) as apid "~
+	"distinct dataset, 'x'||to_hex(apid::int) as apid "~
 	"from "~
 	"apid_t join ( "~
 	  "chan_t join dataset_t using (dataset) "~
@@ -449,16 +449,14 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	int i = 0;
 	string sLastDs = "";
 	foreach(row; conn.execParams(p).rangify()){
-		string sDs = row[0].as!string;
-		string sApid = row[2].as!string;
+		string sDs = row["dataset"].as!string;
+		string sApid = row["apid"].as!string;
 		if(i == 0){
 			stderr.write(format!"\n%s Datasets:"(sInst.toUpper()));
 		}
 		else{
 			if(sDs != sLastDs)
-				stderr.write(format!"\n   %s  \"%s\"  source: %s"(
-					sDs, row[1].as!string, sApid
-				));
+				stderr.write(format!"\n   %s  source: %s"(sDs, sApid));
 			else
 				stderr.write(format!", %s"(sApid));
 		}

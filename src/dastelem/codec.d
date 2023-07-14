@@ -86,10 +86,11 @@ public:
 		// Loop over all the datasets creating decoders
 		_codecs.reserve = jvConf["datasets"].object.length;
 
-		foreach(jv; jvConf["datasets"].object){
-			string sDs = jv.str;
+		foreach(string sDs; jvConf["datasets"].object.byKey()){
 			string sDsPath = format!"%s/%s"(_inst, sDs);
-			_codecs ~= [ DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath) ];
+			_codecs ~= [ 
+				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath) 
+			];
 
 			// Also save off a list of which L0 packet IDs I can parse
 			ushort[] pPktsForDs = _codecs[$-1].idLevel0();
@@ -108,8 +109,9 @@ public:
 	@property bool empty(){ return _outBuf[].length == 0; }
 
 	void popFront(){
-		_packets.popFront();
 		_setFront();
+		if(!_packets.empty()) 
+			_packets.popFront();
 	}
 
 	/* End of public interface */
@@ -259,7 +261,7 @@ public:
 		_headerSet = false;
 
 		PktBuf!(USE_HEAP, SF) packet;
-		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].integer));
+		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].str));
 
 		long[] pShape = jvDs["shape"].array.map!(jv => jv.integer).array;
 		string sDs = jvDs["name"].str;
