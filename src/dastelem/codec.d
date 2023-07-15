@@ -9,12 +9,13 @@ import std.format:    format;
 import std.json:      JSONValue, parseJSON;
 import std.range:     ElementType, isInputRange;
 import std.stdio:     stderr;
-import std.string:    representation, toUpper;
+import std.string:    join, representation, startsWith, toUpper;
 import std.traits:    hasMember;
+import std.typecons:  tuple, Tuple;
 
 import das2.log:      debugf, warnf, errorf;
 import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
-                      writeStreamHdr;
+                      writeStreamHdr, ProdException, StreamExc;
 
 import dastelem.packet: SegState, NOT_SEGMENTED;
 
@@ -27,9 +28,8 @@ private alias rep = representation;  // Just a style thing
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON;
 
-/* ************************************************************************* */
-/++ Expectations on input L0Pkt elements +/
 
+/++ Expectations on input L0Pkt elements +/
 enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
 	hasMember!(T, "header")&&hasMember!(T, "data")&&hasMember!(T, "sclk")&&
 	hasMember!(T, "modelName")&&hasMember!(T, "segmented")&&
@@ -37,42 +37,29 @@ enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
 	hasMember!(T, "expectCkSum")&&hasMember!(T, "checkSum")&&hasMember!(T, "hasTt2k")&&
 	hasMember!(T, "ttscet")&&hasMember!(T, "utc");
 
-T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
-{
-	foreach(ref jv; jvArray.array){
-		if(jv["name"].str == sName){
-			return to!T(jv["value"].str);
-		}
-	}
-
-	return missing;
-}
-
 /* ************************************************************************* */
 
-/++ Transfrom L0 packet streams to L1/QL packet streams
- +
+/++ Make a stream codec input range object using a JSON definition.
  + 
+ + Params:
+ +    packets = An input range that produces L0 packets
+ +    jvConf  = A JSON codec configuration as produced by config.codecConfig 
+ +              or it's equivalent
+ +    bCalib  = Transform L1 data to L2 using calibration information in the
+ +              config
  +/
-struct StreamCodec(StreamFmt SF, PR)
+public StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
+	PR packets, JsonValue jvConf, bool bCalib
+){
+	return StreamCodec!(SF, PR)(packets, jvConf, bCalib);
+}
+
+public struct StreamCodec(StreamFmt SF, PR)
 	if(isInputRange!PR && isUsableL0Pkt!(ElementType!PR))
 {
 	alias L0PKT = ElementType!PR;
-
-private:
-	PR       _packets;             // Input range
-	string   _inst;                // This instrument
-	Appender!(ubyte[]) _outBuf;    // Heap based output buffer
-
-	bool    _quickLook;            // If true, calibrate data
-
-	L0PKT[][ushort] _segSet;       // Accumlator for segmented data
-	DsCodec!(L0PKT,SF)[] _codecs;  // One codec for each interleaved dataset
-
-	ushort[MAX_L0IDS] _aL0Ids;
-	int _uL0IdLen;
 	
-	/* Start of public interface */
+// The constructor and range functions are the extent of the public interface
 public:
 	this(PR packets, JsonValue jvConf, bool bCalib)
 	{
@@ -113,8 +100,20 @@ public:
 			_packets.popFront();
 	}
 
-	/* End of public interface */
+// Rest of structure (and rest of this file) is private
 private:
+	PR       _packets;             // Input range
+	string   _inst;                // This instrument
+	Appender!(ubyte[]) _outBuf;    // Heap based output buffer
+
+	bool    _quickLook;            // If true, calibrate data
+
+	L0PKT[][ushort] _segSet;       // Accumlator for segmented data
+	DsCodec!(L0PKT,SF)[] _codecs;  // One codec for each interleaved dataset
+
+	ushort[MAX_L0IDS] _aL0Ids;
+	int _uL0IdLen;
+
 
 	void _setFront(){
 		_outBuf.clear();
@@ -197,7 +196,6 @@ private:
 		}
 	}
 
-private:
 	// Loop through the properties and output a stream header
 	void _setHeader(ref JsonValue jvConf)
 	{
@@ -223,109 +221,74 @@ private:
 	}
 }
 
-/++ Make a stream codec input range object using a JSON definition.
- + 
- + Params:
- +    packets = An input range that produces L0 packets
- +    jvConf  = A JSON codec configuration as produced by config.codecConfig 
- +              or it's equivalent
- +    bCalib  = Transform L1 data to L2 using calibration information in the
- +              config
- +/
-StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
-	PR packets, JsonValue jvConf, bool bCalib
-){
-	return StreamCodec!(SF, PR)(packets, jvConf, bCalib);
-}
-
 /* ************************************************************************* */
 
-struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30) 
+private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30) 
 	if(isUsableL0Pkt!L0PKT)
 {
-private:
+
+	static const string[] aCoOrder = ["x","y","rho","r","theta","phi","z"];
+
 	string  _name; // remember my path for debug purposes
 	ubyte[] _pHeader;
 	bool    _headerSet;
 	ushort  _pktId;
 
 	// Only params with packet data matter after the header is constructed.
-	VarCodec!(L0PKT,SF)[] _pktVars;
+	VarCodec!(L0PKT,SF)[] _codecs;
 
-public:
 	this(ref JsonValue jvDs, string sConfPath)
 	{
 		_name = sConfPath;
 		_headerSet = false;
 
-		PktBuf!(USE_HEAP, SF) packet;
-		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].str));
+		_mkHeader(jvDs);
 
-		long[] pShape = jvDs["shape"].array.map!(jv => jv.integer).array;
-		string sDs = jvDs["name"].str;
-		static if(SF == StreamFmt.v30){
-			packet.writef!"\n<dataset name=\"%s\" rank=\"%d\""(sDs, pShape.length);
-
-			foreach(i, sIdx; ["i","j","k","l","m","n"]){
-				if(pShape.length > i){
-					packet.writef!" %sSize=\"%s\""( 
-						sIdx, pShape[i] == -1 ? "*" : to!string(pShape[1])
-					);
-				}
-			}
-
-			packet.write(">\n".rep);
-		}
-		else{
-			if(pShape.length > 2){
-				throw new Exception(format!(
-					"Dataset %s is rank %d, direct output to das2 is not possible."~
-					" Instead run the das3 output through a rank reduction stream "~
-					"procssor."
-				)(sDs, pShape.length));
-			}
-			packet.write("\n<packet>\n".rep);
-		}
-
-		// For das3, add any dataset properties
-		static if(SF == StreamFmt.v30){
-			if("properties" in jvDs){
-				packet.write("  <properties>\n".rep);
-
-				foreach(ref JsonValue jvProp; jvDs["properties"].array)
-					packet.writef!"%s%s\n"("    ", Property(jvProp).toString!SF());
-
-				packet.write("  </properties>\n".rep);
-			}
-		}
-
-		// Add coordinates in order by axis
-		foreach(sParam; ["x","y","rho","r","theta","phi","z"]){
-			if(sParam in jvDs["coords"])
-				_makeParam(COORD, sParam, jvDs["coords"][sParam], packet);
-		}
-
-		// Add data in order by the given sequence.  If data is present the order
-		// array must be too.
-		if("data" in jvDs){
-			foreach(jv; jvDs["order"].array)
-				_makeParam(DATA, jv.str, jvDs["data"][jv.str], packet);
-		}
-
-		static if(SF == StreamFmt.v30){
-			packet.write("</dataset>\n".rep);
-		}
-		else{
-			packet.write("</packet>\n".rep);
-		}
+		// Make codecs for each variable that has packet data 
+		// This needs to be done *in order*
 		
-		_pHeader = packet.bytes().array;  // Okay due to "USE_HEAP" above?
+		foreach(sParam; aCoOrder){
+			if(!(sParam in jvDs["coords"])) continue;
+			JsonValue jvParam = jvDs["coords"][sParam];
+
+			foreach(sUse; jvParam["vars"].object.byKey())
+				_codecMaybe(jvParam["vars"][sUse], sParam, sUse);
+		}
+
+		if("data" in jvDs){
+			foreach(jv; jvDs["order"].array){
+				string sParam = jv.str;
+				JsonValue jvParam = jvDs["data"][sParam];
+
+				foreach(sUse; jvParam["vars"].object.byKey())
+					_codecMaybe(jvParam["vars"][sUse], sParam, sUse);
+			}
+		}
 	}
 
-	/++ Return list of all Level0 IDs I can read something from +/
+	void _codecMaybe(ref JsonValue jvVar, string sParam, string sUse)
+	{
+		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
+			return;
+
+		// If I don't have a channel then I can't convert packet data
+		if(!("packet" in jvVar) || !("channels" in jvVar["packet"]))
+			return;
+
+		string sConfPath = format!"%s/%s:%s"(_name, sParam, sUse);
+
+		_codecs ~= [ VarCodec!(L0PKT,SF)(jvVar, sConfPath) ];
+	}
+
+	// Return list of all Level0 IDs I can read something from
 	ushort[] idLevel0()
 	{
+		// Ask my var codects which L0 packet IDs they care about
 		ushort[] pIds;
+		foreach(codec; _codecs){
+			foreach(ushort nL0Id; codec.idLevel0())
+				if(!pIds.canFind(nL0Id)) pIds ~= [nL0Id];
+		}
 
 		return pIds;
 	}
@@ -339,7 +302,7 @@ public:
 	/++ Read from a single level 0 packet +/
 	bool read(ref L0PKT l0Pkt){
 
-
+		// Yea, sure I read the words... mostly.
 		return true;
 	}
 
@@ -353,61 +316,78 @@ public:
 		// Also, write the header if you haven't yet
 		if(!_headerSet){
 			buf.put(_pHeader);
+			_headerSet = true;
 		}
 
 		return true;
 	}
 
-private:
-	enum COORD = true;
-	enum DATA  = false;
+static if(SF == StreamFmt.v30){
+
+	////////////////////////////////////////////////////////////////////////////
+	//                        das3 headers                                    //
+	////////////////////////////////////////////////////////////////////////////
+
+	void _mkHeader(ref JsonValue jvDs){
+
+		enum COORD = true;  
+		enum DATA  = false;
+
+		PktBuf!(USE_HEAP, SF) packet;
+		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].str));
+
+		// 1: Open the dataset element
+		long[] pShape = jvDs["shape"].array.map!(jv => jv.integer).array;
+		string sDs = jvDs["name"].str;
+		packet.writef!"\n<dataset name=\"%s\" rank=\"%d\""(sDs, pShape.length);
+		foreach(i, sIdx; ["i","j","k","l","m","n"]){
+			if(pShape.length > i){
+				packet.writef!" %sSize=\"%s\""( 
+					sIdx, pShape[i] == -1 ? "*" : to!string(pShape[1])
+				);
+			}
+		}
+		packet.write(">\n".rep);
+		
+		// 2: Write dataset properties
+		if("properties" in jvDs){
+			packet.write("  <properties>\n".rep);
+
+			foreach(ref JsonValue jvProp; jvDs["properties"].array)
+				packet.writef!"%s%s\n"("    ", Property(jvProp).toString!SF());
+
+			packet.write("  </properties>\n".rep);
+		}
+
+		// 3: Write coordinates in order
+		foreach(sParam; aCoOrder){
+			if(sParam in jvDs["coords"])
+				_makeParam(COORD, sParam, jvDs["coords"][sParam], packet);
+		}
+
+		// 4: Write the data in order
+		if("data" in jvDs){
+			foreach(jv; jvDs["order"].array)
+				_makeParam(DATA, jv.str, jvDs["data"][jv.str], packet);
+		}
+
+		// 5: Element end, and header save
+		packet.write("</dataset>\n".rep);
+		
+		_pHeader = packet.bytes().array;
+	}
+
 	void _makeParam(PK)(
 		bool bCoord, string sParam, ref JsonValue jvParam, ref PK packet
 	)
 	{
-		static if(SF == StreamFmt.v30){
-			// Write the header for this parameter
-			if(bCoord){
-				packet.writef!"<%sCoord physDim=\"%s\">"(sParam, jvParam["physDim"].str);
-			}
-			else{
-
-			}
-		}
-		else{
-			// The codec definition to das2 logic:
-			//   The codec max dataset rank is 2
-			//   The coords in das2 are: x, yTags, y
-			//   The data in das2 are:   y, yscan, z
-			//
-			// Here's the patterns that convert to das2
-			//    X shape [-1,0] -> <x> <y (data)>
-			//    X shape [-1,N] -> <x> <yscan yTags=xOffsets, data=Y >
-			//    Y shape [-1]   -> <x> <y> <z (data)>
-			//    y shape [0,N]  -> <x> <yscan data=Z>
-			//    y shape [-1,N] -> <x> <y = yRef ><yscan yTags=yOffsets data=Z>
-			//
-			// If there is a Z coordinate, it can't convert to das2
-
-			if(bCoord && ["z","phi","theta","r","phi"].canFind(sParam)){
-				throw new Exception(format!(
-					"'%s' coordinate present, codec output is not das2 compatable."~
-					" For das2 clients, run das3 output through a coordinate "~
-					"reduction program first."
-				)(sParam));
-			}
-
-			packet.writef!"<x name=\"\" units=\"\" type=\"\" />";
-		}
-
-		// Now that the header is done, make a var codec for each variable that
-		// has packet data
-		foreach(string sUse; jvParam["vars"].object.byKey()){
-			if( jvParam["vars"][sUse]["shape"].array[0].integer != 0){
-				string sConfPath = format!"%s/%s:%s"(_name, sParam, sUse);
-				_pktVars ~= [ VarCodec!(L0PKT,SF)(jvParam["vars"][sUse], sConfPath) ];
-			}
-		}
+		string sPhysDim = jvParam["physDim"].str;
+		
+		// Write the header for this parameter
+		if(bCoord)
+			packet.writef!"<coord axis=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);	
+		else
+			packet.writef!"<data name=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);
 
 		// TODO: handle the case where center is calibrated but the center 
 		//       varible dosen't exist.  Since we can't garuntee that
@@ -416,17 +396,325 @@ private:
 		//       center variable (i.e. a cal on the outer join.) 
 	}
 }
+else{
+
+	////////////////////////////////////////////////////////////////////////////
+	//                        das2 headers                                    //
+	////////////////////////////////////////////////////////////////////////////
+	
+	void _mkHeader(ref JsonValue jvDs){
+
+		// The codec definition to das2 logic:
+		//   The codec max dataset rank is 2
+		//   The coords in das2 are: x, yTags, y
+		//   The data in das2 are:   y, yscan, z
+		//
+		// Here's the patterns that convert to das2
+		//    X shape [-1,0] -> <x> <y (data)>
+		//    X shape [-1,N] -> <x> <yscan yTags=xOffsets, data=Y >
+		//    Y shape [-1]   -> <x> <y> <z (data)>
+		//    y shape [0,N]  -> <x> <yscan data=Z>
+		//    y shape [-1,N] -> <x> <y = yRef ><yscan yTags=yOffsets data=Z>
+		//
+		// If there is a Z coordinate, it can't convert to das2
+
+		long[] pDsShape = jvDs["shape"].array.map!(jv => jv.integer).array;
+
+		if(pDsShape.length > 2){
+			throw new ProdException(StreamExc.Server, format!(
+				"Dataset %s is rank %d, direct output to das2 is not possible."~
+				" Instead run the das3 output through a rank reduction stream "~
+				"procssor."
+			)(_name, pDsShape.length));
+		}
+
+		foreach(sAx; jvDs["coords"].object.keys()){
+			if(["z","phi","theta","r","phi"].canFind(sAx)){
+				throw new ProdException(StreamExc.Server, format!(
+					"'%s' coordinate present, codec output is not das2 compatable."~
+					" For das2 clients, run das3 output through a coordinate "~
+					"reduction program first."
+				)(sAx));
+			}
+		}
+
+		// passed das2 restriction checks
+		PktBuf!(USE_HEAP, SF) packet;
+		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].str));
+
+		packet.write("\n<packet>\n".rep);
+	
+		// <x><y> Coord output: Needs an X or Y center or reference variable
+		foreach(sAxis; ["x","y"]){
+			if(!(sAxis in jvDs["coords"])) continue;
+
+			JsonValue jvAx = jvDs["coords"][sAxis];
+
+			if(("center" in jvAx["vars"])||("reference" in jvAx["vars"])){
+				string sUse = ("center" in jvAx["vars"]) ? "center" : "reference";
+
+				JsonValue jvCent = jvAx["vars"][sUse];
+
+				// das2 conflates axis dimensions and physical dimensions (common 
+				// mistake).  If the y coordinate is not a function of the record
+				// index then it won't be an independent variable but will instead
+				// be "sucked into" the ytags alone.
+				if(jvCent["shape"].array[0].integer == 0)
+					continue;
+				
+				packet.writef!"  <%s name=\"%s\" units=\"%s\" type=\"%s\">\n"(
+					sAxis, jvAx["physDim"].str, jvCent["units"].str, 
+					legacyEncode(chanEncode(jvCent, [_name, "coords", "x", sUse]))
+				);
+	
+				// If I have any properties, write them
+				if("properties" in jvAx){
+					string sProps = legacyProps(jvAx["properties"], sAxis, "    ");
+					if(sProps.length > 0){
+						packet.write(sProps.rep);
+					}
+				}
+				packet.writef!"  </%s>\n"(sAxis);
+			}
+		}
+
+		// <yscan Coord output (aka tags): Needs an X or Y offset, or a Y center
+		// that is not a function of the stream index.  Since coordinates and data
+		// are mixed together in a yscan, just save off the coordinates.
+		string sYScanCoords;
+		Property[] pYProps;
+		foreach(sAxis; ["x","y"]){
+			if(!(sAxis in jvDs["coords"])) continue;
+
+			JsonValue jvAx = jvDs["coords"][sAxis];
+
+			JsonValue jvTags;
+			string sUse;
+			if("offset" in jvAx["vars"]){
+				jvTags = jvAx["vars"]["offset"];
+				sUse = "offset";
+			}
+			else{
+				if((sAxis == "y") && ("center" in jvAx["vars"])){
+					jvTags = jvAx["vars"]["center"];
+					sUse = "center";
+				}
+			}
+
+			if(jvTags.isNull) continue;
+
+			// We have "y" (cough sometimes x cough) tags, get an info string
+			if("values" in jvTags){
+				sYScanCoords = format!"nitems=\"%d\" yUnits=\"%s\" yTags=\"%s\""(
+					jvTags["values"].array.length, jvTags["units"].str, 
+					jvTags["values"].array.map!(jv => jv.floating).map!(f => format!"%.6e"(f)).join(",")
+				);
+			}
+			else if ("sequence" in jvTags){
+				sYScanCoords = format!"nitems=\"%d\" yUnits=\"%s\" yTagMin=\"%s\" yTagInterval=\"%s\""(
+					jvTags["shape"].array[1].integer, jvTags["units"].str, 
+					jvTags["minval"].string, jvTags["interval"].string
+				);
+			}
+			else{
+				throw new ProdException(StreamExc.Server, format!(
+					"Can't encode %s/coords/%s/%s, das2 doesn't support these data in packets"
+				)(_name, sAxis, sUse));
+			}
+
+			// This axis properties are going to end up in the yScan
+			if((sAxis == "y")&&("properties" in jvAx)){
+				pYProps = jvAx["properites"].array.map!(jv => Property(jv)).array;
+			}
+		}
+
+		// If the data has a shape of [-1], it goes in Y (unless we have Y center coords, then
+		// it goes in Z).  If it has a shape of [-1, fixed] it goes in y scan.
+		if("data" in jvDs){
+			foreach(sParam; jvDs["data"].object.byKey()){
+				JsonValue jvParam = jvDs["data"][sParam];
+				JsonValue jvCent  = jvDs["data"][sParam]["center"];
+				long[] pShape = jvVar["shape"].array.map!(to!long).array;
+				string sType = legacyEncode(chanEncode(jvCent, [_name, "data", sParam, "center"]));
+
+				if(pShape.length > 1){ // We're a yscan, it's the only table type
+					packet.writef!"<yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>"(
+						sParam, sType, jvCent["units"].str, sYScanCoords
+					);
+
+					if((("properties" in jvParam)&&(jvParam["properties"].array.length > 0))||
+						(pYProps.length > 0)){
+						packet.write("    <properties\n".rep);
+						if(pYProps.length > 0){
+							packet.writef!"    %s\n"(
+								pYProps
+									.map!(p => p.toString!(StreamFmt.v22))
+									.map!(s => format!"y%s%s"(s[0..1].toUpper(), s[1..$]))
+									.join("    \n")
+							);
+						}
+						if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
+							packet.writef!"    %s\n"(
+								jvParam["properties"]
+									.array
+									.map!(jv => Proprety(jv))
+									.map!(p => p.toString!(StreamFmt.v22))
+									.map!(s => format!"z%s%s"(s[0..1].toUpper(), s[1..$]))
+									.join("    \n")
+							);
+						}
+						packet.write("    />\n".rep);
+					}
+					
+					packet.write("  </yscan>\n".rep);
+				}
+				else{
+					sAxis = ("y" in jvDs["coords"]) ? "z" : "y";
+					packet.writef!"<%s name=\"%s\" type=\"s\" units=\"%s\">"(
+						sParam, sType, jvCent["units"].str
+					);
+
+					if("properties" in jvParam){
+						string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
+						if(sProps.length > 0)
+							packet.write(sProps.rep);
+					}
+					
+					packet.write("  </y>".rep);
+				}
+			}
+		} // if data
+
+		packet.write("</packet>\n".rep);
+
+		_pHeader = packet.bytes().array;
+	}
+}
+
+} // end DsCodec
 
 /* ************************************************************************* */
 
-struct VarCodec(L0PKT, StreamFmt SF = StreamFmt.v30) 
+/++ A codec for a set of channels that all feed into the same variable
+ +
+ + This structure is *not* repsponible for a header, it only cares about
+ + converting L0 channel data to L1 channel data so the logic is basically
+ + the same between das v2 & v3.
+ +/
+struct VarCodec(L0PKT, StreamFmt SF) 
 	if(isUsableL0Pkt!L0PKT)
 {
 	string _name; // remember my path for debug purposes
+	ushort[] _pL0Ids;
 
-	this(ref JsonValue jvVar, string sConfPath){
+	this(ref JsonValue jvVar, string sConfPath)
+	{
 		_name = sConfPath;
+		_pL0Ids = jvVar["packet"]["channels"].object.byKey().map!(s => to!ushort(s)).array;
+	}
+
+	ushort[] idLevel0()
+	{
+		return _pL0Ids;
 	}
 }
 
 /* ************************************************************************* */
+/* Helpers */
+
+T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
+{
+	foreach(ref jv; jvArray.array){
+		if(jv["name"].str == sName){
+			return to!T(jv["value"].str);
+		}
+	}
+
+	return missing;
+}
+
+/++ Get the channel data encoding for a variable +/
+Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
+
+	// Check all channels have same encoding
+	string sEnc;
+	ushort uByte;
+	string sL0Id;
+	int nChans = 0;
+	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
+		++nChans;
+		string sChanEnc = jvVar["packet"]["channels"][sChan]["enc"].str;
+		ushort uChanByte = to!ushort(jvVar["packet"]["channels"][sChan]["bytes"].integer);
+
+		if(sEnc.length == 0){
+			sEnc = sChanEnc;
+			sL0Id = sChan;
+			uByte = uChanByte;
+		}
+		else{
+			if((sEnc != sChanEnc)||(uChanByte != uByte))
+				throw new ProdException(StreamExc.Server, format!(
+					"Encoding mismatch between source channel %s and %s for %s"~
+					"/packet/channels"
+				)(sChan, sL0Id, pPath.join("/")));
+		}
+	}
+
+	if(nChans == 0){
+		throw new ProdException(StreamExc.Server, format!(
+			"No L0 channels are defined for '%s' packet data.")(pPath.join("/"))
+		);
+	}
+
+	return tuple(sEnc, uByte);
+}
+
+// Convert from the new encoding to the old das2 encoding.  Basically
+// everything gets squashed down to floats or doubles and there is 
+// no unsigned.  Strings just cant be transmitted.
+string legacyEncode(Tuple!(string, ushort) encode){
+
+	// encode = string type, item bytes
+
+	if(encode[0] == "utf8")
+		throw new ProdException(StreamExc.Server, "Das2 does not support string data");
+
+	if((encode[0].length < 4)||(encode[1] < 1)){
+		throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
+	}
+
+	if(encode[1] > 4){
+		if(encode[0].startsWith("BE")) return "sun_real8";
+		if(encode[0].startsWith("LE")) return "little_endian_real8";
+		throw new ProdException(StreamExc.Server, format!(
+			"Encoding %s of %d bytes is not representable in a das2 stream"
+		)(encode[0], encode[1]));
+	}
+	
+	if(encode[0].startsWith("BE")) return "sun_real4";
+	return "little_endian_real4";
+}
+
+/++ Turn a json properties array into a legacy properties string +/
+string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
+{
+	
+	if(jvProps.array.length == 0)
+		return "";
+
+	auto rStrings = jvProps
+		.array
+		.map!(jv => Property(jv))
+		.map!(p => p.toString!(StreamFmt.v22))
+		.map!(s => format!"%s%s%s"(sAxis, s[0..1].toUpper(), s[1..$]));
+
+	// Short style if few properties
+	if(jvProps.array.length < 3)  
+		return format!"%s<properties %s/>\n"(sIndent, rStrings.join("  "));
+	
+	// Longer style for longer lists
+	else
+		return format!"%s<properties\n%s  %s\n%s/>\n"(
+			sIndent, sIndent, rStrings.join(format!"\n%s  "(sIndent)), sIndent
+		);
+}

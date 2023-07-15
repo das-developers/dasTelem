@@ -450,8 +450,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs = mChan["dataset"].as!string;
 
 		// Do the things that are the same for all channel types
-		JsonValue jvChan = parseJson(format!(
-			`{"level0Id":%s,"items":%d, "bytes":%d, "enc":"%s"}`)(sL0PktId, 
+		JsonValue jvChan = parseJson(format!(`{"items":%d, "bytes":%d, "enc":"%s"}`)(
 			mChan["items"].as!int, mChan["bytes"].as!short, mChan["enc"].as!string
 		));
 

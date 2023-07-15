@@ -328,7 +328,7 @@ int main(string[] argv){
 			.flushBinWriter();
 	}
 	catch(Exception ex){
-		return writeException!DASVER(StreamExc.Server, ex.toString());
+		return writeException!DASVER(StreamExc.Server, ex.toString() /*ex.msg*/);
 	}
 
 	// In the "wait for more" mode, we first read all data that matches the 
