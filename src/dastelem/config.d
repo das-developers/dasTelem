@@ -14,7 +14,7 @@ import std.string:    join, toUpper;
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
 
-import das2.log:  infof, errorf;
+import das2.log:  debugf, infof, errorf;
 
 private alias JsonValue = JSONValue;  // Just a style thing
 private alias parseJson = parseJSON; 
@@ -226,6 +226,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		pWhere ~= format!"chan_t.apid in (%s)"(
 			pApid.map!(n => to!string(n)).join(", ")
 		);
+
+	// Here we only care about data params
 	if(pParams.length > 0)
 		pWhere ~= format!"chan_t.param in ('%s')"(pParams.join("', '"));
 	if(pSets.length > 0) 
@@ -234,6 +236,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	sQuery ~= format!" where %s order by dataset_t.seq;"(pWhere.join(" and "));
 
 	string[] pDs;
+	debugf("Query: %s\n", sQuery);
 	foreach(mRow; pConn.exec(sQuery).rangify()){
 		pDs ~= mRow[0].as!string;
 	}
@@ -281,16 +284,21 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 
 		// Get all the params and variables for this dataset
-		p.sqlCommand = "select "~
+		sQuery = format!("select "~
 		"instrument,dataset,param,pdim,use,coord,comps,cnames::text[] as cnames"~
 		",datasrc,valtype,vardata::text[] as vardata,units,shape,seq "~
 		"from param_t left join var_t using (instrument,dataset,param) "~
-		"where instrument = $1 and dataset = $2 order by seq,use;";
-		p.argsVariadic(sINST, sDs);
+		"where instrument = '%s' and dataset = '%s'")(sINST, sDs);
+		if(pParams.length > 0)
+			sQuery ~= format!" and (param in ('%s') or coord)"(pParams.join("', '"));
+		sQuery ~= " order by seq,use;";
+		
+		p.sqlCommand = sQuery;
 
 		int[] pDsShape;
 		string[int] mDsOrder;
 
+		debugf("Query: %s\n", sQuery);
 		foreach(mVarRow; pConn.execParams(p).rangify()){
 			string sParam   = mVarRow["param"].as!string;
 			string sPhysDim = mVarRow["pdim"].as!string;
@@ -418,32 +426,31 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
  
 	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest
 	
-	string[] pCols = [
-		"subcom", "instrument", "dataset", "param", "use", "chan_t.apid", "items", 
-		"bytes", "enc", "isseq", "start", "bits", "pad", "padevery", 
-		"seqbeg::text[] as seqbeg", "seqinc::text[] as seqinc", 
-		"subcom","subid","idstart", "idbits", "numids", "idpad", "idenc"
-	];
-
 	sQuery = format!("select \n"~
-		"%s\n"~
-		" from \n"~
-		"   chan_t left join subcom_t using (subcom) where instrument = '%s'\n"~
-		"   and dataset in ('%s')\n"
-	)(pCols.join(", "), sINST, pDs.join("', '"));
+		"   subcom, instrument, dataset, param, coord, use, chan_t.apid,\n"~
+		"   items, bytes, enc, isseq, start, bits, pad, padevery,\n"~ 
+		"   seqbeg::text[] as seqbeg, seqinc::text[] as seqinc, subcom,\n"~ 
+		"   subid, idstart, idbits, numids, idpad, idenc\n"~
+		"from \n"~
+		"   chan_t join param_t using (instrument, dataset, param)\n"~
+		"      left join subcom_t using (subcom)\n"~
+		"where\n"~
+		"   instrument = '%s' and dataset in ('%s')\n"
+	)(sINST, pDs.join("', '"));
 
 	if(pParams.length > 0)
-		sQuery ~= format!"   and param in ('%s')\n"(pParams.join("', '"));
+		sQuery ~= format!"   and (param in ('%s') or coord)\n"(pParams.join("', '"));
 
 	if(pApid.length > 0)
 		sQuery ~= format!"   and chan_t.apid in (%s)\n"(
 			pApid.map!(n => format!"x'%03X'::int"(n)).join(", ")
 		);
 
-	sQuery ~= "order by dataset,param,chan_t.apid;";
+	sQuery ~= "order by\n   dataset, param, chan_t.apid;";
 	QueryParams qpGetChans;
 	qpGetChans.sqlCommand = sQuery;
 
+	debugf("Query: %s\n", sQuery);
 	foreach(mChan; pConn.execParams(qpGetChans).rangify()){
 
 		string sL0PktId = to!string(mChan["apid"].as!short);
@@ -523,6 +530,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	// (bummer), otherwise we have to cast the data as the right type in 
 	// order to read it, but we don't know the type until we read it (catch22)
 
+	debugf("Query: %s\n", sQuery);
 	foreach(mCal; pConn.execParams(p).rangify()){
 		// Get the value which will recive the
 		string sDs =    mCal["dataset"].as!string;

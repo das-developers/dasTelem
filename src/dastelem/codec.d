@@ -337,17 +337,11 @@ static if(SF == StreamFmt.v30){
 		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].str));
 
 		// 1: Open the dataset element
-		long[] pShape = jvDs["shape"].array.map!(jv => jv.integer).array;
 		string sDs = jvDs["name"].str;
-		packet.writef!"\n<dataset name=\"%s\" rank=\"%d\""(sDs, pShape.length);
-		foreach(i, sIdx; ["i","j","k","l","m","n"]){
-			if(pShape.length > i){
-				packet.writef!" %sSize=\"%s\""( 
-					sIdx, pShape[i] == -1 ? "*" : to!string(pShape[1])
-				);
-			}
-		}
-		packet.write(">\n".rep);
+
+		packet.writef!"\n<dataset name=\"%s\" rank=\"%d\" %s>\n"(
+			sDs, jvDs["shape"].array.length, _shape(jvDs["shape"])
+		);
 		
 		// 2: Write dataset properties
 		if("properties" in jvDs){
@@ -385,15 +379,81 @@ static if(SF == StreamFmt.v30){
 		
 		// Write the header for this parameter
 		if(bCoord)
-			packet.writef!"<coord axis=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);	
+			packet.writef!"  <coord axis=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);	
 		else
-			packet.writef!"<data name=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);
+			packet.writef!"  <data name=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);
 
 		// TODO: handle the case where center is calibrated but the center 
 		//       varible dosen't exist.  Since we can't garuntee that
 		//       cal(ref) + cal(offest) = cal(center)
 		//       we have to *replace* the ref & offest with higher rank
-		//       center variable (i.e. a cal on the outer join.) 
+		//       center variable (i.e. a cal on the outer join.)
+
+		// Write the properties
+		if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
+			packet.write("    <properties>\n      ");
+			packet.write( 
+				jvParam["properties"].array
+					.map!(jv => Property(jv))
+					.map!(p => p.toString!StreamFmt.v30)
+					.join("\n    ")
+					.rep
+			);
+			packet.write("    </properties>")
+		}
+
+		foreach(sUse; jvParam["vars"].object.byKey()){
+			jvVar = jvParam["vars"][sUse];
+
+			if(jvVar["varType"] == "scalar"){
+				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\">\n"(
+					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str
+				);
+			}
+			else{
+				packet.writef!(
+					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s>\n"
+				)(
+					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str
+				);
+				foreach(jvComp; jvVar["components"]){
+					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
+				}
+			}
+
+			// Data can be header values, a sequence, or packet data
+			if("values" in jvVar){
+				
+				packet.write("      <values>\n".rep);
+
+				string pVals = jvVar["values"].array
+					.map!(jv => jv.floating)
+					.map!(f =>  format!"%.6e"(f));
+
+				packet.writef!"        %s\n"(   // Make a nice number of values per row.
+					pVals.chunks(6)
+						.map!(a => a.join("; "))
+						.map!(a => a.join(";\n        "))
+				);
+
+				packet.write("      </values>\n".rep);
+			}
+			else if ("sequence" in jvVar){
+				packet.writef("      <sequence minval=\"%.6e\" interval=\"%.6e\" />\n")(
+					jvVar["sequence"]["minval"].str, jvVar["sequence"]["interval"].str
+				);
+			}
+			else{
+				packet.writef("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\"")(
+					
+				);
+			}
+		}
+
+		if(bCoord)
+			packet.write("  </coord>\n".rep);
+		else
+			packet.write("  </data>\n".rep);
 	}
 }
 else{
@@ -503,7 +563,7 @@ else{
 
 			if(jvTags.isNull) continue;
 
-			// We have "y" (cough sometimes x cough) tags, get an info string
+			// We have "y" (*cough* "sometimes x" *cough*) tags, get an info string
 			if("values" in jvTags){
 				sYScanCoords = format!"nitems=\"%d\" yUnits=\"%s\" yTags=\"%s\""(
 					jvTags["values"].array.length, jvTags["units"].str, 
@@ -511,9 +571,11 @@ else{
 				);
 			}
 			else if ("sequence" in jvTags){
-				sYScanCoords = format!"nitems=\"%d\" yUnits=\"%s\" yTagMin=\"%s\" yTagInterval=\"%s\""(
+				sYScanCoords = format!(
+					"nitems=\"%d\" yUnits=\"%s\" yTagMin=\"%s\" yTagInterval=\"%s\""
+				)(
 					jvTags["shape"].array[1].integer, jvTags["units"].str, 
-					jvTags["minval"].string, jvTags["interval"].string
+					jvTags["minval"].str, jvTags["interval"].str
 				);
 			}
 			else{
@@ -533,12 +595,12 @@ else{
 		if("data" in jvDs){
 			foreach(sParam; jvDs["data"].object.byKey()){
 				JsonValue jvParam = jvDs["data"][sParam];
-				JsonValue jvCent  = jvDs["data"][sParam]["center"];
-				long[] pShape = jvVar["shape"].array.map!(to!long).array;
+				JsonValue jvCent  = jvDs["data"][sParam]["vars"]["center"];
+				long[] pShape = jvCent["shape"].array.map!(jv => jv.integer).array;
 				string sType = legacyEncode(chanEncode(jvCent, [_name, "data", sParam, "center"]));
 
 				if(pShape.length > 1){ // We're a yscan, it's the only table type
-					packet.writef!"<yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>"(
+					packet.writef!"  <yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>"(
 						sParam, sType, jvCent["units"].str, sYScanCoords
 					);
 
@@ -548,6 +610,7 @@ else{
 						if(pYProps.length > 0){
 							packet.writef!"    %s\n"(
 								pYProps
+									.map!(p => _info2Summary(p))
 									.map!(p => p.toString!(StreamFmt.v22))
 									.map!(s => format!"y%s%s"(s[0..1].toUpper(), s[1..$]))
 									.join("    \n")
@@ -557,7 +620,8 @@ else{
 							packet.writef!"    %s\n"(
 								jvParam["properties"]
 									.array
-									.map!(jv => Proprety(jv))
+									.map!(jv => Property(jv))
+									.map!(p => _info2Summary(p))
 									.map!(p => p.toString!(StreamFmt.v22))
 									.map!(s => format!"z%s%s"(s[0..1].toUpper(), s[1..$]))
 									.join("    \n")
@@ -569,9 +633,9 @@ else{
 					packet.write("  </yscan>\n".rep);
 				}
 				else{
-					sAxis = ("y" in jvDs["coords"]) ? "z" : "y";
-					packet.writef!"<%s name=\"%s\" type=\"s\" units=\"%s\">"(
-						sParam, sType, jvCent["units"].str
+					string sAxis = ("y" in jvDs["coords"]) ? "z" : "y";
+					packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\">\n"(
+						sAxis, sParam, sType, jvCent["units"].str
 					);
 
 					if("properties" in jvParam){
@@ -580,7 +644,7 @@ else{
 							packet.write(sProps.rep);
 					}
 					
-					packet.write("  </y>".rep);
+					packet.write("  </y>\n".rep);
 				}
 			}
 		} // if data
@@ -695,7 +759,15 @@ string legacyEncode(Tuple!(string, ushort) encode){
 	return "little_endian_real4";
 }
 
-/++ Turn a json properties array into a legacy properties string +/
+ref Property _info2Summary(ref Property p){
+	if(p.name == "info")
+		p.name = "summary";
+	return p;
+}
+
+/++ Turn a json properties array into a legacy properties string 
+ + Also maps some common codec property names to das property names
+ +/
 string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 {
 	
@@ -705,6 +777,7 @@ string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 	auto rStrings = jvProps
 		.array
 		.map!(jv => Property(jv))
+		.map!(p => _info2Summary(p))
 		.map!(p => p.toString!(StreamFmt.v22))
 		.map!(s => format!"%s%s%s"(sAxis, s[0..1].toUpper(), s[1..$]));
 
@@ -717,4 +790,18 @@ string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 		return format!"%s<properties\n%s  %s\n%s/>\n"(
 			sIndent, sIndent, rStrings.join(format!"\n%s  "(sIndent)), sIndent
 		);
+}
+
+string _shape(ref JsonValue jvShape){
+	long[] pShape = jvShape.array.map!(jv => jv.integer).array;
+	string sShape;
+
+	foreach(i, sIdx; ["i","j","k","l","m","n"]){
+		if(pShape.length > i){
+			sShape ~= format!" %sSize=\"%s\""( sIdx, 
+				pShape[i] == -1 ? "*" : ( pShape[i] == 0 ? "" : to!string(pShape[1]) )
+			);
+		}
+	}
+	return sShape;
 }

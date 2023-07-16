@@ -39,7 +39,7 @@ import std.stdio:     stdout, stderr;
 import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
 import std.typecons:  Tuple, tuple;
 
-import das2.log:      loglevel, infof;
+import das2.log:      loglevel, infof, errorf;
 import das2.producer: Property, StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
                       writeStreamHeader, writeException;
 import das2.time:     DasTime;
@@ -228,6 +228,16 @@ int main(string[] argv){
 	long     ttBeg, ttEnd;
 	string[] pSets;
 	ushort[] pApids;
+
+	// ' characters allow escaping out of formatting later on, freak out if
+	// any are present in the following args
+	foreach(sArg; [sSets, sApids, sParams, sBeg, sEnd]){
+		if(sArg.canFind("'")){
+			errorf("Command line arguments with ' marks are not allowed.");
+			return 7;
+		}
+	}
+
 	string[] pParams = sParams.split(",");
 
 	infof("Connecting to %s", sDbConn);
