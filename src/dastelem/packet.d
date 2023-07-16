@@ -315,7 +315,7 @@ struct L0Pkt{
 	CcsdsPkt pkt;       // The bytes you came here for
 
 	// Get the ID
-	@property int id(){ return pkt.apid;}
+	@property uint id(){ return pkt.apid;}
 
 	// Get bulk bytes
 	@property ubyte[] bytes(){ return pkt.bytes(); }

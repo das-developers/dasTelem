@@ -95,7 +95,7 @@ public:
 			_packets.popFront();
 	}
 
-// Rest of structure (and rest of this file) is private
+// Rest of structure is private
 private:
 	PR       _packets;             // Input range
 	string   _inst;                // This instrument
@@ -108,7 +108,6 @@ private:
 
 	ushort[MAX_L0IDS] _aL0Ids;
 	int _uL0IdLen;
-
 
 	void _setFront(){
 		_outBuf.clear();
@@ -218,10 +217,25 @@ private:
 
 /* ************************************************************************* */
 
-private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30) 
+/++ A dataset stream encoder.
+ + 
+ + This structure is given a dataset parsing structure defined as Json data
+ + and outputs the stream headers in either das2 or das3 form.
+ +
+ + The function .read() and .write() are intended for parsing L0 packet
+ + streams to L1 or quicklook data.  The function .header() will output
+ + just the packet header.  If a dataset in completely contained within
+ + the header, then just .header() can be called outside of a read/write
+ + loop.
+ +
+ + A header packet is automatically written to an output buffer on first
+ + .read().
+ +/
+public struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30) 
 	if(isUsableL0Pkt!L0PKT)
 {
 
+private:
 	static const string[] aCoOrder = ["x","y","rho","r","theta","phi","z"];
 
 	string  _name; // remember my path for debug purposes
@@ -232,10 +246,11 @@ private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 	// Only params with packet data matter after the header is constructed.
 	VarCodec!(L0PKT,SF)[] _codecs;
 
-	this(ref JsonValue jvDs, string sConfPath)
+	public this(ref JsonValue jvDs, string sConfPath)
 	{
 		_name = sConfPath;
 		_headerSet = false;
+		_pktId = to!ushort(jvDs["pktId"].str);
 
 		_mkHeader(jvDs);
 
@@ -261,7 +276,12 @@ private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 		}
 	}
 
-	void _codecMaybe(ref JsonValue jvVar, string sParam, string sUse)
+	/++ Get just the packet header.  For header-only datasets this
+	+ This is the complete dataset.
+	+/
+	public string header(){return _header;}
+
+	private void _codecMaybe(ref JsonValue jvVar, string sParam, string sUse)
 	{
 		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
 			return;
@@ -276,7 +296,7 @@ private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 	}
 
 	// Return list of all Level0 IDs I can read something from
-	ushort[] idLevel0()
+	public ushort[] idLevel0()
 	{
 		// Ask my var codects which L0 packet IDs they care about
 		ushort[] pIds;
@@ -289,20 +309,27 @@ private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 	}
 
 	/++ Read from set of segmented level0 packets +/
-	bool read(L0PKT[] segSet)
+	public bool read(L0PKT[] segSet)
 	{
 		throw new Exception("Extracting data from segmented packet sets is not yet implemented");
 	}
 
 	/++ Read from a single level 0 packet +/
-	bool read(ref L0PKT l0Pkt){
+	public bool read(ref L0PKT l0Pkt){
 
-		// Yea, sure I read the words... mostly.
-		return true;
+		// Tell all my codecs to ingest a packet.  If any of them said they
+		// read something return true.
+		bool bAny = false;
+		foreach(codec; _codecs){
+			if(codec.read(l0Pkt)) 
+				bAny = true;
+		}
+
+		return bAny;
 	}
 
 	/++ Write a packet into a buffer, proceed with header if first call +/
-	bool write(ref Appender!(ubyte[]) buf){
+	public bool write(ref Appender!(ubyte[]) buf){
 
 		// Check to see if any of my packet variables have data, if any of
 		// them do, write a packet for all the parameters, using fill for
@@ -312,11 +339,59 @@ private struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 		if(!_headerSet){
 			buf.put(_pHeader);
 			_headerSet = true;
+			if(_codecs.length == 0)
+				return true;
+		}
+
+		// Iterate till the number of ready packets drops to 0
+		int nReady = to!int(_codecs[0].ready());
+		while(nReady > 0){
+
+			PktBuf!(USE_HEAP, SF) packet;
+			packet.tag(TagType.Pd, _pktId);
+
+			foreach(ref codec; _codecs){
+				packet.clear();
+
+				if(to!int(codec.ready()) != nReady){
+					throw new ProdException(StreamExc.Server, format!(
+						"Expected %d ready packets from codec %s, instead it has %d"
+					)(
+						nReady, codec.name(), codec.ready()
+					));
+				}
+
+				//                       TODO:
+				//
+				// Rank promotion not yet implemented can only write one item
+				// set at a time.  Rank promotion takes a dataset with the 
+				// the shape:
+				// 
+				//   [*]
+				// 
+				// and promontes it to:
+				// 
+				//   [*, N-Chan-Items]
+				// 
+				//  It is usually worth it for small packets with a big byte
+				//  field in the X-axis (say time) that is seperable into a
+				//  reference and an offest. 
+				// 
+				//  To add this feature, a _rankPromote() function would be 
+				//  needed and _mkHeader would have to be altered.
+				// 
+				//  For now, just output one channel item per packet 
+				codec.write(1, packet);
+			}
+
+			buf.put(packet.bytes);
+
+			--nReady;
 		}
 
 		return true;
 	}
-
+private:
 static if(SF == StreamFmt.v30){
 
 	////////////////////////////////////////////////////////////////////////////
@@ -329,7 +404,7 @@ static if(SF == StreamFmt.v30){
 		enum DATA  = false;
 
 		PktBuf!(USE_HEAP, SF) packet;
-		packet.tag(TagType.Hx, to!ushort(jvDs["pktId"].str));
+		packet.tag(TagType.Hx, _pktId);
 
 		// 1: Open the dataset element
 		string sDs = jvDs["name"].str;

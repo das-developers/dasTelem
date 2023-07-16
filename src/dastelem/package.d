@@ -4,12 +4,9 @@
 public import dastelem.packet;
 public import dastelem.codec;
 public import dastelem.encode;
+public import dastelem.decode;
 
 // Depends on dpq2
 public import dastelem.dbase;
 public import dastelem.config;
-
-
-//public import dastelem.decode;
-//public import dastelem.encode;
 
