@@ -1,4 +1,8 @@
-/++ L0 to L1 & Quicklook Stream transformers +/
+/++ L0 to L1 & Quicklook Stream transformers
+ +
+ + Stuctures in this module provide overall range functions and header
+ + output.  See encode.d for packet data transformations.
+ +/
 
 module dastelem.codec;
 
@@ -7,17 +11,17 @@ import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
-import std.range:     ElementType, isInputRange;
+import std.range:     chunks, ElementType, isInputRange;
 import std.stdio:     stderr;
 import std.string:    join, representation, startsWith, toUpper;
-import std.traits:    hasMember;
 import std.typecons:  tuple, Tuple;
 
 import das2.log:      debugf, warnf, errorf;
 import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHdr, ProdException, StreamExc;
 
-import dastelem.packet: SegState, NOT_SEGMENTED;
+import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
+import dastelem.encode: VarCodec;
 
 // TODO: Remove these
 enum MAX_SEGMENTS = 16;
@@ -27,15 +31,6 @@ enum MAX_L0IDS    = 32;
 private alias rep = representation;  // Just a style thing
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON;
-
-
-/++ Expectations on input L0Pkt elements +/
-enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
-	hasMember!(T, "header")&&hasMember!(T, "data")&&hasMember!(T, "sclk")&&
-	hasMember!(T, "modelName")&&hasMember!(T, "segmented")&&
-	hasMember!(T, "segFirst")&&hasMember!(T, "segCont")&&hasMember!(T, "segLast")&&
-	hasMember!(T, "expectCkSum")&&hasMember!(T, "checkSum")&&hasMember!(T, "hasTt2k")&&
-	hasMember!(T, "ttscet")&&hasMember!(T, "utc");
 
 /* ************************************************************************* */
 
@@ -339,8 +334,8 @@ static if(SF == StreamFmt.v30){
 		// 1: Open the dataset element
 		string sDs = jvDs["name"].str;
 
-		packet.writef!"\n<dataset name=\"%s\" rank=\"%d\" %s>\n"(
-			sDs, jvDs["shape"].array.length, _shape(jvDs["shape"])
+		packet.writef!"\n<dataset name=\"%s\" plot=\"%s\" rank=\"%d\" %s>\n"(
+			sDs, jvDs["plot"].str, jvDs["shape"].array.length, _shape(jvDs["shape"])
 		);
 		
 		// 2: Write dataset properties
@@ -356,13 +351,17 @@ static if(SF == StreamFmt.v30){
 		// 3: Write coordinates in order
 		foreach(sParam; aCoOrder){
 			if(sParam in jvDs["coords"])
-				_makeParam(COORD, sParam, jvDs["coords"][sParam], packet);
+				_makeParam(
+					COORD, [_name, "coords", sParam], jvDs["coords"][sParam], packet
+				);
 		}
 
 		// 4: Write the data in order
 		if("data" in jvDs){
 			foreach(jv; jvDs["order"].array)
-				_makeParam(DATA, jv.str, jvDs["data"][jv.str], packet);
+				_makeParam(
+					DATA, [_name, "data", jv.str], jvDs["data"][jv.str], packet
+				);
 		}
 
 		// 5: Element end, and header save
@@ -371,11 +370,15 @@ static if(SF == StreamFmt.v30){
 		_pHeader = packet.bytes().array;
 	}
 
+	/* make an indivdual parameter ****************************************** */
+
 	void _makeParam(PK)(
-		bool bCoord, string sParam, ref JsonValue jvParam, ref PK packet
+		bool bCoord, string[] pPath, ref JsonValue jvParam, ref PK packet,
 	)
 	{
 		string sPhysDim = jvParam["physDim"].str;
+
+		string sParam = pPath[$-1];
 		
 		// Write the header for this parameter
 		if(bCoord)
@@ -391,21 +394,31 @@ static if(SF == StreamFmt.v30){
 
 		// Write the properties
 		if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
-			packet.write("    <properties>\n      ");
-			packet.write( 
-				jvParam["properties"].array
-					.map!(jv => Property(jv))
-					.map!(p => p.toString!StreamFmt.v30)
-					.join("\n    ")
-					.rep
-			);
-			packet.write("    </properties>")
+			// Use less space if only one property
+			if(jvParam["properties"].array.length == 1){
+				packet.writef!"    <properties>%s</properties>\n"(
+					Property(jvParam["properties"].array[0]).toString!(StreamFmt.v30)
+				);
+			}
+			else{
+				packet.write("    <properties>\n      ");
+				packet.write( 
+					jvParam["properties"].array
+						.map!(jv => Property(jv))
+						.map!(p => p.toString!(StreamFmt.v30))
+						.join("\n    ").rep
+				);
+				packet.write("\n    </properties>\n");
+			}
 		}
 
 		foreach(sUse; jvParam["vars"].object.byKey()){
-			jvVar = jvParam["vars"][sUse];
+			JsonValue jvVar = jvParam["vars"][sUse];
 
-			if(jvVar["varType"] == "scalar"){
+			bool bScalar = (jvVar["varType"].str == "scalar");
+			int nComp = 1;
+
+			if(bScalar){
 				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\">\n"(
 					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str
 				);
@@ -416,9 +429,10 @@ static if(SF == StreamFmt.v30){
 				)(
 					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str
 				);
-				foreach(jvComp; jvVar["components"]){
+				foreach(jvComp; jvVar["components"].array){
 					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
 				}
+				nComp = to!int(jvVar["components"].array.length);
 			}
 
 			// Data can be header values, a sequence, or packet data
@@ -426,28 +440,33 @@ static if(SF == StreamFmt.v30){
 				
 				packet.write("      <values>\n".rep);
 
-				string pVals = jvVar["values"].array
+				string[] pVals = jvVar["values"].array
 					.map!(jv => jv.floating)
-					.map!(f =>  format!"%.6e"(f));
+					.map!(f =>  format!"%.6e"(f))
+					.array;
 
 				packet.writef!"        %s\n"(   // Make a nice number of values per row.
 					pVals.chunks(6)
 						.map!(a => a.join("; "))
-						.map!(a => a.join(";\n        "))
+						.join(";\n        ")
 				);
 
 				packet.write("      </values>\n".rep);
 			}
 			else if ("sequence" in jvVar){
-				packet.writef("      <sequence minval=\"%.6e\" interval=\"%.6e\" />\n")(
-					jvVar["sequence"]["minval"].str, jvVar["sequence"]["interval"].str
+				packet.writef!("      <sequence minval=\"%.6e\" interval=\"%.6e\" />\n")(
+					jvVar["sequence"]["minval"].floating, jvVar["sequence"]["interval"].floating
 				);
 			}
 			else{
-				packet.writef("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\"")(
-					
+				auto encoding = chanEncode(jvVar, pPath ~ [sUse]);
+				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\"/>\n")(
+					jvVar["packet"]["numItems"].integer * nComp, encoding[1], encoding[0]
 				);
 			}
+
+			if(bScalar) packet.write("    </scalar>\n");
+			else packet.write("    </vector>\n");
 		}
 
 		if(bCoord)
@@ -594,12 +613,14 @@ else{
 		// it goes in Z).  If it has a shape of [-1, fixed] it goes in y scan.
 		if("data" in jvDs){
 			foreach(sParam; jvDs["data"].object.byKey()){
+
 				JsonValue jvParam = jvDs["data"][sParam];
 				JsonValue jvCent  = jvDs["data"][sParam]["vars"]["center"];
 				long[] pShape = jvCent["shape"].array.map!(jv => jv.integer).array;
 				string sType = legacyEncode(chanEncode(jvCent, [_name, "data", sParam, "center"]));
 
-				if(pShape.length > 1){ // We're a yscan, it's the only table type
+				// We're a yscan, it's the only table type
+				if(pShape.length > 1){
 					packet.writef!"  <yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>"(
 						sParam, sType, jvCent["units"].str, sYScanCoords
 					);
@@ -634,14 +655,28 @@ else{
 				}
 				else{
 					string sAxis = ("y" in jvDs["coords"]) ? "z" : "y";
-					packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\">\n"(
-						sAxis, sParam, sType, jvCent["units"].str
-					);
+					
+					// Single "item" per packet, but if vector split into components
+					if("components" in jvCent){
+						foreach(jvComp; jvCent["components"].array){
+							packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\" />\n"(
+								sAxis, jvComp["name"].str, sType, jvCent["units"].str
+							);
+							// Drop overall param properties, don't know where they go in 
+							// das2 since it has no concept of either a variable group or
+							// a vector.
+						}
+					}
+					else{
+						packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\">\n"(
+							sAxis, sParam, sType, jvCent["units"].str
+						);
 
-					if("properties" in jvParam){
-						string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
-						if(sProps.length > 0)
-							packet.write(sProps.rep);
+						if("properties" in jvParam){
+							string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
+							if(sProps.length > 0)
+								packet.write(sProps.rep);
+						}
 					}
 					
 					packet.write("  </y>\n".rep);
@@ -658,32 +693,6 @@ else{
 } // end DsCodec
 
 /* ************************************************************************* */
-
-/++ A codec for a set of channels that all feed into the same variable
- +
- + This structure is *not* repsponible for a header, it only cares about
- + converting L0 channel data to L1 channel data so the logic is basically
- + the same between das v2 & v3.
- +/
-struct VarCodec(L0PKT, StreamFmt SF) 
-	if(isUsableL0Pkt!L0PKT)
-{
-	string _name; // remember my path for debug purposes
-	ushort[] _pL0Ids;
-
-	this(ref JsonValue jvVar, string sConfPath)
-	{
-		_name = sConfPath;
-		_pL0Ids = jvVar["packet"]["channels"].object.byKey().map!(s => to!ushort(s)).array;
-	}
-
-	ushort[] idLevel0()
-	{
-		return _pL0Ids;
-	}
-}
-
-/* ************************************************************************* */
 /* Helpers */
 
 T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
@@ -697,7 +706,10 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
 	return missing;
 }
 
-/++ Get the channel data encoding for a variable +/
+/++ Get the channel data encoding for a variable 
+ + 
+ + Returns: (encoding, bytes/item )
+ +/
 Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 
 	// Check all channels have same encoding
@@ -799,9 +811,10 @@ string _shape(ref JsonValue jvShape){
 	foreach(i, sIdx; ["i","j","k","l","m","n"]){
 		if(pShape.length > i){
 			sShape ~= format!" %sSize=\"%s\""( sIdx, 
-				pShape[i] == -1 ? "*" : ( pShape[i] == 0 ? "" : to!string(pShape[1]) )
+				pShape[i] == -1 ? "*" : ( pShape[i] == 0 ? "" : to!string(pShape[i]) )
 			);
 		}
 	}
-	return sShape;
+
+	return sShape.length > 1 ? sShape[1..$] : "";
 }

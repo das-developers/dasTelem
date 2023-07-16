@@ -41,7 +41,7 @@ import std.typecons:  Tuple, tuple;
 
 import das2.log:      loglevel, infof, errorf;
 import das2.producer: Property, StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
-                      writeStreamHeader, writeException;
+                      ProdException, writeStreamHeader, writeException;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
@@ -278,7 +278,7 @@ int main(string[] argv){
 	}
 	catch(Exception ex){
 		writeStreamHeader!DASVER();
-		return writeException!DASVER(StreamExc.Query, ex.toString());
+		return writeException!DASVER(StreamExc.Query, ex.msg /* ex.toString()*/);
 	}
 
 	string sTitle;
@@ -413,7 +413,7 @@ string[] _getDatasets(ref Connection conn, string sInst, string sSets = [])
 
 	foreach(sStream; pSelStreams){
 		if(! pAllStreams.canFind(sStream)){
-			throw new Exception(format!(
+			throw new ProdException(StreamExc.Query, format!(
 				"'%s' is not a valid data category for %s, expected one or "~
 				"more of %s")(sStream, sInst.toUpper(), pAllStreams.join(","))
 			);

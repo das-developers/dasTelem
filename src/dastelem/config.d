@@ -2,7 +2,7 @@
 
 module dastelem.config;
 
-import std.algorithm: canFind, map, sort;
+import std.algorithm: all, canFind, map, sort;
 import std.array:     array;
 import std.conv:      to;
 import std.exception: enforce;
@@ -188,6 +188,20 @@ private bool _addVarChan(
 
 	return true;
 }
+
+// Given a set of axes, provide a recommended plotting scheme, this is only
+// a hint.  TODO: make this more comprehensive
+private string _recPlotScheme(string[] pAxes){
+
+	string sBase;
+	if(      ["r","θ","φ"].map!(s => pAxes.canFind(s)).all) sBase = "spherical";
+	else if( ["ρ","φ","z"].map!(s => pAxes.canFind(s)).all) sBase = "cylindrical";
+	else if( ["r","φ"    ].map!(s => pAxes.canFind(s)).all) sBase = "polar";
+	else sBase = "cartesian";
+
+	if(pAxes.canFind("t")) return sBase ~= ":movie";
+	else return sBase;
+}
 			
 /++ Returns a Level 0 to Level 1 or Quicklook packet codec configured using
  + database tables and provided filters.
@@ -297,6 +311,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 		int[] pDsShape;
 		string[int] mDsOrder;
+		string[] pAxes;
 
 		debugf("Query: %s\n", sQuery);
 		foreach(mVarRow; pConn.execParams(p).rangify()){
@@ -308,6 +323,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			if( mVarRow["coord"].as!bool == true){
 				string sCoordKey;
 				switch(sParam){
+					case "t":
 					case "x":
 					case "y":
 					case "z":
@@ -324,6 +340,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				if(!(sCoordKey in jvDs["coords"])){
 					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
 					jvDs["coords"][sCoordKey] = jvParam;
+					if(!pAxes.canFind(sParam)) pAxes ~= [sParam];
 				}
 				jvParam = jvDs["coords"][sCoordKey];
 			}
@@ -391,7 +408,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 			else {
 				int nItems = 1;
-				if(pShape.length > 1) foreach(i; 1..pShape.length) nItems *= pShape[i];
+				if(pShape.length > 1) 
+					foreach(i; 1..pShape.length) 
+						if(pShape[i] > 0)
+							nItems *= pShape[i];
 
 				// Leave an empty hole where the channels will drop into a L0 PktId dictionary
 				jvVar["packet"] = parseJson(format!`{"numItems":%d, "channels":{}}`(nItems));
@@ -416,12 +436,14 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			
 			jvParam["vars"][sUse] = jvVar;
 		}
-	
+
 		int[] keys = mDsOrder.keys;
 		keys.sort();
 		jvDs["order"] = keys.map!(s => mDsOrder[s]).array;
 		jvDs["shape"] = pDsShape;
+		jvDs["plot"]  = _recPlotScheme(pAxes);
 		jvConf["datasets"][sDs] = jvDs;
+
 	}
  
 	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest

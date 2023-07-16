@@ -13,7 +13,7 @@ import std.range:     ElementType, isInputRange;
 import std.stdio:     File, stderr;
 import std.string:    split, startsWith, strip, toLower;
 import std.system:    Endian;
-import std.traits:    EnumMembers;
+import std.traits:    EnumMembers, hasMember;
 
 import das2.log:      warnf;
 import das2.units:    UNIT_T1970, UNIT_TT2000;
@@ -22,6 +22,13 @@ import das2.time:     DasTime;
 alias BE = Endian.bigEndian;
 alias LE = Endian.littleEndian;
 
+/++ Expectations on input L0Pkt elements +/
+enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
+	hasMember!(T, "header")&&hasMember!(T, "data")&&hasMember!(T, "sclk")&&
+	hasMember!(T, "modelName")&&hasMember!(T, "segmented")&&
+	hasMember!(T, "segFirst")&&hasMember!(T, "segCont")&&hasMember!(T, "segLast")&&
+	hasMember!(T, "expectCkSum")&&hasMember!(T, "checkSum")&&hasMember!(T, "hasTt2k")&&
+	hasMember!(T, "ttscet")&&hasMember!(T, "utc");
 
 /* ************************************************************************ */
 

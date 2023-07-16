@@ -3,6 +3,7 @@
 // Not PostgreSQL specific
 public import dastelem.packet;
 public import dastelem.codec;
+public import dastelem.encode;
 
 // Depends on dpq2
 public import dastelem.dbase;
