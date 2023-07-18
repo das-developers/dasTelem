@@ -81,6 +81,7 @@ int main(string[] argv){
 	bool bAllPkts = false;
 	bool bListInfo = false;
 	bool bQuicklook = false;
+	bool bAllHdrs = false;
 	bool bPrnConf = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
@@ -126,10 +127,15 @@ int main(string[] argv){
 		types, AppIDs and Channels from the telemetery database for the given
 		instrument to stderr.",  &bListInfo,
 
-		"codec|c",
+		"codec",
 		"A debug option.  Don't actually output any data, just print the codec
 		configuration that would have been used for packet translation.",
 		&bPrnConf,
+
+		"headers",
+		"A debug option.  Write all headers for the selected data even if there
+		are no L0 packets that match the given time range",
+		&bAllHdrs,
 
 		"level|l",
 		"The console logging level, one of debug, info, warning, error.  Defaults
@@ -333,7 +339,7 @@ int main(string[] argv){
 	try{
 		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.tee!(_ => uPktsIn++)
-			.streamCodec!(DASVER)(conf, bQuicklook)
+			.streamCodec!(DASVER)(conf, bQuicklook, bHeaders)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.flushBinWriter();
 	}

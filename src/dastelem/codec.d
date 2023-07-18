@@ -42,9 +42,12 @@ alias parseJson = parseJSON;
  +              or it's equivalent
  +    bCalib  = Transform L1 data to L2 using calibration information in the
  +              config
+ +    bAllHdrs = Always output headers for all datasets, even if no packets
+ +               of the associated output types are provided.  This is 
+ +               typically invoked as a debug option.
  +/
 public StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
-	PR packets, JsonValue jvConf, bool bCalib
+	PR packets, JsonValue jvConf, bool bCalib, bool bAllHdrs
 ){
 	return StreamCodec!(SF, PR)(packets, jvConf, bCalib);
 }
@@ -56,7 +59,7 @@ public struct StreamCodec(StreamFmt SF, PR)
 	
 // The constructor and range functions are the extent of the public interface
 public:
-	this(PR packets, JsonValue jvConf, bool bCalib)
+	this(PR packets, JsonValue jvConf, bool bCalib, bool bAllHdrs)
 	{
 		_packets = packets;
 		_inst = propVal(jvConf["properties"], "instrument", "unknown");
@@ -82,7 +85,7 @@ public:
 				}
 		}
 
-		_setHeader(jvConf);  // Set any stream properties
+		_setHeader(jvConf, bAllHdrs);  // Set any stream properties
 	}
 
 	@property ubyte[] front(){ return _outBuf[]; }
@@ -191,7 +194,7 @@ private:
 	}
 
 	// Loop through the properties and output a stream header
-	void _setHeader(ref JsonValue jvConf)
+	void _setHeader(ref JsonValue jvConf, bool bAllHdrs)
 	{
 		Property[] pProp;
 		if("properties" in jvConf){
@@ -212,6 +215,14 @@ private:
 		}
 
 		writeStreamHdr!SF(_outBuf, pProp);
+
+		if(bAllHdrs){
+			foreach(ref codec; _codecs){
+				
+				// They have no data, but do have a header
+				codec.write(_outBuf);  
+			}
+		}
 	}
 }
 

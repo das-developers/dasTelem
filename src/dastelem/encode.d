@@ -32,18 +32,26 @@ struct VarCodec(L0PKT, StreamFmt SF)
 	this(ref JsonValue jvVar, string sConfPath)
 	{
 		_name = sConfPath;
+		_curChan = -1;
 		
-		_pL0Ids.reserve = jvVar["packet"]["channels"].length;
-		foreach(uId; jvVar["packet"]["channels"].object.byKey().map!(s => to!uint(s)) ){
+		ulong uReserve = jvVar["packet"]["channels"].length;
+		_pL0Ids.reserve = uReserve;
+		_channels.reserve = uReserve;
+
+		foreach(sId; jvVar["packet"]["channels"].object.byKey()){
+			JsonValue jvChan = jvVar["packet"]["channels"][sId];
+			uint uId = to!uint(sId);
+
 			if(uId > int.max){
 				throw new ProdException(StreamExc.Server, format!(
 					"L0 Packet ID %d is greater then %d"
 				)(uId, int.max));
 			}
 			_pL0Ids ~= [uId];
+
+			_channels ~= [Channel(jvChan, [_name, "packet", "channels", sId])]
 		}
 
-		_curChan = -1;
 	}
 
 	/++ Get the list of Level 0 packet IDs that I understand in some way +/
@@ -67,7 +75,7 @@ struct VarCodec(L0PKT, StreamFmt SF)
 		if(!(nId in _channels)) 
 			return false;
 
-		if(_channels[nId].read()){
+		if(_channels[nId].read(l0Pkt)){
 			_curChan = nId;
 			return true;	
 		}
