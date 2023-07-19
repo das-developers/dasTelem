@@ -239,7 +239,7 @@ as $do$
 declare
 	nMaxSeq int;
 begin
-	if NEW.param in ('x','y','z','r','ρ','θ','φ') then
+	if NEW.param in ('x','y','z','r','ρ','θ','φ','t') then
 		NEW.coord = true;
 		NEW.seq = 0;
 	else

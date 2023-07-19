@@ -3,28 +3,37 @@ module dastelem.decode;
 import dastelme.jhelp:  JsonValue, jval;
 import dastelem.packet: isUsableL0Pkt;
 
-/* ************************************************************************* */
-/* JSON syntax sugar, should probably go somewhere else */
+const EncodingType[string] g_mEncType;
 
+shared static this(){
+	g_mEncType = [
+		"byte": BYTE, "ubyte":UBYTE, "utf8":UTF8, "BEint":BE_INT, "BEuint":BE_UINT, 
+		"BEreal":BE_REAL,  "LEint":LE_INT,  "LEuint":LE_UINT,  "LEreal":LE_REAL
+	];
+}
 
 /* ************************************************************************* */
 
 enum MAX_COMP = 3;  // Maximum number of vector components
+enum ID_BYTES = 2;  // number of bytes in a stored sub-commutation id
 
 enum RefType {UNKNOWN=0, START=1, PKT_TIME=1};
 
 package struct Channel {
 
 	int      _curItem;       // The next item to read out
-	
+	int      _ready;         // The actual number of items read.  Could be
+	                         //   short due to packet truncation
+	bool[]   _truncWarn;     // Per component truncation warning issued.
+
 	// All channels
 	string   _name;          // My path in the config data (for error messages)
 	uint     _L0Id;          // My L0 ID, used for checks
 
-	int      _bytes;         // Storage bytes per item on read-out
-	char[6]  _encoding;      // Interpretation of the bytes on read-out
+	int      _bytesEa;       // Storage bytes per item on read-out
+	EncodingType _encoding;  // Interpretation of the bytes on read-out
 
-	int      _items;         // Number possible reads for a single L0 pkt
+	int      _items;         // Then max number of items I'm supposed to get
 	int      _comps;         // Number of components in each item
 
 	// Sequence channels
@@ -42,26 +51,25 @@ package struct Channel {
 	
 	// Sub-commutated data IDs
 	bool   _subCom;          // If true, channel requires a given sub-comm ID
-	int    _subId;           // Required sub-com ID 
-	int    _subOccurs;       // Number of times the sub-com ID occurs
+	short  _subId;           // Required sub-com ID 
+	int    _idItems;         // Number of times the sub-com ID occurs
 
-	int    _subStart;        // Location of first sub-com ID field
-	int    _subIdBits;       // size of the sub-id field
-	int    _subPad;          // padding between repeated sub-regions
-	char[6] _subenc;         // Encoding type for the sub-com ID field
+	int    _idStart;         // Location of first sub-com ID field
+	int    _idBits;          // size of the sub-id field
+	int    _idPad;           // padding between repeated sub-regions
+	EncodingType _idEnc;     // Encoding type for the sub-com ID field
 
 
 	// flat array for all extracted items.  Data are stored here byte aligned
 	// Total size is bytes_each * components * items
 	ubyte[] _data;
 
-	bool[] _truncWarn; // Don't issue per component truncation warnings
-	                   // more then once
-
-	// The number of items waiting to be read in the channel
-	@property int ready(){ 
-		return (_curItem >= 0) ? _items - _curItem : 0;
-	}
+	// flat array for all extracted sub-comm IDs.  
+	// Total size is bytes_each * sub-occurs, where bytes_each == 2
+	// Since sub-commutation values are much like packet ID's assume
+	// that they fit into a short.
+	ubyte[] _idData;
+	ushort[] _idVals;
 
 	/++ Construct a single channel reader from a JSON config
 	 + 
@@ -75,6 +83,7 @@ package struct Channel {
 	this(ref JsonValue jvChan, string[] pPath)
 	{
 		_curItem = -1;  // Status, nothing current to output
+		_ready   = 0;
 		
 		// All channels have these
 		_name = pPath.join("/");
@@ -82,8 +91,8 @@ package struct Channel {
 
 		_comps = 1; // <-- Until the length of the start or seqbeg arrays say otherwise
 		_items = row["items"].as!uint;
-		_bytes = jvChan["bytes"].jval!int;
-		_encoding = jvChan["enc"].jval!string;
+		_bytesEa = jvChan["bytes"].jval!int;
+		_encoding = g_mEncType[ jvChan["enc"].jval!string ];
 
 		// Data that comes from pre-programmed sequences
 		if("seqbeg" in jvChan){
@@ -92,7 +101,7 @@ package struct Channel {
 			switch(sRef){
 
 			case "pkttime": 
-				_refType = RefType.PKT_TIME; 
+				_refType = RefType.PKT_TIME;
 				break;
 			
 			case "start":   
@@ -159,36 +168,196 @@ package struct Channel {
 
 		// Data thats conditionally set depending on a sub-commutation field
 		if("subid" in jvChan){
-			_subCom = true;
-			_subId     = jvChan["subid"].jval!int;
-			_subOccurs = jvChan["numids"].jval!int;
-			_subStart  = jvChan["idstart"].jval!int;
-			_subPad    = jvChan["idpad"].jval!int;
-			_subEnc    = jvChan["idenc"].jval!int;
-			_subIdBits = jvCHan["idbits"].jval!int;
+			_subCom   = true;
+			_subId    = jvChan["subid"].jval!int;
+			_idItems  = jvChan["numids"].jval!int;
+			_idStart  = jvChan["idstart"].jval!int;
+			_idPad    = jvChan["idpad"].jval!int;
+			_idEnc   = g_mEncType[ jvChan["idenc"].jval!string ];
+			_idBits = jvCHan["idbits"].jval!int;
+
+			if(_idBits > 16){
+				throw new ProdException(StreamExc.Server, format!(
+					"channel %s sub-com IDs are %d bits, expected 16 or less"
+				)(_name, _idBits));
+			}
+
+			if((_idItems != 1)&&(_idItems != _items)){
+				throw new ProdException(StreamExc.Server, format!(
+					"channel %s sub-com IDs expected to be 1 or %d, not %d"
+				)(_name, _items, _idItems));
+			}
+
+			_idData.length = ID_BYTES*_idItems;
+			_idVals.length = _idItems;
 		}
 		
-		// reserve space for my extraction area. (_bytes == _szeach in old code)
+		// reserve space for my extraction area. (_bytesEa == _szeach in old code)
 		if(!_isSeq)
-			_data.length = _bytes*_comps*_items;
+			_data.length = _bytesEa*_comps*_items;
 
 		_truncWarn.length = _comps;
 		_truncWarn[] = false;
 	}
 
-	private bool _extractFrom(ubyte[] pSrc){
+	/++ Extract data into internal buffer
+	 +  
+	 + In the fashion of common bitstream documentation, the 0th order bit is
+	 + the HIGH BIT *not* the low bit. 
+	 +
+	 + Returns:  true if data were extracted, false otherwise
+	 +/
+	bool extract(L0PKT)(ref L0PKT pkt){
 
+		// Clear the old data first
+		_data[] = 0;
+		_idVals[] = 0;  // does this work if length == 0 ?
+		_curItem = -1;
+		_ready = 0;
+
+		ubyte pSrc = pkt.bytes();
+		
+		// There are three options for sub-comm fields:
+		// 1. No subcom
+		// 2. Get 1 subcom ID
+		// 3. Get a subcom ID for each item.
+
+		// Most common case, regular data that is not sub-commutated
+		if(!_subCom && !_isSeq){
+			_ready = _extractData(pSrc);
+			_curItem = (ready > 0) ? 0 : -1;
+			return (_ready > 0);
+		}
+
+		// second most common case, sequences (usually time values)
+		if(_isSeq){
+
+			if(_refType == PKT_TIME){
+				_refVal = pkt.ttScet();
+			}
+			else{
+
+				// TODO: Add call to long function here since reading the
+				//       reference value is only one item, and does not
+				//       depend on the sequence length (_items) or the 
+				//       number of subcom ids
+				int nRead = _extractTo(pSrc, 1); 
+
+				if(nRead == 1)
+					_refVal = _data[0 .. _bytesEa]._conv!(_encoding, long);
+				else{
+					_refVal = 0; _curItem = -1; _ready = 0;
+						return false;
+				}
+
+			}
+			_curItem = 0;
+			_ready = _items;
+			return true;
+		}
+		
+		// The dreaded third option... sub-commutated fields
+		// First extract all the sub-com IDs
+		int nIds = _extractIds(pSrc);
+		if(nIds) _convertIds(nIds);
+		nRead = _extractData(pSrc);  // maybe
+
+		// If the any sub-com Id's match my Id then I have data.
+		if((nIds == 0)||(nRead == 0)){
+			_ready = 0;
+		}
+		else if(nIds == 1){
+			_ready = (_idVals[0] == _subId) ? nRead : 0;
+		}
+		else{
+			int nMax = (nIds < nRead) ? nIds : nRead;
+			for(int i = 0; i < nMax; ++i){
+				if(_idVals[i] == _subId) 
+					++_ready;
+			}
+		}
+
+		_curItem = (_ready > 0) ? 0 : -1;
+		return (_ready > 0);
+	}
+
+	// The number of items waiting to be read in the channel
+	@property int ready(){ 
+		return _ready;
+	}
+
+	private int _extractData(ubyte[] pSrc){
+		return _extractTo(
+			_data, _bytesEa, _items, _comps, _bits, _start, _pad, _padEvery
+		);
+	}
+
+	private int _extractIds(ubyte[] pSrc){
+
+		int[] pStart;
+		pStart.length = 1; pStart.ptr = &_idStart;
+		pPad.length = 1;   pPad.ptr   = &_idPad;
+
+		return _extractTo(
+			_subData, ID_BYTES, _idItems, 1, _idBits, pStart, pPad, []
+		);	
+	}
+
+	private void _convertIds(int nIds){
+		switch(_idEnc){
+		case UBYTE:
+		case BE_UINT:
+			foreach(i; 0..nIds){
+				_idVals[i] = _idData[i*2 .. (i+1)*2].readAs!(ushort, BE);
+			}
+			break;
+		case LE_UINT:
+			foreach(i; 0..nIds){
+				_idVals[i] = _idData[i*2 .. (i+1)*2].readAs!(ushort, LE);
+			}
+		}
+		default:
+			throw new ProdException(StreamExc.Server, format!(
+					"channel %s sub-com IDs are in an unhandled encoding"
+				)(_name));
+		}
+	}
+
+	/++ Extract a repeating set of bits to byte aligned output.
+	 + 
+	 + Extracted items are not byte-swapped, merely byte aligned
+	 +
+	 + Params:
+	 +    pData = Output byte array.  Must be items * comps * bytesEa long
+	 +    bytesEa = The number of output bytes for each item
+	 +    pSrc = The input data source
+	 +    items = The number of items to extract
+	 +    comps = The number of componest in each item
+	 +    bits = The number of source bits in each item
+	 +    start = The starting bit offset for first value of each component
+	 +    pad = The pad amount between each component
+	 +    padEvery = How often to apply the pad between input values 1 = 
+	 +            after every read, 2 means after every other, and so forth.
+	 +
+	 + Returns:
+	 +    The number of items extracted.  Which if all went right should
+	 +    be: components * items.
+	 +/
+	private int _extractTo(
+		ubyte pData, int bytesEa, ubyte[] pSrc, int items, int comps,
+		int bits, int[] start, int[] pad, int[] padEvery
+	){
 		// Generic extraction.  Many pre-computed optimizations are possible,
 		// especially when data are already byte aligned! As time permits and
 		// the need arises, detect these situations in the constructor and 
 		// run optimized extractors instead.
 
-		for(ulong i = 0; i < _items; ++i){  // Item in component
+		for(ulong i = 0; i < items; ++i){  // Item in component
 
-			for(ulong c = 0; c < _comps; ++c){  // Component in blob
+			for(ulong c = 0; c < comps; ++c){  // Component in blob
 
-				ulong iBegBit = _start[c] + _bits*i + _pad[c]*i;
-				ulong iEndBit = iBegBit + _bits;
+				ulong iBegBit = start[c] + bits*i + pad[c]*i;
+				ulong iEndBit = iBegBit + bits;
 
 				ulong iBegByte = iBegBit / 8;  
 				ulong iEndByte = iEndBit / 8;
@@ -198,8 +367,8 @@ package struct Channel {
 				// series (0x202) instead of in parallel (0x20f).
 				if(iEndByte >= pSrc.length){
 					if(!_truncWarn[c]){
-						warnf("Truncation warning for param %s, component %d @ byte %d", 
-							   _param, c, pSrc.length - 1
+						warnf("Truncation warning for channel %s, component %d @ byte %d", 
+							   _name, c, pSrc.length - 1
 						);
 						_truncWarn[c] = true;
 					}
@@ -211,7 +380,7 @@ package struct Channel {
 
 				// Get the end of the output region.  Memory layout is:
 				//     [item][component][byte]
-				ulong uDest = i*_comps*_szeach + c*_szeach + (_szeach - 1);
+				ulong uDest = i*comps*bytesEa + c*bytesEa + (bytesEa - 1);
 
 				// Extract bits in each item backwards so that we are automatically
 				// shifted low.
@@ -229,90 +398,24 @@ package struct Channel {
 						uSrc &= uMask;
 					}
 
-					_data[uDest] = to!ubyte(uSrc & 0xFFu);  // Save the last byte
+					pData[uDest] = to!ubyte(uSrc & 0xFFu);  // Save the last byte
 
 					--uDest;  // Go back to the previous one
 				}
+				++nRead;
 			}
 		}
 
-		return true;
-	}
-
-	int _getSubId(ubyte[] pSrc, ulong iBeg, ulong iEnd)
-	{
-		assert((iEnd - iBeg)%8 == 0, "TODO: Handle subpkt IDs that are not a multiple of 8 bits");
-		assert((iBeg % 8) == 0, "TODO: Handle non-byte aligned subpkt IDs");
-
-		ulong uLen = (iEnd - iBeg)/8;
-		ulong uBeg = iBeg / 8;
-
-		switch(uLen){
-			case 1: return cast(int)pSrc[uBeg];
-			case 2: 
-				ushort uSid = pSrc[uBeg]*256 + pSrc[uBeg+1];
-				return cast(int)uSid;
-			case 3:
-				uint uIid = pSrc[uBeg]*256*256 + pSrc[uBeg+1]*256 + pSrc[uBeg+2];
-				return cast(int)uIid;
-			case 4:
-				ulong uLid = pSrc[uBeg]*256*256*256 + 
-					pSrc[uBeg+1]*256*256 + pSrc[uBeg+2]*256 + pSrc[uBeg+3];
-				return to!int(uLid);
-			default:
-				throw new Exception("Sub packet IDs must be less then 5 bytes long");
-		}
-	}
-
-	/++ Extract data into internal buffer
-	 +  
-	 + In the fashion of common bitstream documentation, the 0th order bit is
-	 + the HIGH BIT *not* the low bit. 
-	 +
-	 + Returns:  true if data were extracted, false otherwise
-	 +/
-	bool extract(ulong ttRef, ubyte[] pSrc){
-
-		clear();         // Clear the old data first
-		_ttRef = ttRef;
-
-		// Top level function handles subpackets
-		if(_subpkt.length == 0){
-			_extractFrom(pSrc);
-			_hasData = true;
-		}
-			
-		for(int s = 0; s < _suboccurs; ++s){
-
-			ulong iSubBeg = _substart + s*_subbits + s*_subpad; // units of bits
-			ulong iIdEnd = iSubBeg + _subidbits;                // units of bits
-			int idSub = _getSubId(pSrc, iSubBeg, iIdEnd);
-
-			if(idSub != _subid) continue;
-
-			// It's us, read it.
-			enforce((iSubBeg + _subidbits) % 8 == 0, "TODO: handle non-byte aligned sub-packets");
-			ulong uSubDatBeg = (iSubBeg + _subidbits) / 8;
-			ulong uSubDatEnd = uSubDatBeg + ((_subbits - _subidbits) / 8);
-
-			enforce((_subbits - _subidbits) % 8 == 0, "TODO: handle subpacket IDs < 8 bits");
-			
-			ubyte[] pSubPkt = pSrc[uSubDatBeg .. uSubDatEnd];
-
-			_extractFrom(pSubPkt);
-			_hasData = true;
-		}
-
-		return _hasData;
+		return nRead;
 	}
 
 	/++ Read out data as big endian +/
 	bool read(ulong item, ulong comp, ubyte[] pDest){
-		assert(pDest.length >= _szeach);
+		assert(pDest.length >= _bytesEa);
 		if(!_hasData) return false;
 
-		ulong uBeg = item*(_comps*_szeach) + comp*_szeach;
-		ulong uEnd = uBeg + _szeach;
+		ulong uBeg = item*(_comps*_bytesEa) + comp*_bytesEa;
+		ulong uEnd = uBeg + _bytesEa;
 
 		if(uEnd >= _data.length) return false;
 
@@ -323,11 +426,13 @@ package struct Channel {
 		return true;
 	}
 
-	/++ Mark internal buffer as empty +/
+
+	/++ Zero out the internal buffer, unset the current item +/
 	void clear(){
 		_data[] = 0;
-		_ttRef = 0L;
-		_hasData = false;
+		_idVals[] = 0;  // does this work if length == 0 ?
+		_curItem = -1;
+		_ready = 0;
 	}
 }
 

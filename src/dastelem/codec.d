@@ -218,7 +218,7 @@ private:
 
 		if(bAllHdrs){
 			foreach(ref codec; _codecs){
-				
+
 				// They have no data, but do have a header
 				codec.write(_outBuf);  
 			}
@@ -255,7 +255,7 @@ private:
 	ushort  _pktId;
 
 	// Only params with packet data matter after the header is constructed.
-	VarCodec!(L0PKT,SF)[] _codecs;
+	VarCodec[] _codecs;
 
 	public this(ref JsonValue jvDs, string sConfPath)
 	{

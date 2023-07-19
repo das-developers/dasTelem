@@ -21,8 +21,7 @@ alias JsonValue = JSONValue;
  + converting L0 channel data to L1 channel data so the logic is basically
  + the same between das v2 & v3.
  +/
-struct VarCodec(L0PKT, StreamFmt SF) 
-	if(isUsableL0Pkt!L0PKT)
+struct VarCodec
 {
 	string _name;     // remember my path for debug purposes
 	uint[] _pL0Ids;
@@ -67,7 +66,7 @@ struct VarCodec(L0PKT, StreamFmt SF)
 
 	// Get my channel for this L0 ID, return true if it got something *or* if
 	// it could have got something had the right sub-com ID been present.
-	bool read(ref L0PKT l0Pkt)
+	bool read(L0PKT)(ref L0PKT l0Pkt)
 	{
 		int nId = l0Pkt.id();
 		_ready = 0;
@@ -75,7 +74,7 @@ struct VarCodec(L0PKT, StreamFmt SF)
 		if(!(nId in _channels)) 
 			return false;
 
-		if(_channels[nId].read(l0Pkt)){
+		if(_channels[nId].extract(l0Pkt)){
 			_curChan = nId;
 			return true;	
 		}
@@ -83,7 +82,8 @@ struct VarCodec(L0PKT, StreamFmt SF)
 
 	// Write the requested number of component sets to a packet buffer.  Always
 	// write, even if you have to output fill
-	void write(PK)(uint uItems, PK packet){
-		
+	void write(L1PKT, SF)(uint uItems, ref L1PKT packet){
+		// If the stream format is das2, then I have to promote everything to 
+		// at least floating point values (yech).
 	}
 }
