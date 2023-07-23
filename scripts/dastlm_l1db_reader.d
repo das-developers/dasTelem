@@ -339,7 +339,7 @@ int main(string[] argv){
 	try{
 		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.tee!(_ => uPktsIn++)
-			.streamCodec!(DASVER)(conf, bQuicklook, bHeaders)
+			.streamCodec!(DASVER)(conf, bQuicklook, bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.flushBinWriter();
 	}

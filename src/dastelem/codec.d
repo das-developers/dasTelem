@@ -49,7 +49,7 @@ alias parseJson = parseJSON;
 public StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
 	PR packets, JsonValue jvConf, bool bCalib, bool bAllHdrs
 ){
-	return StreamCodec!(SF, PR)(packets, jvConf, bCalib);
+	return StreamCodec!(SF, PR)(packets, jvConf, bCalib, bAllHdrs);
 }
 
 public struct StreamCodec(StreamFmt SF, PR)
@@ -77,7 +77,7 @@ public:
 			];
 
 			// Also save off a list of which L0 packet IDs I can parse
-			ushort[] pPktsForDs = _codecs[$-1].idLevel0();
+			int[] pPktsForDs = _codecs[$-1].idLevel0();
 			foreach(id; pPktsForDs)
 				if(!(_aL0Ids[].canFind(id))){
 					_aL0Ids[_uL0IdLen] = id;
@@ -106,10 +106,10 @@ private:
 
 	bool    _quickLook;            // If true, calibrate data
 
-	L0PKT[][ushort] _segSet;       // Accumlator for segmented data
+	L0PKT[][int] _segSet;       // Accumlator for segmented data
 	DsCodec!(L0PKT,SF)[] _codecs;  // One codec for each interleaved dataset
 
-	ushort[MAX_L0IDS] _aL0Ids;
+	int[MAX_L0IDS] _aL0Ids;
 	int _uL0IdLen;
 
 	void _setFront(){
@@ -119,10 +119,10 @@ private:
 		OUTER: while(true){
 			if(_packets.empty) return;
 
-			ushort uApid = _packets.front.pkt.apid;
+			int nL0Id = _packets.front.id;
 
 			// STEP 0: Do I care about this L0 packet type?
-			if(!_aL0Ids[].canFind(uApid)){
+			if(!_aL0Ids[].canFind(nL0Id)){
 				_packets.popFront();
 				continue OUTER; 
 			}
@@ -138,12 +138,12 @@ private:
 					continue OUTER;
 				}
 
-				if(!(uApid in _segSet)){
-					_segSet[uApid].length = MAX_SEGMENTS;
+				if(!(nL0Id in _segSet)){
+					_segSet[nL0Id].length = MAX_SEGMENTS;
 				}
 
 				ushort segno = _packets.front.segno;
-				_segSet[uApid][segno] = _packets.front;
+				_segSet[nL0Id][segno] = _packets.front;
 
 				if(_packets.front.pkt.group != SegState.Last){
 					// Gonna need to read more to get a complete set
@@ -154,7 +154,7 @@ private:
 				// Parse channel data from set of segmented packets
 				bool bRead = false;
 				foreach(ref codec; _codecs){
-					if(codec.read(_segSet[uApid][0 .. _packets.front.segno + 1]))
+					if(codec.read(_segSet[nL0Id][0 .. _packets.front.segno + 1]))
 						bRead = true;
 				}
 				if(!bRead){
@@ -290,7 +290,7 @@ private:
 	/++ Get just the packet header.  For header-only datasets this
 	+ This is the complete dataset.
 	+/
-	public string header(){return _header;}
+	public string header(){return cast(string)_pHeader;}
 
 	private void _codecMaybe(ref JsonValue jvVar, string sParam, string sUse)
 	{
@@ -303,16 +303,16 @@ private:
 
 		string sConfPath = format!"%s/%s:%s"(_name, sParam, sUse);
 
-		_codecs ~= [ VarCodec!(L0PKT,SF)(jvVar, sConfPath) ];
+		_codecs ~= [ VarCodec(jvVar, sConfPath) ];
 	}
 
 	// Return list of all Level0 IDs I can read something from
-	public ushort[] idLevel0()
+	public int[] idLevel0()
 	{
 		// Ask my var codects which L0 packet IDs they care about
-		ushort[] pIds;
+		int[] pIds;
 		foreach(codec; _codecs){
-			foreach(ushort nL0Id; codec.idLevel0())
+			foreach(int nL0Id; codec.idLevel0())
 				if(!pIds.canFind(nL0Id)) pIds ~= [nL0Id];
 		}
 
@@ -392,7 +392,7 @@ private:
 				//  needed and _mkHeader would have to be altered.
 				// 
 				//  For now, just output one channel item per packet 
-				codec.write(1, packet);
+				codec.write!SF(packet, 1);
 			}
 
 			buf.put(packet.bytes);

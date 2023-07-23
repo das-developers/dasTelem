@@ -1,25 +1,32 @@
+/++ Reads L0 data including bit-fields and sub-commutated regions +/
 module dastelem.decode;
 
-import dastelme.jhelp:  JsonValue, jval;
-import dastelem.packet: isUsableL0Pkt;
+import std.algorithm: canFind, map;
+import std.array:     array;
+import std.conv:      to;
+import std.format:    format;
+import std.string:    join;
 
-const EncodingType[string] g_mEncType;
+import das2.log:        warnf;
+import das2.producer:   dval, EncodingType, encodingType, ProdException, StreamExc;
 
-shared static this(){
-	g_mEncType = [
-		"byte": BYTE, "ubyte":UBYTE, "utf8":UTF8, "BEint":BE_INT, "BEuint":BE_UINT, 
-		"BEreal":BE_REAL,  "LEint":LE_INT,  "LEuint":LE_UINT,  "LEreal":LE_REAL
-	];
-}
+import dastelem.dtypes: jval, JsonValue;
+import dastelem.packet: isUsableL0Pkt, readAs, BE, LE;
 
 /* ************************************************************************* */
 
 enum MAX_COMP = 3;  // Maximum number of vector components
 enum ID_BYTES = 2;  // number of bytes in a stored sub-commutation id
 
-enum RefType {UNKNOWN=0, START=1, PKT_TIME=1};
+void _setComp(T)(T[] pAry, ref JsonValue jvAry){
+	foreach(i, ref jv; jvAry.array){
+		pAry[i] = to!T(jv.integer);
+	}
+}
 
-package struct Channel {
+enum RefType {UNKNOWN=0, FIXED_VAL, CHAN_VAL, PKT_TIME};
+
+package struct ChanDecoder {
 
 	int      _curItem;       // The next item to read out
 	int      _ready;         // The actual number of items read.  Could be
@@ -38,10 +45,9 @@ package struct Channel {
 
 	// Sequence channels
 	bool _isSeq;             // True if this is a sequence
+	RefType _refType;        // Special reference values
 	long[MAX_COMP] _refVal;  // The reference value
 	long[MAX_COMP] _incVal;  // the increment amount
-	RefType       _refType;  // Special reference values
-	
 
 	// Packet data channels
 	int _bits;               // Size of each item
@@ -90,58 +96,76 @@ package struct Channel {
 		_L0Id = to!uint(pPath[$-1]);
 
 		_comps = 1; // <-- Until the length of the start or seqbeg arrays say otherwise
-		_items = row["items"].as!uint;
-		_bytesEa = jvChan["bytes"].jval!int;
-		_encoding = g_mEncType[ jvChan["enc"].jval!string ];
+		_items    = jvChan["items"].jval!uint;
+		_bytesEa  = jvChan["bytes"].jval!int;
+		_encoding = encodingType( jvChan["enc"].jval!string );
 
 		// Data that comes from pre-programmed sequences
 		if("seqbeg" in jvChan){
-			
-			string sRef = jvChan.jval!string;
-			switch(sRef){
 
-			case "pkttime": 
-				_refType = RefType.PKT_TIME;
-				break;
-			
-			case "start":   
-				_refType = RefType.START; 
-				// If this squence starts at a particular location, make sure
-				// we have on defined.
-				if(!("start" in jvChan)){
+			// You can't have a sequence begin without a sequence increment unless 
+			// you're only one item long
+			if((_items != 1) && !("seqinc" in jvChan))
+				throw new ProdException(StreamExc.Server, format!(
+					"%d items channel %s, sequence increment value is missing."
+				)(_items, _name));
+
+			string[] pRef = jvChan["seqbeg"].jval!(string[]);
+			string[] pInc = jvChan["seqinc"].jval!(string[]);
+
+			_comps = to!int(pRef.length);
+
+			// Check for a consistent set of sequence reference point types across
+			// all vector components
+			foreach(i; 1.._comps){
+				if(["pkttime","channel"].canFind(pRef[0])){
+					if(pRef[i] != pRef[0]){
+						throw new ProdException(StreamExc.Server, format!(
+							"channel %s comp. %d, inconsistant sequence reference type (%s)"
+						)(_name, i, pRef[i]));
+					}
+				}
+			}		
+
+			foreach(i; 0.._comps){
+				_refVal[i] = 0; // zero the ref, will be set on each read
+				
+				// Is the reference value taken from an API call or a bit read?
+				switch(pRef[i]){
+
+				case "pkttime":
+					if(_refType == RefType.init)
+						_refType = RefType.PKT_TIME;
+					break;
+				case "channel":
+					if(_refType == RefType.init)
+						_refType = RefType.CHAN_VAL;
+
+					// Make sure the start point and item size are defined
+					if(!("start" in jvChan) || !("bits" in jvChan)){
+						throw new ProdException(StreamExc.Server, format!(
+							"channel %s, comp %d: sequence reference value bit location or "~
+							"size is not defined"
+						)(_name, i));
+					}
+
+					break;
+				case "value":
+					_refVal[i] = to!long(pRef[i]);
+					break;
+
+				default:
 					throw new ProdException(StreamExc.Server, format!(
-						"channel %s sequence reference value bit location is not defined"
-					)(_name));
+						"channel %s unknown sequence reference type %s"
+					)(_name, pRef[i]));
 				}
-				break;
 
-			default:
-				throw new ProdException(StreamExc.Server, format!(
-					"channel %s unknown sequence reference type %s"
-				)(_name, sRef));
+				_incVal[i] = to!long(pInc[i]);  // convert & save the increment
 			}
-
-			// Zero out refVal for now.  It will be set on each call to .read()
-			_refVal[] = 0;
-
-			if(!("seqinc" in jvChan)){
-				throw new ProdException(StreamExc.Server, format!(
-					"channel %s sequence increment value is missing.")(_name
-				));
-				_incVal[] = 0;
-				long[] aInc = jvChan.jval!(string[]).map!(s => to!long(s));
-				for(i, nVal; aInc){
-					if(i >= MAX_COMP)
-						break;
-					_incVal[i] = aInc[i];
-				}
-			}
-
 		}
 
 		// Data that comes from any L0 packet fields
 		if("start" in jvChan){
-			nComp = jvChan["start"].array.length;
 			_setComp(_start, jvChan["start"]);
 
 			_bits = jvChan["bits"].jval!(ushort); // all components must be same size
@@ -152,7 +176,8 @@ package struct Channel {
 				);
 		}
 		else{
-			// The only channel that can get away with no start bit is a generator
+			// The only channel that can get away with no start bit is a generator that
+			// doesn't have a local reference
 			if(!("seqbeg" in jvChan))
 				throw new ProdException(StreamExc.Server, format!(
 					"channel %s is neither a sequence or a bit-extractor, so what is it?"
@@ -166,15 +191,15 @@ package struct Channel {
 		if("padevery" in jvChan)
 			_setComp(_padEvery, jvChan["pad"]);
 
-		// Data thats conditionally set depending on a sub-commutation field
+		// Data that's conditionally set depending on a sub-commutation field
 		if("subid" in jvChan){
 			_subCom   = true;
-			_subId    = jvChan["subid"].jval!int;
+			_subId    = jvChan["subid"].jval!short;
 			_idItems  = jvChan["numids"].jval!int;
 			_idStart  = jvChan["idstart"].jval!int;
 			_idPad    = jvChan["idpad"].jval!int;
-			_idEnc   = g_mEncType[ jvChan["idenc"].jval!string ];
-			_idBits = jvCHan["idbits"].jval!int;
+			_idEnc    = encodingType( jvChan["idenc"].jval!string );
+			_idBits   = jvChan["idbits"].jval!int;
 
 			if(_idBits > 16){
 				throw new ProdException(StreamExc.Server, format!(
@@ -214,8 +239,6 @@ package struct Channel {
 		_idVals[] = 0;  // does this work if length == 0 ?
 		_curItem = -1;
 		_ready = 0;
-
-		ubyte pSrc = pkt.bytes();
 		
 		// There are three options for sub-comm fields:
 		// 1. No subcom
@@ -224,43 +247,23 @@ package struct Channel {
 
 		// Most common case, regular data that is not sub-commutated
 		if(!_subCom && !_isSeq){
-			_ready = _extractData(pSrc);
-			_curItem = (ready > 0) ? 0 : -1;
+			_ready = _extractData(pkt);
+			_curItem = (_ready > 0) ? 0 : -1;
 			return (_ready > 0);
 		}
 
 		// second most common case, sequences (usually time values)
 		if(_isSeq){
-
-			if(_refType == PKT_TIME){
-				_refVal = pkt.ttScet();
-			}
-			else{
-
-				// TODO: Add call to long function here since reading the
-				//       reference value is only one item, and does not
-				//       depend on the sequence length (_items) or the 
-				//       number of subcom ids
-				int nRead = _extractTo(pSrc, 1); 
-
-				if(nRead == 1)
-					_refVal = _data[0 .. _bytesEa]._conv!(_encoding, long);
-				else{
-					_refVal = 0; _curItem = -1; _ready = 0;
-						return false;
-				}
-
-			}
-			_curItem = 0;
-			_ready = _items;
-			return true;
+			_ready = _extractSeq(pkt);
+			_curItem = (_ready > 0) ? 0: -1;
+			return (_ready > 0);
 		}
 		
 		// The dreaded third option... sub-commutated fields
 		// First extract all the sub-com IDs
-		int nIds = _extractIds(pSrc);
+		int nIds = _extractIds(pkt);
 		if(nIds) _convertIds(nIds);
-		nRead = _extractData(pSrc);  // maybe
+		int nRead = _extractData(pkt);  // maybe
 
 		// If the any sub-com Id's match my Id then I have data.
 		if((nIds == 0)||(nRead == 0)){
@@ -286,41 +289,71 @@ package struct Channel {
 		return _ready;
 	}
 
-	private int _extractData(ubyte[] pSrc){
+	int _extractData(L0PKT)(ref L0PKT pkt)
+	{
+		ubyte[] pSrc = pkt.bytes();
+
 		return _extractTo(
-			_data, _bytesEa, _items, _comps, _bits, _start, _pad, _padEvery
+			_data, _bytesEa, 
+			pSrc, _items, _comps, _bits, _start[], _pad[], _padEvery[]
 		);
 	}
 
-	private int _extractIds(ubyte[] pSrc){
+	int _extractIds(L0PKT)(ref L0PKT pkt)
+	{
+		ubyte[] pSrc = pkt.bytes();
 
-		int[] pStart;
-		pStart.length = 1; pStart.ptr = &_idStart;
-		pPad.length = 1;   pPad.ptr   = &_idPad;
+		int[1] aStart = [_idStart];
+		int[1] aPad   = [_idPad];
 
 		return _extractTo(
-			_subData, ID_BYTES, _idItems, 1, _idBits, pStart, pPad, []
+			_idData, ID_BYTES, 
+			pSrc, _idItems, 1, _idBits, aStart[], aPad[],
 		);	
 	}
 
-	private void _convertIds(int nIds){
+	void _convertIds(int nIds){
 		switch(_idEnc){
-		case UBYTE:
-		case BE_UINT:
+		case EncodingType.UBYTE:
+		case EncodingType.BE_UINT:
 			foreach(i; 0..nIds){
 				_idVals[i] = _idData[i*2 .. (i+1)*2].readAs!(ushort, BE);
 			}
 			break;
-		case LE_UINT:
+		case EncodingType.BYTE:
+		case EncodingType.LE_UINT:
 			foreach(i; 0..nIds){
 				_idVals[i] = _idData[i*2 .. (i+1)*2].readAs!(ushort, LE);
 			}
-		}
+			break;
 		default:
 			throw new ProdException(StreamExc.Server, format!(
 					"channel %s sub-com IDs are in an unhandled encoding"
 				)(_name));
 		}
+	}
+
+	int _extractSeq(L0PKT)(ref L0PKT pkt)
+	{
+		if(_refType == RefType.PKT_TIME){
+			foreach(i; 0.._comps)
+				_refVal[i] = pkt.ttScet();
+		}
+		else{
+			if(_refType == RefType.CHAN_VAL){
+				int nRead = _extractTo(
+					_data, _bytesEa, pkt.bytes(), 1, _comps, _bits, _start[]
+				);
+				
+				if(nRead != 1)
+					return 0;
+				
+				foreach(i; 0.._comps)
+					_refVal[i] = _data[i*_bytesEa .. (i+1)*_bytesEa].dval!long(_encoding);
+			}
+		}
+
+		return _items;
 	}
 
 	/++ Extract a repeating set of bits to byte aligned output.
@@ -343,14 +376,17 @@ package struct Channel {
 	 +    The number of items extracted.  Which if all went right should
 	 +    be: components * items.
 	 +/
-	private int _extractTo(
-		ubyte pData, int bytesEa, ubyte[] pSrc, int items, int comps,
-		int bits, int[] start, int[] pad, int[] padEvery
+	int _extractTo(
+		ubyte[] pData, int bytesEa, 
+		ubyte[] pSrc, int items, int comps, int bits, int[] start, int[] pad = [],
+		int[] padEvery = []
 	){
 		// Generic extraction.  Many pre-computed optimizations are possible,
 		// especially when data are already byte aligned! As time permits and
 		// the need arises, detect these situations in the constructor and 
 		// run optimized extractors instead.
+
+		int nItemsRead = 0;
 
 		for(ulong i = 0; i < items; ++i){  // Item in component
 
@@ -402,17 +438,17 @@ package struct Channel {
 
 					--uDest;  // Go back to the previous one
 				}
-				++nRead;
+				++nItemsRead;
 			}
 		}
 
-		return nRead;
+		return nItemsRead;
 	}
 
 	/++ Read out data as big endian +/
 	bool read(ulong item, ulong comp, ubyte[] pDest){
 		assert(pDest.length >= _bytesEa);
-		if(!_hasData) return false;
+		if(_ready == 0) return false;
 
 		ulong uBeg = item*(_comps*_bytesEa) + comp*_bytesEa;
 		ulong uEnd = uBeg + _bytesEa;

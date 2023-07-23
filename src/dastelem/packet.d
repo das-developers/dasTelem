@@ -20,8 +20,21 @@ import das2.log:      warnf;
 import das2.units:    UNIT_T1970, UNIT_TT2000;
 import das2.time:     DasTime;
 
+
 alias BE = Endian.bigEndian;
 alias LE = Endian.littleEndian;
+
+/+ Translate a slice of a $(D ubyte)s into a binary value
+ +
+ + Params:
+ +   T     = The integral type to convert the first $(D T.sizeof) bytes to.
+ +   slice = An input range. Buffer slices are input ranges
+ + 
+ +/
+auto readAs(T, Endian endianness = Endian.bigEndian, R)(R slice)
+{
+	return slice.read!(T, endianness);
+}
 
 /++ Expectations on input L0Pkt elements +/
 enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
@@ -29,7 +42,7 @@ enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
 	hasMember!(T, "modelName")&&hasMember!(T, "segmented")&&
 	hasMember!(T, "segFirst")&&hasMember!(T, "segCont")&&hasMember!(T, "segLast")&&
 	hasMember!(T, "expectCkSum")&&hasMember!(T, "checkSum")&&hasMember!(T, "hasTt2k")&&
-	hasMember!(T, "ttscet")&&hasMember!(T, "utc");
+	hasMember!(T, "ttScet")&&hasMember!(T, "utc");
 
 /* ************************************************************************ */
 
@@ -142,112 +155,6 @@ PktInfo!R pktInfo(R)(R packets, string[ushort] models, size_t prn_data = 0){
 
 /* ************************************************************************ */
 
-private struct SegSet{
-	long   tt0;
-	ushort seq0;
-	this(long tt2k, ushort seq){ tt0 = tt2k; seq0 = seq;}
-}
-
-enum bool NO_DROP = false;
-enum bool DROP_BAD = true;
-
-/+ Determine the segment number for each packet in the range 
- +
- + Each time a the first segment in a group is found, it's TT time, Unix Time,
- + sequence number are saved by APID.  Each time a subsequent packet in the set
- + is found, the segment number is set.
- +
- + If the first segment in a set is not encountered, all packets from the set
- + are dropped!
- +/
-struct SegFinder(R)
-	if(isInputRange!R && is(ElementType!R == GsePkt)){
-
-	R _packets;
-	GsePkt _gse;
-	SegSet[ushort] _mSegSets;
-	bool _dropBad;
-
-	Logger _log;  // Have to tell people when you drop packets
-
-	this(R packets, bool dropBad=true)
-	{
-		_packets = packets;
-		_log = new CleanLogger(stderr);
-		_dropBad = dropBad;
-		if(!_packets.empty)
-			setFront();     // <--warning, can make .empty == true for this range
-		                   // but standard range iterators always check for
-		                   // .empty after construction and before the first use
-		                   // so it's okay.
-	}
-
-	@property GsePkt front(){return _gse;}
-	
-	@property bool empty(){ return _packets.empty;}
-
-	void popFront(){
-		_packets.popFront();
-		setFront();
-	}
-	
-	private void setFront(){
-	
-		while(!_packets.empty){
-
-			_gse = _packets.front;
-
-			if(_gse.pkt.group == SegState.None){
-				_gse.segno = NOT_SEGMENTED;
-				return;
-			}
-
-			if(_gse.pkt.group == SegState.First){
-				_mSegSets[_gse.pkt.apid] = SegSet(_gse.ttCal, _gse.pkt.sequence);
-				_gse.segno = 0;
-				return;
-			}
-
-			// Only two states left are cont and last, both require that the first
-			// packet for this APID and time have been seen.
-			if( (_gse.pkt.apid !in _mSegSets)||
-			    (_gse.ttCal != _mSegSets[_gse.pkt.apid].tt0)){
-				if(_dropBad){
-					_log.warningf(
-						"First segment missing for 0x%03X packet at %s, dropping "~
-						"continuation packet.", _gse.pkt.apid, _gse.utc()
-					);
-					_packets.popFront();
-					continue;
-				}
-				else{
-					return; // Send it out with a bad segment setting
-				}
-			}
-
-			SegSet ss = _mSegSets[_gse.pkt.apid];
-			_gse.segno = to!short(
-				(cast(int)(_gse.pkt.sequence) - cast(int)(ss.seq0)) % 2^^14
-			);
-
-			// IMPORTANT! Insure a unique primary key by adding segno nanoseconds!
-			_gse.ttCal = _gse.ttCal + _gse.segno;
-
-			if(_gse.pkt.group == SegState.Last) //clear 1st pkt info if last segment
-				_mSegSets.remove(_gse.pkt.apid);
-		
-			return;
-		}
-	}
-}
-
-SegFinder!R segFinder(R)(R packets, bool dropBad=true){
-	return SegFinder!R(packets, dropBad);
-}
-
-
-/* ************************************************************************ */
-
 enum size_t MAX_PKT_SZ = 8192;
 
 /+ Amount added to GSEOS packets with times less then 2010-01-01T00:00:00 UTC +/
@@ -257,18 +164,6 @@ enum ubyte[4] ITF_SYNC = [0xc8, 0x30, 0xfa, 0xfe];
 
 /+ This is a keep alive apid, just drop it when your read it +/
 enum ushort KEEP_ALIVE_APID = 0x180;
-
-/+ Translate a slice of a $(D ubyte)s into a binary value
- +
- + Params:
- +   T     = The integral type to convert the first $(D T.sizeof) bytes to.
- +   slice = An input range. Buffer slices are input ranges
- + 
- +/
-auto readAs(T, Endian endianness = Endian.bigEndian, R)(R slice)
-{
-	return slice.read!(T, endianness);
-}
 
 /+ Something is wrong with the packet data +/
 class PktDataException : Exception
@@ -541,7 +436,7 @@ struct L0Pkt{
 	CcsdsPkt pkt;       // The bytes you came here for
 
 	// Get the ID
-	@property uint id(){ return pkt.apid;}
+	@property int id(){ return pkt.apid;}
 
 	// Get bulk bytes
 	@property ubyte[] bytes(){ return pkt.bytes(); }
