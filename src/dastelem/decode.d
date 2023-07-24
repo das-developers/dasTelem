@@ -98,6 +98,16 @@ package struct ChanDecoder {
 		_comps = 1; // <-- Until the length of the start or seqbeg arrays say otherwise
 		_items    = jvChan["items"].jval!uint;
 		_bytesEa  = jvChan["bytes"].jval!int;
+
+		// we have a problem.  byte and ubyte can be either a number, or a string
+		// (yay!)  Assume at this level all encodings are for numbers
+
+		if(encIsNumeric(_idEnc) && !([1,2,4,8].canFind(_bytesEa)) ){
+			throw new ProdException(StreamExc.Server, format!(
+				"%d, output byte size for numeric data is %d, must one of 1,2,4,8"
+			)(_name, _bytesEa));
+		}
+
 		_encoding = encodingType( jvChan["enc"].jval!string );
 
 		// Data that comes from pre-programmed sequences
@@ -220,9 +230,17 @@ package struct ChanDecoder {
 		// reserve space for my extraction area. (_bytesEa == _szeach in old code)
 		if(!_isSeq)
 			_data.length = _bytesEa*_comps*_items;
+		else
+			_data.length = long.sizeof *_comps*_items;
 
 		_truncWarn.length = _comps;
 		_truncWarn[] = false;
+	}
+
+	/++ Return the internal buffer's encoding +/
+	Tuple!(EncodingType, ushort) encoding(){
+		if(!_isSeq) return tuple!(_encoding, _bytesEa);
+		return tuple!(EncodingType.LE_INT, 8);
 	}
 
 	/++ Extract data into internal buffer
@@ -335,6 +353,7 @@ package struct ChanDecoder {
 
 	int _extractSeq(L0PKT)(ref L0PKT pkt)
 	{
+		// Write the reference value
 		if(_refType == RefType.PKT_TIME){
 			foreach(i; 0.._comps)
 				_refVal[i] = pkt.ttScet();
@@ -348,11 +367,21 @@ package struct ChanDecoder {
 				if(nRead != 1)
 					return 0;
 				
-				foreach(i; 0.._comps)
+				foreach(i; 0.._comps){
 					_refVal[i] = _data[i*_bytesEa .. (i+1)*_bytesEa].dval!long(_encoding);
+				}
 			}
 		}
 
+		// Now write the data buffer
+		size_t uBlkLen = _bytesEa*_comps;
+		foreach(i; 0.._comps){
+			foreach(j; 0.._items){
+				size_t uBeg = uBlk*i + j*_bytesEa;
+				
+				_data.write!(long,LE)(_refVal[j] + j*_incVal[j], uBeg);
+			}
+		}
 		return _items;
 	}
 
@@ -362,7 +391,8 @@ package struct ChanDecoder {
 	 +
 	 + Params:
 	 +    pData = Output byte array.  Must be items * comps * bytesEa long
-	 +    bytesEa = The number of output bytes for each item
+	 +    bytesEa = The number of output bytes for each item, for non string
+	 +              data, this should be a power of two
 	 +    pSrc = The input data source
 	 +    items = The number of items to extract
 	 +    comps = The number of componest in each item
@@ -443,6 +473,31 @@ package struct ChanDecoder {
 		}
 
 		return nItemsRead;
+	}
+
+
+	/++ Provide access to a buffer containing the given number of items 
+	 +
+	 + Consumer can interpret as they wish
+	 +/
+	ubyte[] next(){
+
+		if(_curItem >= _items) return [];
+
+		// Sub-commutated data might not have a valid item on this read
+		if(_subCom){
+			if(_idVals[ $ > 1 ? _curItem : 0  ] != _subId){
+				++_curItem;
+				return [];
+			}
+		}
+		
+		ulong uBeg = _curItem*(_comps*_bytesEa);
+		ulong uEnd = uBeg +comp*_bytesEa;
+
+		_curItem += 1;
+
+		return _data[uBeg .. uEnd];
 	}
 
 	/++ Read out data as big endian +/

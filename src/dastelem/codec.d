@@ -273,7 +273,7 @@ private:
 			JsonValue jvParam = jvDs["coords"][sParam];
 
 			foreach(sUse; jvParam["vars"].object.byKey())
-				_codecMaybe(jvParam["vars"][sUse], sParam, sUse);
+				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sParam, sUse]);
 		}
 
 		if("data" in jvDs){
@@ -282,7 +282,7 @@ private:
 				JsonValue jvParam = jvDs["data"][sParam];
 
 				foreach(sUse; jvParam["vars"].object.byKey())
-					_codecMaybe(jvParam["vars"][sUse], sParam, sUse);
+					_codecMaybe(jvParam["vars"][sUse], [_name, "data", sParam, sUse]);
 			}
 		}
 	}
@@ -292,7 +292,7 @@ private:
 	+/
 	public string header(){return cast(string)_pHeader;}
 
-	private void _codecMaybe(ref JsonValue jvVar, string sParam, string sUse)
+	private void _codecMaybe(ref JsonValue jvVar, string[] pPath)
 	{
 		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
 			return;
@@ -301,9 +301,13 @@ private:
 		if(!("packet" in jvVar) || !("channels" in jvVar["packet"]))
 			return;
 
-		string sConfPath = format!"%s/%s:%s"(_name, sParam, sUse);
+		string sConfPath = pPath.join("/");
 
-		_codecs ~= [ VarCodec(jvVar, sConfPath) ];
+		// Tell the var how it should encode itself.  This is stream output
+		// format dependent
+		auto enc = varEncode!SF(chanEncode(jvVar, pPath));
+
+		_codecs ~= [ VarCodec(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
 	}
 
 	// Return list of all Level0 IDs I can read something from
@@ -503,17 +507,28 @@ static if(SF == StreamFmt.v30){
 
 			bool bScalar = (jvVar["varType"].str == "scalar");
 			int nComp = 1;
+			string sFill;
+
+			// Fill value look ahead for packet data
+			if("packet" in jvVar){
+				auto encoding = varEncode!(StreamFmt.v30)( 
+					chanEncode(jvVar, pPath ~ [sUse]) 
+				);
+				sFill = format!"fill=\"%s\""(fillValue(jvVar, encoding[0], encoding[1]));
+			}
 
 			if(bScalar){
-				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\">\n"(
-					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str
+				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\" %s>\n"(
+					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str,
+					sFill
 				);
 			}
 			else{
 				packet.writef!(
-					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s>\n"
+					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s %s>\n"
 				)(
-					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str
+					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str,
+					sFill
 				);
 				foreach(jvComp; jvVar["components"].array){
 					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
@@ -545,7 +560,17 @@ static if(SF == StreamFmt.v30){
 				);
 			}
 			else{
-				auto encoding = chanEncode(jvVar, pPath ~ [sUse]);
+
+				// Pick a variable encoding based on the channel encoding
+				auto encoding = varEncode!(StreamFmt.v30)( 
+					chanEncode(jvVar, pPath ~ [sUse]) 
+				);
+
+				string sEnc = encoding[0];
+				// We're going to stream everything as little endian to make it easier on
+				// most clients
+				if(sEnc[0..2] == "BE")
+					sEnc = "LE" ~ sEnc[2..$];
 				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\"/>\n")(
 					jvVar["packet"]["numItems"].integer * nComp, encoding[1], encoding[0]
 				);
@@ -627,9 +652,13 @@ else{
 				if(jvCent["shape"].array[0].integer == 0)
 					continue;
 				
+				auto encCent = varEncode!(StreamFmt.v22)(
+					chanEncode(jvCent, [_name, "coords", "x", sUse])
+				);
+
 				packet.writef!"  <%s name=\"%s\" units=\"%s\" type=\"%s\">\n"(
 					sAxis, jvAx["physDim"].str, jvCent["units"].str, 
-					legacyEncode(chanEncode(jvCent, [_name, "coords", "x", sUse]))
+					legacyEncode(encCent)
 				);
 	
 				// If I have any properties, write them
@@ -703,7 +732,18 @@ else{
 				JsonValue jvParam = jvDs["data"][sParam];
 				JsonValue jvCent  = jvDs["data"][sParam]["vars"]["center"];
 				long[] pShape = jvCent["shape"].array.map!(jv => jv.integer).array;
-				string sType = legacyEncode(chanEncode(jvCent, [_name, "data", sParam, "center"]));
+
+				auto encCent = varEncode!(StreamFmt.v22)(
+					chanEncode(jvCent, [_name, "data", sParam, "center"])
+				);
+				string sType = legacyEncode(encCent);
+
+				// Slide in our automatically determined fill values
+				jvParam["properties"].array ~= [
+					parseJson(format!`{"name":"fill","value":"%s"})`(
+						fillValue(jvCent, encCent[0], encCent[1])
+					))
+				];
 
 				// We're a yscan, it's the only table type
 				if(pShape.length > 1){
@@ -831,20 +871,37 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 	return tuple(sEnc, uByte);
 }
 
+// Given a channel encoding, decide what var encoding it should output
+Tuple!(string, ushort) varEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
+{
+
+	static if(SF = StreamFmt.v22){
+		if(encode[0] == "utf8")
+			throw new ProdException(StreamExc.Server, "Das2 does not support string data");
+
+		if((encode[0].length < 4)||(encode[1] < 1))
+			throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
+		
+		if(encode[1].length > 4)
+			return tuple("LEreal", 8);
+		else
+			return tuple("LEreal", 4);
+	}
+	else{
+		// Just pass through anything that's not BE
+		if(encode[0][0..2] != "BE")
+			return tuple("LE" ~ encode[0][2..$], encode[1]);
+		else
+			return tuple(enocde[0], encode[1]);
+	}
+}
+
 // Convert from the new encoding to the old das2 encoding.  Basically
 // everything gets squashed down to floats or doubles and there is 
-// no unsigned.  Strings just cant be transmitted.
+// no unsigned.  Strings just can't be transmitted.
 string legacyEncode(Tuple!(string, ushort) encode){
 
 	// encode = string type, item bytes
-
-	if(encode[0] == "utf8")
-		throw new ProdException(StreamExc.Server, "Das2 does not support string data");
-
-	if((encode[0].length < 4)||(encode[1] < 1)){
-		throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
-	}
-
 	if(encode[1] > 4){
 		if(encode[0].startsWith("BE")) return "sun_real8";
 		if(encode[0].startsWith("LE")) return "little_endian_real8";
@@ -892,14 +949,13 @@ string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 
 string _shape(ref JsonValue jvShape){
 	long[] pShape = jvShape.array.map!(jv => jv.integer).array;
-	string sShape;
+	string sShape = " index=\"";
 
-	foreach(i, sIdx; ["i","j","k","l","m","n"]){
-		if(pShape.length > i){
-			sShape ~= format!" %sSize=\"%s\""( sIdx, 
-				pShape[i] == -1 ? "*" : ( pShape[i] == 0 ? "" : to!string(pShape[i]) )
-			);
-		}
+	foreach(i; 0..pShape.length){
+		if(i > 0) sShape ~= ";";
+
+		sShape ~= (pShape[i] == -1) ? 
+			"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) )
 	}
 
 	return sShape.length > 1 ? sShape[1..$] : "";
