@@ -2,13 +2,16 @@
 module dastelem.decode;
 
 import std.algorithm: canFind, map;
+import std.bitmanip:  write;
 import std.array:     array;
 import std.conv:      to;
 import std.format:    format;
 import std.string:    join;
+import std.typecons:  Tuple, tuple;
 
 import das2.log:        warnf;
-import das2.producer:   dval, EncodingType, encodingType, ProdException, StreamExc;
+import das2.producer:   dval, EncodingType, encIsNumeric, encodingType, 
+                        ProdException, StreamExc;
 
 import dastelem.dtypes: jval, JsonValue;
 import dastelem.packet: isUsableL0Pkt, readAs, BE, LE;
@@ -104,7 +107,7 @@ package struct ChanDecoder {
 
 		if(encIsNumeric(_idEnc) && !([1,2,4,8].canFind(_bytesEa)) ){
 			throw new ProdException(StreamExc.Server, format!(
-				"%d, output byte size for numeric data is %d, must one of 1,2,4,8"
+				"%s, output byte size for numeric data is %d, must one of 1,2,4,8"
 			)(_name, _bytesEa));
 		}
 
@@ -239,8 +242,8 @@ package struct ChanDecoder {
 
 	/++ Return the internal buffer's encoding +/
 	Tuple!(EncodingType, ushort) encoding(){
-		if(!_isSeq) return tuple!(_encoding, _bytesEa);
-		return tuple!(EncodingType.LE_INT, 8);
+		if(!_isSeq) return tuple(_encoding, cast(ushort) _bytesEa);
+		return tuple(EncodingType.LE_INT, cast(ushort) 8);
 	}
 
 	/++ Extract data into internal buffer
@@ -377,7 +380,7 @@ package struct ChanDecoder {
 		size_t uBlkLen = _bytesEa*_comps;
 		foreach(i; 0.._comps){
 			foreach(j; 0.._items){
-				size_t uBeg = uBlk*i + j*_bytesEa;
+				size_t uBeg = uBlkLen*i + j*_bytesEa;
 				
 				_data.write!(long,LE)(_refVal[j] + j*_incVal[j], uBeg);
 			}
@@ -493,7 +496,7 @@ package struct ChanDecoder {
 		}
 		
 		ulong uBeg = _curItem*(_comps*_bytesEa);
-		ulong uEnd = uBeg +comp*_bytesEa;
+		ulong uEnd = uBeg +_comps*_bytesEa;
 
 		_curItem += 1;
 

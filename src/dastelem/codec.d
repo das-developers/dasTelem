@@ -21,7 +21,7 @@ import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHdr, ProdException, StreamExc;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
-import dastelem.encode: VarCodec;
+import dastelem.encode: VarCodec, fillValue;
 
 // TODO: Remove these
 enum MAX_SEGMENTS = 16;
@@ -305,7 +305,7 @@ private:
 
 		// Tell the var how it should encode itself.  This is stream output
 		// format dependent
-		auto enc = varEncode!SF(chanEncode(jvVar, pPath));
+		auto tEnc = varEncode!SF(chanEncode(jvVar, pPath));
 
 		_codecs ~= [ VarCodec(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
 	}
@@ -875,24 +875,24 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 Tuple!(string, ushort) varEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
 {
 
-	static if(SF = StreamFmt.v22){
+	static if(SF == StreamFmt.v22){
 		if(encode[0] == "utf8")
 			throw new ProdException(StreamExc.Server, "Das2 does not support string data");
 
 		if((encode[0].length < 4)||(encode[1] < 1))
 			throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
 		
-		if(encode[1].length > 4)
-			return tuple("LEreal", 8);
+		if(encode[1] > 4)
+			return tuple("LEreal", cast(ushort)8);
 		else
-			return tuple("LEreal", 4);
+			return tuple("LEreal", cast(ushort)4);
 	}
 	else{
 		// Just pass through anything that's not BE
 		if(encode[0][0..2] != "BE")
 			return tuple("LE" ~ encode[0][2..$], encode[1]);
 		else
-			return tuple(enocde[0], encode[1]);
+			return tuple(encode[0], encode[1]);
 	}
 }
 
@@ -955,7 +955,7 @@ string _shape(ref JsonValue jvShape){
 		if(i > 0) sShape ~= ";";
 
 		sShape ~= (pShape[i] == -1) ? 
-			"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) )
+			"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) );
 	}
 
 	return sShape.length > 1 ? sShape[1..$] : "";

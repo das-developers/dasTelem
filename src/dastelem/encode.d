@@ -4,11 +4,13 @@ module dastelem.encode;
 
 import std.algorithm: map;
 import std.array:     array;
+import std.bitmanip:  write;
 import std.conv:      to;
 import std.format:    format;
 import std.json:      JSONValue;
 
-import das2.producer: ProdException, StreamExc, StreamFmt;
+import das2.producer: dval, LE, BE, EncodingType, encodingType, ProdException,
+                      StreamExc, StreamFmt;
 
 import dastelem.packet: isUsableL0Pkt;
 import dastelem.decode: ChanDecoder;
@@ -24,7 +26,8 @@ string fillValue(ref JsonValue jvVar, string sEnc, ushort uLen)
 		return jvVar["fill"].str;
 
 	// Okay, make something up
-	TOP_SWITCH: switch(jvVar["valType"]){
+	string sValType = jvVar["valType"].str;
+	TOP_SWITCH: switch(sValType){
 		case "bool": 
 			return "false";
 		
@@ -68,12 +71,12 @@ string fillValue(ref JsonValue jvVar, string sEnc, ushort uLen)
 			case "LEint":
 				if(uLen == 2) return format!"%e"(to!double(short.min));
 				if(uLen == 4) return format!"%e"(to!double(int.min));
-				return format!"%d"( 0.0 + long.min);  // cast to double
+				return format!"%e"( 0.0 + long.min);  // cast to double
 			case "BEuint":
 			case "LEuint":
-				if(uLen == 2) return format!"%d"(to!double(ushort.max));
-				if(uLen == 4) return format!"%d"(to!double(uint.max));
-				return format!"%d"( 0.0 + long.min);  // cast to double
+				if(uLen == 2) return format!"%e"(to!double(ushort.max));
+				if(uLen == 4) return format!"%e"(to!double(uint.max));
+				return format!"%e"( 0.0 + long.min);  // cast to double
 			default:
 				break TOP_SWITCH;
 		}
@@ -101,11 +104,11 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 	int nComps = 1;
 	if(jvVar["varType"].str == "vector")
-		nComps = jvVar["components"].object.length;
+		nComps = to!int(jvVar["components"].object.length);
 
 	ubyte[] pBuf;
 	pBuf.length = nComps * uLen;
-	pBuf = 0;
+	pBuf[] = cast(ubyte)0;
 
 	string sValType = jvVar["valType"].str;
 
@@ -118,7 +121,7 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 		case "LEint":
 		case "BEuint":
 		case "LEuint": 
-			if(sValType != "bool") pBuf = 0xFF; break; // Either val.min or val.max depending
+			if(sValType != "bool") pBuf[] = 0xFF; break; // Either val.min or val.max depending
 
 		case "LEreal":
 		switch(uLen){
@@ -175,7 +178,7 @@ private:
 	EncodingType _srcType; // The encoding of each item in the source buffer
 	ushort  _srcLen;   // The length in bytes of each item in the source buffer
 	
-	bool _xform;       // Switchs to turn on for various tranforms actions
+	bool _bPassThru;       // Switchs to turn on for various tranforms actions
 
 	ubyte[] _fill; // My fill value, as a byte buffer
 
@@ -206,7 +209,7 @@ public:
 
 		_comps = 1;
 		if(jvVar["varType"].str == "vector"){
-			_comps = jvVar["components"].object.length;
+			_comps = to!int(jvVar["components"].object.length);
 			if(_comps > 3){
 				throw new ProdException(StreamExc.Server, format!(
 					"VarCodec limited to 3 vector components can not handle %d"
@@ -214,9 +217,9 @@ public:
 			}
 		}
 
-		_xform = 0;
+		_bPassThru = false;
 
-		_fill = fillBytes(jVar, sEnc, uLen);
+		_fill = fillBytes(jvVar, sEnc, uLen);
 	}
 
 	@property string name(){return _name;}
@@ -256,7 +259,6 @@ public:
 		}
 
 		_curChan = nId;
-		_curItem = 0;
 		return true;
 	}
 
@@ -267,146 +269,142 @@ public:
 	void write(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uItems){
 
 		ubyte[] pSrc;
+		ubyte[] pVal;
 		
 		// Should probably do this as a union to save space
+		byte[3]   aByte;
+		ubyte[3]  aUByte;
 		short[3]  aShort;
 		ushort[3] aUShort;
 		int[3]    aInt;
-		unit[3]   aUInt;
+		uint[3]   aUInt;
 		long[3]   aLong;
 		ulong[3]  aULong;
 		
-		float[3] aFloats;
-		double[3] aDoubles;
+		float[3] aFloat;
+		double[3] aDouble;
 
 		// Inner item loop with most decisions removed...
-		for(ulong u = 0; u < uItems; u++){
+		for(ulong i = 0; i < uItems; ++i){
 	
 			if((_curChan < 0)||
-				((pItem = _channels[_curChan].next()).length == 0))
+				((pSrc = _channels[_curChan].next()).length == 0))
 			{  
 				packet.write(_fill);
 				continue;
 			}
 
 			if(_bPassThru){
-				packet.write(pItem);
+				packet.write(pSrc);
 				continue;
 			}
+
+			// Convert the source vector to a D types vector
+			for(ulong c = 0; c < _comps; ++c){
+				ulong uBeg = i*_srcLen*_comps;
+				ulong uEnd = uBeg + c*_srcLen;
+
+				pVal = pSrc[uBeg .. uEnd];
+
+				switch(_encType){
+					// Going to internal signed ints
+					case EncodingType.BYTE:
+					case EncodingType.LE_INT:
+					case EncodingType.BE_INT:
+					switch(_encLen){
+						case 1: aByte[c]  = pVal.dval!byte(_srcType); break;
+						case 2: aShort[c] = pVal.dval!short(_srcType); break;
+						case 4: aInt[c]   = pVal.dval!int(_srcType);   break;
+						case 8: aLong[c]  = pVal.dval!long(_srcType);  break;
+						default: goto ENC_FAILED;
+					}
+					break;
+
+					// Going to internal unsigned ints
+					case EncodingType.UBYTE:
+					case EncodingType.LE_UINT:
+					case EncodingType.BE_UINT:
+					switch(_encLen){
+						case 1: aUByte[c] = pVal.dval!ubyte(_srcType); break;
+						case 2: aUShort[c] = pVal.dval!ushort(_srcType); break;
+						case 4: aUInt[c]   = pVal.dval!uint(_srcType);   break;
+						case 8: aULong[c]  = pVal.dval!ulong(_srcType);  break;
+						default: goto ENC_FAILED;
+					}
+					break;
+
+					// Going to internal reals
+					case EncodingType.LE_REAL:
+					case EncodingType.BE_REAL:
+						switch(_encLen){
+						case 4: aFloat[c]  = pVal.dval!uint(_srcType);   break;
+						case 8: aDouble[c] = pVal.dval!ulong(_srcType);  break;
+						default: goto ENC_FAILED;
+					}
+					break;
+
+					default:
+						goto ENC_FAILED;
+				}
+			}
+
+			// Calibrate the vector here if desired...
+
+			// Now write the D-types to the buffer with the proper endianness
 
 			switch(_encType){
 				case EncodingType.LE_INT:
 				switch(_encLen){
-					case 2:
-					foreach(i; 0.._comps) aShort[i] = pSrc.dval!short(pSrc);
-					packet.write!LE(aShort);
-					break;
-
-					case 4:
-					foreach(i; 0.._comps) aInt[i] = pSrc.dval!int(pSrc);
-					packet.write!LE(aInt);
-					break;
-
-					case 8:
-					foreach(i; 0.._comps) aLong[i] = pSrc.dval!long(pSrc);
-					packet.write!LE(aLong);
-					break;
-
+					case 1: packet.write!LE( aByte [0.._comps]); break;
+					case 2: packet.write!LE( aShort[0.._comps]); break;
+					case 4: packet.write!LE( aInt  [0.._comps]); break;
+					case 8: packet.write!LE( aLong [0.._comps]); break;
 					default: goto ENC_FAILED;
 				}
 				break;
 
 				case EncodingType.LE_UINT:
 				switch(_encLen){
-					case 2:
-					foreach(i; 0.._comps) aUShort[i] = pSrc.dval!ushort(pSrc);
-					packet.write!LE(aUShort);
-					break;
-
-					case 4:
-					foreach(i; 0.._comps) aUInt[i] = pSrc.dval!uint(pSrc);
-					packet.write!LE(aUInt);
-					break;
-
-					case 8:
-					foreach(i; 0.._comps) aULong[i] = pSrc.dval!ulong(pSrc);
-					packet.write!LE(aULong);
-					break;
-
+					case 1: packet.write!LE( aUByte [0.._comps]); break;
+					case 2: packet.write!LE( aUShort[0.._comps]); break;
+					case 4: packet.write!LE( aUInt  [0.._comps]); break;
+					case 8: packet.write!LE( aULong [0.._comps]); break;
 					default: goto ENC_FAILED;
 				}
 				break;
 
 				case EncodingType.BE_INT:
 				switch(_encLen){
-					case 2:
-					foreach(i; 0.._comps) aShort[i] = pSrc.dval!short(pSrc);
-					packet.write!BE(aShort);
-					break;
-
-					case 4:
-					foreach(i; 0.._comps) aInt[i] = pSrc.dval!int(pSrc);
-					packet.write!BE(aInt);
-					break;
-
-					case 8:
-					foreach(i; 0.._comps) aLong[i] = pSrc.dval!long(pSrc);
-					packet.write!BE(aLong);
-					break;
-
+					case 1: packet.write!BE( aByte [0.._comps]); break;
+					case 2: packet.write!BE( aShort[0.._comps]); break;
+					case 4: packet.write!BE( aInt  [0.._comps]); break;
+					case 8: packet.write!BE( aLong [0.._comps]); break;
 					default: goto ENC_FAILED;
 				}
 				break;
 
 				case EncodingType.BE_UINT:
 				switch(_encLen){
-					case 2:
-					foreach(i; 0.._comps) aUShort[i] = pSrc.dval!ushort(pSrc);
-					packet.write!BE(aUShort);
-					break;
-
-					case 4:
-					foreach(i; 0.._comps) aUInt[i] = pSrc.dval!uint(pSrc);
-					packet.write!BE(aUInt);
-					break;
-
-					case 8:
-					foreach(i; 0.._comps) aULong[i] = pSrc.dval!ulong(pSrc);
-					packet.write!BE(aULong);
-					break;
-
+					case 1: packet.write!BE( aUByte [0.._comps]); break;
+					case 2: packet.write!BE( aUShort[0.._comps]); break;
+					case 4: packet.write!BE( aUInt  [0.._comps]); break;
+					case 8: packet.write!BE( aULong [0.._comps]); break;
 					default: goto ENC_FAILED;
 				}
 				break;
 
 				case EncodingType.LE_REAL:
 				switch(_encLen){
-					case 4:
-					foreach(i; 0.._comps) aFloat[i] = pSrc.dval!float(pSrc);
-					packet.write!LE(aFloats);
-					break;
-
-					case 8:
-					foreach(i; 0.._comps) aDouble[i] = pSrc.dval!double(pSrc);
-					packet.write!LE(aFloats);
-					break;					
-
+					case 4: packet.write!LE( aFloat [0.._comps]); break;
+					case 8: packet.write!LE( aDouble[0.._comps]); break;
 					default: goto ENC_FAILED;
 				}
 				break;
 
 				case EncodingType.BE_REAL:
 				switch(_encLen){
-					case 4:
-					foreach(i; 0.._comps) aFloat[i] = pSrc.dval!float(pSrc);
-					packet.write!BE(aFloats);
-					break;
-
-					case 8:
-					foreach(i; 0.._comps) aDouble[i] = pSrc.dval!double(pSrc);
-					packet.write!BE(aFloats);
-					break;					
-
+					case 4: packet.write!BE( aFloat [0.._comps]); break;
+					case 8: packet.write!BE( aDouble[0.._comps]); break;
 					default: goto ENC_FAILED;
 				}
 				break;
@@ -422,12 +420,14 @@ public:
 		throw new ProdException(StreamExc.Server, format!(
 			"%s enconding failure, couldn't convert channel format of %s:%d "~
 			"to an output format of %s:%d"
-		)(_srcType, _srcLen, _encType, _encLen));
+		)(_name, _srcType, _srcLen, _encType, _encLen));
 	}
 
 	// Determine if value transformations are needed
-	bool _passThrough(_srcType, _srcLen, _encType, _encLen)
-	{
+	bool _passThrough(
+		EncodingType _srcType, ushort _srcLen, 
+		EncodingType _encType, ushort _encLen
+	){
 		if((_srcType == _encType)&&(_srcLen == _encLen)){
 			return true;
 		}
