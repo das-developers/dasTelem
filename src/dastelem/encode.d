@@ -9,9 +9,9 @@ import std.conv:      to;
 import std.format:    format;
 import std.json:      JSONValue;
 
-import das2.producer: dval, LE, BE, EncodingType, encodingType, ProdException,
-                      StreamExc, StreamFmt;
+import das2.producer: LE, BE, ProdException, StreamExc, StreamFmt;
 
+import dastelem.dtypes: dval, EncodingType, encodingType;
 import dastelem.packet: isUsableL0Pkt;
 import dastelem.decode: ChanDecoder;
 

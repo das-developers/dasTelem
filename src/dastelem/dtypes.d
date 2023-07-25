@@ -3,7 +3,8 @@
 module dastelem.dtypes;
 
 import std.array:     array;
-import std.algorithm: map;
+import std.algorithm: canFind, map;
+import std.bitmanip:  read;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
@@ -16,33 +17,28 @@ alias parseJson = parseJSON;
 
 alias ET = ElementType;
 
+alias BE = Endian.bigEndian;
+alias LE = Endian.littleEndian;
+
 /* ************************************************************************* */
 /* Runtime Json Values */
 
-/++ Get arrays of ulong and other unsigned integer types +/
+/++ Get arrays of integer types +/
 T jval(T)(JsonValue jv)
-	if(is(ET!T == ulong) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte))
-{
-	return jv.array.map!(je => to!T(je.uinteger)).array;
-}
-
-/++ Return a single unsigned type +/
-T jval(T)(JsonValue jv)
-	if(is(T == ulong) || is(T == uint) || is(T == ushort) || is(T == ubyte))
-{
-	return to!T(jv.uinteger);
-}
-
-/++ Get arrays of longs and other signed integer types +/
-T jval(T)(JsonValue jv)  
-	if(is(ET!T == long) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte)) 
+	if(
+		is(ET!T == ulong) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte) ||
+		is(ET!T == long) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte)
+	)
 {
 	return jv.array.map!(je => to!T(je.integer)).array;
 }
 
-/++ Return a single signed type +/
+/++ Return a integer type +/
 T jval(T)(JsonValue jv)  
-	if(is(T == long) || is(T == int) || is(T == short) || is(T == byte)) 
+	if(
+		is(T == long) || is(T == int) || is(T == short) || is(T == byte) ||
+		is(T == ulong) || is(T == uint) || is(T == ushort) || is(T == ubyte)
+	) 
 {
 	return to!T(jv.integer);
 }
@@ -74,4 +70,165 @@ T jval(T)(JsonValue jv)
 {
 	return jv.str;
 }
+
+/* Parsing & Streaming Binary Data **************************************** */
+
+
+/*  Experimental!  All content below subject to revision or retraction */
+
+/++ Flags corresponding to the output types given in:
+ +     das-basic-stream-v3.0.xsd  
+ +  which is the authoritative upstream source.
+ +/
+enum EncodingType {
+	NONE=0, BYTE, UBYTE, UTF8, BE_INT, BE_UINT, BE_REAL, LE_INT, LE_UINT, LE_REAL
+};
+
+/++ Create das buffer encoding types given a string.
+ +
+ + Params:
+ +   s = One of "byte", "ubyte", "utf8", "BEint", "BEuint", "BEreal",
+ +       "LEint", "LEuint",  or "LEreal"
+ +/
+EncodingType encodingType(string sEncoding){
+	switch(sEncoding){
+      case "none":   return EncodingType.NONE;  // opaque data
+
+		case "byte":   return EncodingType.BYTE;
+		case "ubyte":  return EncodingType.UBYTE; 
+
+		// Synonyms for the above
+		case "int":    return EncodingType.BYTE;   // A 1-byte signed integer
+		case "uint":   return EncodingType.UBYTE;  // A 1-byte unsigned integer
+		
+		case "utf8":   return EncodingType.UTF8;  // strings
+
+		case "BEint":  return EncodingType.BE_INT;
+		case "BEuint": return EncodingType.BE_UINT;
+		case "BEreal": return EncodingType.BE_REAL;
+		case "LEint":  return EncodingType.LE_INT;
+		case "LEuint": return EncodingType.LE_UINT;
+		case "LEreal": return EncodingType.LE_REAL;
+		default:
+			enforce(false, format!"Unknown encoding type '%s'"(sEncoding));
+	}
+	assert(0);
+}
+
+bool encHasEndian(EncodingType et)
+{
+	return ((et == EncodingType.BYTE)||(et == EncodingType.UBYTE)||
+	        (et == EncodingType.UTF8));
+}
+
+bool encSameEndian(EncodingType t1, EncodingType t2)
+{
+	immutable(EncodingType[]) big = [
+		EncodingType.BE_INT, EncodingType.BE_UINT, EncodingType.BE_REAL
+	];
+	immutable(EncodingType[]) stream = [
+		EncodingType.BYTE, EncodingType.UBYTE, EncodingType.UTF8
+	];
+
+	bool t1stream = stream.canFind(t1);
+	bool t2stream = stream.canFind(t2);
+	
+	if(t1stream || t2stream){
+		return (t1stream == t2stream);
+	}	
+
+	return (big.canFind(t1) == big.canFind(t2));
+}
+
+bool encIsNumeric(EncodingType et){
+	return (
+		(et == EncodingType.BYTE)    || (et == EncodingType.UBYTE) || 
+		(et == EncodingType.BE_INT)  || (et == EncodingType.BE_UINT ) ||
+		(et == EncodingType.LE_INT)  || (et == EncodingType.LE_UINT) ||
+		(et == EncodingType.BE_REAL) || (et == EncodingType.LE_REAL)
+	);
+}
+
+/++ Convert to a D type based on a das buffer encoding type 
+ +
+ + Params:
+ +    IT = The input type, this has no default
+ +    OT = The output type, defaults to long.
+ +    pBuf = The buffer from which to read the 
+ +/
+OT dval(OT=long)(ubyte[] pBuf, EncodingType enc)
+{
+	enforce(pBuf.length > 0, "Empty buffer");
+
+	TYPE_SWITCH: switch(enc){
+		case EncodingType.UBYTE: 
+		return to!OT(pBuf[0]);
+
+		case EncodingType.BYTE:
+		return to!OT(cast(byte)pBuf[0]);
+
+		case EncodingType.UTF8:
+		static if (is(OT == string)){
+			return cast(string)pBuf;     // Assume it was UTF-8 encoded to begin with
+		}
+		else{
+			return to!OT( cast(string)pBuf);
+		}
+
+		case EncodingType.LE_REAL:
+		switch(pBuf.length){
+			case 4u:  return to!OT( pBuf.read!(float,  LE) );
+			case 8u:  return to!OT( pBuf.read!(double, LE) );
+			default:  break TYPE_SWITCH; 
+		}
+
+		case EncodingType.BE_REAL:
+		switch(pBuf.length){
+			case 4u:  return to!OT( pBuf.read!(float,  BE) );
+			case 8u:  return to!OT( pBuf.read!(double, BE) );
+			default:  break TYPE_SWITCH;
+		}
+		
+		case EncodingType.LE_UINT:
+		switch(pBuf.length){
+			case 2u:  return to!OT( pBuf.read!(ushort, LE) );
+			case 4u:  return to!OT( pBuf.read!(uint,   LE) );
+			case 8u:  return to!OT( pBuf.read!(ulong,  LE) );
+			default:  break TYPE_SWITCH;
+		}
+
+		case EncodingType.BE_UINT:
+		switch(pBuf.length){
+			case 2u:  return to!OT( pBuf.read!(ushort, BE) );
+			case 4u:  return to!OT( pBuf.read!(uint,   BE) );
+			case 8u:  return to!OT( pBuf.read!(ulong,  BE) );
+			default:  break TYPE_SWITCH;
+		}
+
+		case EncodingType.LE_INT:
+		switch(pBuf.length){
+			case 2u:  return to!OT( pBuf.read!(short, LE) );
+			case 4u:  return to!OT( pBuf.read!(int,   LE) );
+			case 8u:  return to!OT( pBuf.read!(long,  LE) );
+			default:  break TYPE_SWITCH;
+		}
+
+		case EncodingType.BE_INT:
+		switch(pBuf.length){
+			case 2u:  return to!OT( pBuf.read!(short, BE) );
+			case 4u:  return to!OT( pBuf.read!(int,   BE) );
+			case 8u:  return to!OT( pBuf.read!(long,  BE) );
+			default:  break TYPE_SWITCH;
+		}
+
+		default:
+		enforce(false, format!"Unknown buffer encoding type %s"(enc));
+	}
+
+	enforce(0, format!(
+		"Invalid buffer length %d for encoding type %s")(pBuf.length, enc)
+	);
+	return OT.init; // shutup compiler
+}
+
 

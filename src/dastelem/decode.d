@@ -6,14 +6,15 @@ import std.bitmanip:  write;
 import std.array:     array;
 import std.conv:      to;
 import std.format:    format;
-import std.string:    join;
+import std.string:    join, replace;
 import std.typecons:  Tuple, tuple;
 
 import das2.log:        warnf;
-import das2.producer:   dval, EncodingType, encIsNumeric, encodingType, 
-                        ProdException, StreamExc;
+import das2.producer:   ProdException, StreamExc;
 
-import dastelem.dtypes: jval, JsonValue;
+import dastelem.dtypes: jval, JsonValue, 
+                        dval, EncodingType, encIsNumeric, encodingType;
+                        
 import dastelem.packet: isUsableL0Pkt, readAs, BE, LE;
 
 /* ************************************************************************* */
@@ -99,7 +100,7 @@ package struct ChanDecoder {
 		_L0Id = to!uint(pPath[$-1]);
 
 		_comps = 1; // <-- Until the length of the start or seqbeg arrays say otherwise
-		_items    = jvChan["items"].jval!uint;
+		_items    = to!uint(jvChan["items"].jval!int);
 		_bytesEa  = jvChan["bytes"].jval!int;
 
 		// we have a problem.  byte and ubyte can be either a number, or a string
@@ -173,7 +174,10 @@ package struct ChanDecoder {
 					)(_name, pRef[i]));
 				}
 
-				_incVal[i] = to!long(pInc[i]);  // convert & save the increment
+				// Allow sequence increments to have underscores in the 
+				// values, similar to 7_000_000.
+				string sTmp = pInc[i].replace("_","");
+				_incVal[i] = to!long(sTmp);  // convert & save the increment
 			}
 		}
 
