@@ -30,7 +30,7 @@ T jval(T)(JsonValue jv)
 		is(ET!T == long) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte)
 	)
 {
-	return jv.array.map!(je => to!T(je.integer)).array;
+	return jv.array.map!(je => to!(ET!T)(je.integer)).array;
 }
 
 /++ Return a integer type +/

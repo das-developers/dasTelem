@@ -11,7 +11,7 @@ import std.json:      JSONValue;
 
 import das2.producer: LE, BE, ProdException, StreamExc, StreamFmt;
 
-import dastelem.dtypes: dval, EncodingType, encodingType;
+import dastelem.dtypes: jval, dval, EncodingType, encodingType;
 import dastelem.packet: isUsableL0Pkt;
 import dastelem.decode: ChanDecoder;
 
@@ -162,7 +162,7 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
  + converting L0 channel data to L1 channel data so the logic is basically
  + the same between das v2 & v3.
  +/
-struct VarCodec
+struct VarEncoder
 {
 
 private:
@@ -181,6 +181,8 @@ private:
 	bool _bPassThru;       // Switchs to turn on for various tranforms actions
 
 	ubyte[] _fill; // My fill value, as a byte buffer
+
+	int _itemsPerPkt = 1;
 
 public:
 	this(ref JsonValue jvVar, string sConfPath, string sEnc, ushort uLen)
@@ -219,6 +221,22 @@ public:
 
 		_bPassThru = false;
 
+		// Figure out how many items to write per packet
+		long[] pShape = jvVar["shape"].jval!(long[]);
+
+		foreach(i; 1..pShape.length){
+
+			if(pShape[i] == -1){
+				throw new ProdException(StreamExc.Server, format!(
+					"%s: Variable length packets not supported *yet*, but are needed "~
+					"and will be added."
+				)(_name));
+			}
+
+			if(pShape[i] > 0)
+				_itemsPerPkt *= pShape[i];
+		}
+
 		_fill = fillBytes(jvVar, sEnc, uLen);
 	}
 
@@ -230,9 +248,22 @@ public:
 		return _pL0Ids;
 	}
 
-	/++ Get the current number of items left in the ready channel +/
-	int ready(){
-		return (_curChan < 0) ? 0 : _channels[_curChan].ready();
+	/++ Get the current number full or partial packets I'm ready to write to.
+	 + 
+	 + Not a single var encoder only writes it's section of the packet. 
+	 +/
+	int readyPackets(){
+		// The number of items to output per packet is based off of my shape.
+		if(_curChan < 0) return 0;
+
+		int nItems = _channels[_curChan].readyItems();  // An item can be a vector
+
+		double fPackets =  (cast(double) nItems )/ _itemsPerPkt;
+		int    nPackets = nItems / _itemsPerPkt;
+
+		// Use fill for partial packets
+		int nReadyPkts = fPackets - nPackets > 0 ? nPackets + 1 : nPackets;
+		return nReadyPkts;
 	}
 
 	// Get my channel for this L0 ID, return true if it got something *or* if
@@ -266,7 +297,7 @@ public:
 
 	// encode the requested number of component sets to a packet buffer.  Always
 	// write, even if you have to output fill
-	void encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uItems){
+	void encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uPackets){
 
 		ubyte[] pSrc;
 		ubyte[] pVal;
@@ -283,6 +314,8 @@ public:
 		
 		float[3] aFloat;
 		double[3] aDouble;
+
+		ulong uItems = _itemsPerPkt * uPackets;
 
 		// Inner item loop with most decisions removed...
 		for(ulong i = 0; i < uItems; ++i){

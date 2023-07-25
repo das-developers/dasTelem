@@ -322,7 +322,7 @@ package struct ChanDecoder {
 	}
 
 	// The number of items waiting to be read in the channel
-	@property int ready(){ 
+	@property int readyItems(){ 
 		return _ready;
 	}
 

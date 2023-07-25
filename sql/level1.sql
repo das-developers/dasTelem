@@ -296,7 +296,7 @@ create table var_t (
 
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','pkt')),
 	valtype varchar(8) not null
-		check (valtype in ('bool','int','uint','real','string','datetime')),
+		check (valtype in ('bool','int','real','string','datetime')),
 
 	-- For sequence and val types, the data are just contained here
 	vardata text[] default null,

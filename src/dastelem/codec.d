@@ -21,7 +21,7 @@ import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHdr, ProdException, StreamExc;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
-import dastelem.encode: VarCodec, fillValue;
+import dastelem.encode: VarEncoder, fillValue;
 
 // TODO: Remove these
 enum MAX_SEGMENTS = 16;
@@ -68,16 +68,16 @@ public:
 		_uL0IdLen = 0;
 
 		// Loop over all the datasets creating decoders
-		_codecs.reserve = jvConf["datasets"].object.length;
+		_dsCodecs.reserve = jvConf["datasets"].object.length;
 
 		foreach(string sDs; jvConf["datasets"].object.byKey()){
 			string sDsPath = format!"%s/%s"(_inst, sDs);
-			_codecs ~= [ 
+			_dsCodecs ~= [ 
 				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath) 
 			];
 
 			// Also save off a list of which L0 packet IDs I can parse
-			int[] pPktsForDs = _codecs[$-1].idLevel0();
+			int[] pPktsForDs = _dsCodecs[$-1].idLevel0();
 			foreach(id; pPktsForDs)
 				if(!(_aL0Ids[].canFind(id))){
 					_aL0Ids[_uL0IdLen] = id;
@@ -107,7 +107,7 @@ private:
 	bool    _quickLook;            // If true, calibrate data
 
 	L0PKT[][int] _segSet;          // Accumlator for segmented data
-	DsCodec!(L0PKT,SF)[] _codecs;  // One codec for each interleaved dataset
+	DsCodec!(L0PKT,SF)[] _dsCodecs;  // One codec for each interleaved dataset
 
 	int[MAX_L0IDS] _aL0Ids;
 	int _uL0IdLen;
@@ -153,7 +153,7 @@ private:
 
 				// Parse channel data from set of segmented packets
 				bool bRead = false;
-				foreach(ref codec; _codecs){
+				foreach(ref codec; _dsCodecs){
 					if(codec.read(_segSet[nL0Id][0 .. _packets.front.segno + 1]))
 						bRead = true;
 				}
@@ -166,7 +166,7 @@ private:
 				// Not a segmented packet, should be a stand-alone decodeable chuck
 				// by somebody
 				bool bRead = false;
-				foreach(ref codec; _codecs){
+				foreach(ref codec; _dsCodecs){
 					if(codec.read(_packets.front))
 						bRead = true;
 				}
@@ -178,8 +178,8 @@ private:
 
 			// STEP 2: Write 1-N L1 packets (someone should have data)
 			bool bWrite = false;
-			foreach(ref codec; _codecs){
-				if(codec.write(_outBuf)) 
+			foreach(ref codec; _dsCodecs){
+				if(codec.writePackets(_outBuf)) 
 					bWrite = true;
 			}
 
@@ -217,10 +217,10 @@ private:
 		writeStreamHdr!SF(_outBuf, pProp);
 
 		if(bAllHdrs){
-			foreach(ref codec; _codecs){
+			foreach(ref codec; _dsCodecs){
 
 				// They have no data, but do have a header
-				codec.write(_outBuf);  
+				codec.writePackets(_outBuf);  
 			}
 		}
 	}
@@ -255,7 +255,7 @@ private:
 	ushort  _pktId;
 
 	// Only params with packet data matter after the header is constructed.
-	VarCodec[] _encoders;
+	VarEncoder[] _varEncoders;
 
 	public this(ref JsonValue jvDs, string sConfPath)
 	{
@@ -305,9 +305,9 @@ private:
 
 		// Tell the var how it should encode itself.  This is stream output
 		// format dependent
-		auto tEnc = varEncode!SF(chanEncode(jvVar, pPath));
+		auto tEnc = valEncode!SF(chanEncode(jvVar, pPath));
 
-		_encoders ~= [ VarCodec(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
+		_varEncoders ~= [ VarEncoder(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
 	}
 
 	// Return list of all Level0 IDs I can read something from
@@ -315,8 +315,8 @@ private:
 	{
 		// Ask my var codects which L0 packet IDs they care about
 		int[] pIds;
-		foreach(codec; _encoders){
-			foreach(int nL0Id; codec.idLevel0())
+		foreach(ref encoder; _varEncoders){
+			foreach(int nL0Id; encoder.idLevel0())
 				if(!pIds.canFind(nL0Id)) pIds ~= [nL0Id];
 		}
 
@@ -335,16 +335,16 @@ private:
 		// Tell all my codecs to ingest a packet.  If any of them said they
 		// read something return true.
 		bool bAny = false;
-		foreach(codec; _encoders){
-			if(codec.read(l0Pkt)) 
+		foreach(ref encoder; _varEncoders){
+			if(encoder.read(l0Pkt)) 
 				bAny = true;
 		}
 
 		return bAny;
 	}
 
-	/++ Write a packet into a buffer, proceed with header if first call +/
-	public bool write(ref Appender!(ubyte[]) buf){
+	/++ Write 1-N packets into a buffer, proceed with header if first call +/
+	public bool writePackets(ref Appender!(ubyte[]) buf){
 
 		// Check to see if any of my packet variables have data, if any of
 		// them do, write a packet for all the parameters, using fill for
@@ -354,25 +354,27 @@ private:
 		if(!_headerSet){
 			buf.put(_pHeader);
 			_headerSet = true;
-			if(_encoders.length == 0)
+			if(_varEncoders.length == 0)
 				return true;
 		}
 
-		// Iterate till the number of ready packets drops to 0
-		int nReady = to!int(_encoders[0].ready());
-		while(nReady > 0){
+		// Iterate till the number of ready encoders drops to 0
+		PktBuf!(USE_HEAP, SF) packet;
 
-			PktBuf!(USE_HEAP, SF) packet;
+		int nReady = to!int(_varEncoders[0].readyPackets());
+		while(nReady > 0){
+	
+			packet.clear();
 			packet.tag(TagType.Pd, _pktId);
 
-			foreach(ref codec; _encoders){
-				packet.clear();
 
-				if(to!int(codec.ready()) != nReady){
+			foreach(ref var; _varEncoders){
+
+				if(to!int(var.readyPackets()) != nReady){
 					throw new ProdException(StreamExc.Server, format!(
 						"Expected %d ready packets from codec %s, instead it has %d"
 					)(
-						nReady, codec.name(), codec.ready()
+						nReady, var.name(), var.readyPackets()
 					));
 				}
 
@@ -384,7 +386,7 @@ private:
 				// 
 				//   [*]
 				// 
-				// and promontes it to:
+				// and promotes it to:
 				// 
 				//   [*, N-Chan-Items]
 				// 
@@ -396,7 +398,7 @@ private:
 				//  needed and _mkHeader would have to be altered.
 				// 
 				//  For now, just output one channel item per packet 
-				codec.encode!SF(packet, 1);
+				var.encode!SF(packet, 1);
 			}
 
 			buf.put(packet.bytes);
@@ -472,9 +474,9 @@ static if(SF == StreamFmt.v30){
 		
 		// Write the header for this parameter
 		if(bCoord)
-			packet.writef!"  <coord axis=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);	
+			packet.writef!"  <coord axis=\"%s\" physDim=\"%s\" >\n"(sParam, sPhysDim);	
 		else
-			packet.writef!"  <data name=\"%s\" physDim=\"%s\" />\n"(sParam, sPhysDim);
+			packet.writef!"  <data name=\"%s\" physDim=\"%s\" >\n"(sParam, sPhysDim);
 
 		// TODO: handle the case where center is calibrated but the center 
 		//       varible dosen't exist.  Since we can't garuntee that
@@ -511,7 +513,7 @@ static if(SF == StreamFmt.v30){
 
 			// Fill value look ahead for packet data
 			if("packet" in jvVar){
-				auto encoding = varEncode!(StreamFmt.v30)( 
+				auto encoding = valEncode!(StreamFmt.v30)( 
 					chanEncode(jvVar, pPath ~ [sUse]) 
 				);
 				sFill = format!"fill=\"%s\""(fillValue(jvVar, encoding[0], encoding[1]));
@@ -519,7 +521,7 @@ static if(SF == StreamFmt.v30){
 
 			if(bScalar){
 				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\" %s>\n"(
-					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str,
+					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str,
 					sFill
 				);
 			}
@@ -527,7 +529,7 @@ static if(SF == StreamFmt.v30){
 				packet.writef!(
 					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s %s>\n"
 				)(
-					sUse, jvVar["valType"].str, _shape(jvVar["shape"]), jvVar["units"].str,
+					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str,
 					sFill
 				);
 				foreach(jvComp; jvVar["components"].array){
@@ -562,7 +564,7 @@ static if(SF == StreamFmt.v30){
 			else{
 
 				// Pick a variable encoding based on the channel encoding
-				auto encoding = varEncode!(StreamFmt.v30)( 
+				auto encoding = valEncode!(StreamFmt.v30)( 
 					chanEncode(jvVar, pPath ~ [sUse]) 
 				);
 
@@ -652,7 +654,7 @@ else{
 				if(jvCent["shape"].array[0].integer == 0)
 					continue;
 				
-				auto encCent = varEncode!(StreamFmt.v22)(
+				auto encCent = valEncode!(StreamFmt.v22)(
 					chanEncode(jvCent, [_name, "coords", "x", sUse])
 				);
 
@@ -733,7 +735,7 @@ else{
 				JsonValue jvCent  = jvDs["data"][sParam]["vars"]["center"];
 				long[] pShape = jvCent["shape"].array.map!(jv => jv.integer).array;
 
-				auto encCent = varEncode!(StreamFmt.v22)(
+				auto encCent = valEncode!(StreamFmt.v22)(
 					chanEncode(jvCent, [_name, "data", sParam, "center"])
 				);
 				string sType = legacyEncode(encCent);
@@ -832,7 +834,16 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
 	return missing;
 }
 
-/++ Get the channel data encoding for a variable 
+
+// Little helper, das variable value types aren't unsigned
+// TODO: Remove
+string _fixUintType(ref JsonValue jvValType)
+{
+	string sValType = jvValType.str;
+	return (sValType == "uint") ? "int" : sValType;
+}
+
+/++ Get the channel data encoding for packet data in an variable
  + 
  + Returns: (encoding, bytes/item )
  +/
@@ -871,8 +882,8 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 	return tuple(sEnc, uByte);
 }
 
-// Given a channel encoding, decide what var encoding it should output
-Tuple!(string, ushort) varEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
+// Given a channel encoding, decide what value encoding it should output
+Tuple!(string, ushort) valEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
 {
 
 	static if(SF == StreamFmt.v22){
