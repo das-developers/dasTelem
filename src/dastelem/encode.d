@@ -245,7 +245,7 @@ public:
 		if(!(nId in _channels)) 
 			return false;
 
-		if(!_channels[nId].extract(l0Pkt))
+		if(!_channels[nId].decode(l0Pkt))
 			return false;
 
 		auto srcEncoding = _channels[nId].encoding();
@@ -264,9 +264,9 @@ public:
 
 	/* ********************************************************************* */
 
-	// Write the requested number of component sets to a packet buffer.  Always
+	// encode the requested number of component sets to a packet buffer.  Always
 	// write, even if you have to output fill
-	void write(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uItems){
+	void encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uItems){
 
 		ubyte[] pSrc;
 		ubyte[] pVal;

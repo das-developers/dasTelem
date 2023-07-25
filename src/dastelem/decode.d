@@ -116,6 +116,7 @@ package struct ChanDecoder {
 
 		// Data that comes from pre-programmed sequences
 		if("seqbeg" in jvChan){
+			_isSeq = true;
 
 			// You can't have a sequence begin without a sequence increment unless 
 			// you're only one item long
@@ -191,6 +192,15 @@ package struct ChanDecoder {
 				throw new ProdException(StreamExc.Server, format!(
 					"channel %s source bit size must be > 0.")(_name)
 				);
+
+			// Make sure that the bytes each are big enough.  You can always
+			// place output in spares array if desired.
+			int nSzCheck = ((_bits % 8) > 0) ? _bits / 8 + 1 : _bits / 8;
+			if(_bytesEa < nSzCheck)
+				throw new ProdException(StreamExc.Server, format!(
+					"%s output bytes size %d is too small for %d bit values"
+				)(_name, _bytesEa, _bits));
+
 		}
 		else{
 			// The only channel that can get away with no start bit is a generator that
@@ -206,7 +216,9 @@ package struct ChanDecoder {
 			_setComp(_pad, jvChan["pad"]);
 
 		if("padevery" in jvChan)
-			_setComp(_padEvery, jvChan["pad"]);
+			_setComp(_padEvery, jvChan["padevery"]);
+		else
+			_padEvery = 1;
 
 		// Data that's conditionally set depending on a sub-commutation field
 		if("subid" in jvChan){
@@ -257,7 +269,7 @@ package struct ChanDecoder {
 	 +
 	 + Returns:  true if data were extracted, false otherwise
 	 +/
-	bool extract(L0PKT)(ref L0PKT pkt){
+	bool decode(L0PKT)(ref L0PKT pkt){
 
 		// Clear the old data first
 		_data[] = 0;
@@ -368,7 +380,7 @@ package struct ChanDecoder {
 		else{
 			if(_refType == RefType.CHAN_VAL){
 				int nRead = _extractTo(
-					_data, _bytesEa, pkt.bytes(), 1, _comps, _bits, _start[]
+					_data, _bytesEa, pkt.bytes(), 1, _comps, _bits, _start[],
 				);
 				
 				if(nRead != 1)
@@ -415,25 +427,37 @@ package struct ChanDecoder {
 	 +/
 	int _extractTo(
 		ubyte[] pData, int bytesEa, 
-		ubyte[] pSrc, int items, int comps, int bits, int[] start, int[] pad = [],
-		int[] padEvery = []
+		ubyte[] pSrc, int items, int comps, int bits, int[] start,
+		int[] pad = [0,0,0], int[] padEvery = [0,0,0]
 	){
 		// Generic extraction.  Many pre-computed optimizations are possible,
 		// especially when data are already byte aligned! As time permits and
 		// the need arises, detect these situations in the constructor and 
 		// run optimized extractors instead.
 
+		// bits - Size checked in constructor, assume > 0
+		// bytesEa - Size checked in constructor, assume big enough
+
+		// Pre calc:  If these items are not an even number of bits wide then part
+		// of the first byte for each value will need to be masked off.
+		ushort uMask = (_bits % 8 == 0) ? 0u : 
+			cast(ushort) ( ~(0xFFFFu << (_bits % 8)) );
+
 		int nItemsRead = 0;
+		ulong[MAX_COMP] padAccum = 0;
 
 		for(ulong i = 0; i < items; ++i){  // Item in component
 
 			for(ulong c = 0; c < comps; ++c){  // Component in blob
 
-				ulong iBegBit = start[c] + bits*i + pad[c]*i;
-				ulong iEndBit = iBegBit + bits;
+				if(pad[c] && (i > 0) && (i % padEvery[c] == 0))
+					padAccum[c] += pad[c];
 
-				ulong iBegByte = iBegBit / 8;  
-				ulong iEndByte = iEndBit / 8;
+				ulong iBegBit = start[c] + bits*i + padAccum[c];  // first valid input bit pos.
+				ulong iEndBit = iBegBit + bits-1;                 // last valid input bit pos.
+
+				ulong iBegByte = iBegBit / 8;  // The first valid input byte position
+				ulong iEndByte = iEndBit / 8;  // The last valid input byte position
 
 				// If end byte is out of reach just stop interpreting stuff, but
 				// do try the next loop as vector components may be arranged in
@@ -448,8 +472,10 @@ package struct ChanDecoder {
 					break;
 				}
 
-				// Find out how much to shift each byte down
-				ubyte uShift = (8 - (iEndBit % 8))%8;
+				// Find out how much to shift each byte down assumes bits are numbered
+				// as: 0, 1, 2, 3, 4, 5, 6, 7 in a byte. AKA serial transmission.
+				
+				ubyte uShift = 7 - (iEndBit%8);
 
 				// Get the end of the output region.  Memory layout is:
 				//     [item][component][byte]
@@ -457,20 +483,19 @@ package struct ChanDecoder {
 
 				// Extract bits in each item backwards so that we are automatically
 				// shifted low.
-				for(long b = iEndByte; b >= iBegByte; --b){  // Byte in item
+				for(long b = (iEndByte-1); b >= iBegByte; --b){  // Byte in item
 					
 					// Take this byte and the one before it and add it to a short
 					ushort uSrc = (pSrc[b-1] << 8) | pSrc[b];
 
 					uSrc = uSrc >> uShift;  // Shift it down
 
-					// If this is the first byte of the set, we might need a mask
-					if(b == iBegByte){
-						ubyte uKeep = to!ubyte(8 - (uShift + iBegBit - ((iBegBit/8)*8)));
-						ushort uMask = cast(ushort)( ~(0xFFFFu << uKeep) );
+					// If this is the first byte of the set, we might need a mask off
+					// the earlier bits.
+					if((b == iBegByte)&&(uMask != 0u))
 						uSrc &= uMask;
-					}
 
+					assert(uDest < int.max, "Underflow error");
 					pData[uDest] = to!ubyte(uSrc & 0xFFu);  // Save the last byte
 
 					--uDest;  // Go back to the previous one

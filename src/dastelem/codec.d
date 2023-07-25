@@ -106,7 +106,7 @@ private:
 
 	bool    _quickLook;            // If true, calibrate data
 
-	L0PKT[][int] _segSet;       // Accumlator for segmented data
+	L0PKT[][int] _segSet;          // Accumlator for segmented data
 	DsCodec!(L0PKT,SF)[] _codecs;  // One codec for each interleaved dataset
 
 	int[MAX_L0IDS] _aL0Ids;
@@ -247,7 +247,7 @@ public struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 {
 
 private:
-	static const string[] aCoOrder = ["x","y","rho","r","theta","phi","z"];
+	static const string[] aCoOrder = ["x","y","ρ","r","θ","φ","z"];
 
 	string  _name; // remember my path for debug purposes
 	ubyte[] _pHeader;
@@ -255,7 +255,7 @@ private:
 	ushort  _pktId;
 
 	// Only params with packet data matter after the header is constructed.
-	VarCodec[] _codecs;
+	VarCodec[] _encoders;
 
 	public this(ref JsonValue jvDs, string sConfPath)
 	{
@@ -307,7 +307,7 @@ private:
 		// format dependent
 		auto tEnc = varEncode!SF(chanEncode(jvVar, pPath));
 
-		_codecs ~= [ VarCodec(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
+		_encoders ~= [ VarCodec(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
 	}
 
 	// Return list of all Level0 IDs I can read something from
@@ -315,7 +315,7 @@ private:
 	{
 		// Ask my var codects which L0 packet IDs they care about
 		int[] pIds;
-		foreach(codec; _codecs){
+		foreach(codec; _encoders){
 			foreach(int nL0Id; codec.idLevel0())
 				if(!pIds.canFind(nL0Id)) pIds ~= [nL0Id];
 		}
@@ -335,7 +335,7 @@ private:
 		// Tell all my codecs to ingest a packet.  If any of them said they
 		// read something return true.
 		bool bAny = false;
-		foreach(codec; _codecs){
+		foreach(codec; _encoders){
 			if(codec.read(l0Pkt)) 
 				bAny = true;
 		}
@@ -354,18 +354,18 @@ private:
 		if(!_headerSet){
 			buf.put(_pHeader);
 			_headerSet = true;
-			if(_codecs.length == 0)
+			if(_encoders.length == 0)
 				return true;
 		}
 
 		// Iterate till the number of ready packets drops to 0
-		int nReady = to!int(_codecs[0].ready());
+		int nReady = to!int(_encoders[0].ready());
 		while(nReady > 0){
 
 			PktBuf!(USE_HEAP, SF) packet;
 			packet.tag(TagType.Pd, _pktId);
 
-			foreach(ref codec; _codecs){
+			foreach(ref codec; _encoders){
 				packet.clear();
 
 				if(to!int(codec.ready()) != nReady){
@@ -396,7 +396,7 @@ private:
 				//  needed and _mkHeader would have to be altered.
 				// 
 				//  For now, just output one channel item per packet 
-				codec.write!SF(packet, 1);
+				codec.encode!SF(packet, 1);
 			}
 
 			buf.put(packet.bytes);
@@ -491,14 +491,14 @@ static if(SF == StreamFmt.v30){
 				);
 			}
 			else{
-				packet.write("    <properties>\n      ");
+				packet.write("    <properties>\n      ".rep);
 				packet.write( 
 					jvParam["properties"].array
 						.map!(jv => Property(jv))
 						.map!(p => p.toString!(StreamFmt.v30))
 						.join("\n    ").rep
 				);
-				packet.write("\n    </properties>\n");
+				packet.write("\n    </properties>\n".rep);
 			}
 		}
 
@@ -576,8 +576,8 @@ static if(SF == StreamFmt.v30){
 				);
 			}
 
-			if(bScalar) packet.write("    </scalar>\n");
-			else packet.write("    </vector>\n");
+			if(bScalar) packet.write("    </scalar>\n".rep);
+			else packet.write("    </vector>\n".rep);
 		}
 
 		if(bCoord)
@@ -619,7 +619,7 @@ else{
 		}
 
 		foreach(sAx; jvDs["coords"].object.keys()){
-			if(["z","phi","theta","r","phi"].canFind(sAx)){
+			if(["z","ρ","θ","r","φ"].canFind(sAx)){
 				throw new ProdException(StreamExc.Server, format!(
 					"'%s' coordinate present, codec output is not das2 compatable."~
 					" For das2 clients, run das3 output through a coordinate "~
@@ -957,6 +957,7 @@ string _shape(ref JsonValue jvShape){
 		sShape ~= (pShape[i] == -1) ? 
 			"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) );
 	}
+	sShape ~="\"";
 
 	return sShape.length > 1 ? sShape[1..$] : "";
 }

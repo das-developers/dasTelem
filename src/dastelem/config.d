@@ -329,12 +329,12 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					case "y":
 					case "z":
 					case "r":   
-					case "rho": 
-					case "theta":
-					case "phi":   sCoordKey = sParam; break;
-					case "ρ":     sCoordKey = "rho"; break;
-					case "θ":     sCoordKey = "theta"; break;
-					case "φ":     sCoordKey = "phi"; break;
+					case "ρ": 
+					case "θ":
+					case "φ":     sCoordKey = sParam; break;
+					case "rho":   sCoordKey = "ρ"; break;
+					case "theta": sCoordKey = "θ"; break;
+					case "phi":   sCoordKey = "φ"; break;
 					default:  enforce(false, format!"Unknown coordinate: '%s'"(sParam));
 				}
 
