@@ -458,13 +458,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest
 	
 	sQuery = format!("select \n"~
-		"   subcom, instrument, dataset, param, coord, use, chan_t.apid,\n"~
+		"   instrument, dataset, param, coord, use, chan_t.apid,\n"~
 		"   items, bytes, enc, isseq, start, bits, pad, padevery,\n"~ 
 		"   seqbeg::text[] as seqbeg, seqinc::text[] as seqinc, subcom,\n"~ 
 		"   subid, idstart, idbits, numids, idpad, idenc\n"~
 		"from \n"~
 		"   chan_t join param_t using (instrument, dataset, param)\n"~
-		"      left join subcom_t using (subcom)\n"~
+		"      left join subcom_t using (subcom, apid)\n"~
 		"where\n"~
 		"   instrument = '%s' and dataset in ('%s')\n"
 	)(sINST, pDs.join("', '"));

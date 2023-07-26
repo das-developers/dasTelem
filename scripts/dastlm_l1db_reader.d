@@ -490,6 +490,7 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	stderr.write("\n");
 
 	// Now list the parameters by dataset
+	//p.sqlCommand = ""
 
 	return nRet;
 }

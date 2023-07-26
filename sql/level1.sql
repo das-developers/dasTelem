@@ -439,7 +439,7 @@ create table subcom_t (
 	idbits smallint not null check (idbits > 0),
 	numids int not null default 1,  -- Number of times field occurs
 	idpad int not null default 0,    -- pad between fields
-	idenc varchar(6) not null default 'BEuint',
+	idenc varchar(6) not null default 'ubyte',
 	
 	foreign key (apid) references apid_t (apid) on delete no action
 		on update cascade,
@@ -491,7 +491,7 @@ create table chan_t (
 	-- Output size and raw type (whole bytes)
 	bytes smallint not null,
 	enc varchar(6) not null check (enc in (
-		'byte','ubyte','utf8','BEint','BEuint','BEreal','LEint','LEuint','LEreal'
+		'none', 'byte','ubyte','utf8','BEint','BEuint','BEreal','LEint','LEuint','LEreal'
 	)),
 
 	isseq bool default false,

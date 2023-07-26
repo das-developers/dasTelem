@@ -509,28 +509,17 @@ static if(SF == StreamFmt.v30){
 
 			bool bScalar = (jvVar["varType"].str == "scalar");
 			int nComp = 1;
-			string sFill;
-
-			// Fill value look ahead for packet data
-			if("packet" in jvVar){
-				auto encoding = valEncode!(StreamFmt.v30)( 
-					chanEncode(jvVar, pPath ~ [sUse]) 
-				);
-				sFill = format!"fill=\"%s\""(fillValue(jvVar, encoding[0], encoding[1]));
-			}
-
+			
 			if(bScalar){
-				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\" %s>\n"(
-					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str,
-					sFill
+				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\">\n"(
+					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str
 				);
 			}
 			else{
 				packet.writef!(
-					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s\" %s>\n"
+					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s\">\n"
 				)(
-					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str,
-					sFill
+					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str
 				);
 				foreach(jvComp; jvVar["components"].array){
 					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
@@ -567,14 +556,18 @@ static if(SF == StreamFmt.v30){
 				auto encoding = valEncode!(StreamFmt.v30)( 
 					chanEncode(jvVar, pPath ~ [sUse]) 
 				);
-
+			
+				string sFill = format!"fill=\"%s\""(fillValue!(StreamFmt.v30)(
+					jvVar, encoding[0], encoding[1]
+				));
+			
 				string sEnc = encoding[0];
 				// We're going to stream everything as little endian to make it easier on
 				// most clients
 				if(sEnc[0..2] == "BE")
 					sEnc = "LE" ~ sEnc[2..$];
-				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\"/>\n")(
-					jvVar["packet"]["numItems"].integer * nComp, encoding[1], encoding[0]
+				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\" %s/>\n")(
+					jvVar["packet"]["numItems"].integer * nComp, encoding[1], encoding[0], sFill
 				);
 			}
 
@@ -659,7 +652,7 @@ else{
 				);
 
 				packet.writef!"  <%s name=\"%s\" units=\"%s\" type=\"%s\">\n"(
-					sAxis, jvAx["physDim"].str, jvCent["units"].str, 
+					sAxis, jvAx["physDim"].str, legacyUnits(jvCent["units"].str), 
 					legacyEncode(encCent)
 				);
 	
@@ -743,7 +736,7 @@ else{
 				// Slide in our automatically determined fill values
 				jvParam["properties"].array ~= [
 					parseJson(format!`{"name":"fill","value":"%s"})`(
-						fillValue(jvCent, encCent[0], encCent[1])
+						fillValue!(StreamFmt.v22)(jvCent, encCent[0], encCent[1])
 					))
 				];
 
@@ -787,12 +780,19 @@ else{
 					// Single "item" per packet, but if vector split into components
 					if("components" in jvCent){
 						foreach(jvComp; jvCent["components"].array){
-							packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\" />\n"(
+							packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\" >\n"(
 								sAxis, jvComp["name"].str, sType, jvCent["units"].str
 							);
-							// Drop overall param properties, don't know where they go in 
-							// das2 since it has no concept of either a variable group or
-							// a vector.
+
+							// I guess just repeat the properties over and over.  Don't know where
+							// they go in das2 since it has no concept of either a variable group 
+							// or a vector.
+							if("properties" in jvParam){
+								string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
+								if(sProps.length > 0)
+									packet.write(sProps.rep);
+							}
+							packet.writef!"  </%s>\n"(sAxis);
 						}
 					}
 					else{
@@ -805,9 +805,9 @@ else{
 							if(sProps.length > 0)
 								packet.write(sProps.rep);
 						}
+
+						packet.writef!"  </%s>\n"(sAxis);
 					}
-					
-					packet.write("  </y>\n".rep);
 				}
 			}
 		} // if data
@@ -856,8 +856,25 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 	int nChans = 0;
 	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
 		++nChans;
-		string sChanEnc = jvVar["packet"]["channels"][sChan]["enc"].str;
-		ushort uChanByte = to!ushort(jvVar["packet"]["channels"][sChan]["bytes"].integer);
+
+		JsonValue jvChan = jvVar["packet"]["channels"][sChan];
+
+		string sChanEnc = jvChan["enc"].str;
+		ushort uChanByte = to!ushort(jvChan["bytes"].integer);
+
+		// TODO: REMOVE THIS HACK!
+		//
+		// Over in ChanDecoder.encoding() there is logic that says if the channel
+		// is a sequence, the output is LE_INT:8.  Since the channel doesn't exist
+		// yet, we can't ask what logic it's using for it's sequence generation.
+		// 
+		// Maybe the DsCodec constructor needs to be re-ordered so that all the 
+		// encoders & decoders are instantiated *before* headers are written to
+		// resolve this problem, but for now we have... this hack.
+		if("seqbeg" in jvChan){
+			sChanEnc = "LEint";  // <-- assumes machine not BE!
+			uChanByte = 8;
+		}
 
 		if(sEnc.length == 0){
 			sEnc = sChanEnc;
@@ -900,7 +917,7 @@ Tuple!(string, ushort) valEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
 	}
 	else{
 		// Just pass through anything that's not BE
-		if(encode[0][0..2] != "BE")
+		if(encode[0][0..2] == "BE")
 			return tuple("LE" ~ encode[0][2..$], encode[1]);
 		else
 			return tuple(encode[0], encode[1]);
@@ -929,6 +946,16 @@ ref Property _info2Summary(ref Property p){
 	if(p.name == "info")
 		p.name = "summary";
 	return p;
+}
+
+string legacyUnits(string sUnits){
+	// TODO:  Work this in with standard calibration info!
+	// 
+	// Note: AP doesn't read tt2000 here, so if you detect those time units
+	//       and switch them, they will be auto converted
+	//
+	if(sUnits == "TT2000") return "us2000";
+	else return sUnits;
 }
 
 /++ Turn a json properties array into a legacy properties string 

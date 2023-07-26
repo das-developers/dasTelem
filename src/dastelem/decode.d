@@ -61,7 +61,7 @@ package struct ChanDecoder {
 	
 	// Sub-commutated data IDs
 	bool   _subCom;          // If true, channel requires a given sub-comm ID
-	short  _subId;           // Required sub-com ID 
+	short[] _subIds;         // Required sub-com ID
 	int    _idItems;         // Number of times the sub-com ID occurs
 
 	int    _idStart;         // Location of first sub-com ID field
@@ -122,7 +122,7 @@ package struct ChanDecoder {
 			// you're only one item long
 			if((_items != 1) && !("seqinc" in jvChan))
 				throw new ProdException(StreamExc.Server, format!(
-					"%d items channel %s, sequence increment value is missing."
+					"%d items channel '%s', sequence increment value is missing."
 				)(_items, _name));
 
 			string[] pRef = jvChan["seqbeg"].jval!(string[]);
@@ -136,7 +136,7 @@ package struct ChanDecoder {
 				if(["pkttime","channel"].canFind(pRef[0])){
 					if(pRef[i] != pRef[0]){
 						throw new ProdException(StreamExc.Server, format!(
-							"channel %s comp. %d, inconsistant sequence reference type (%s)"
+							"channel '%s' comp. %d, inconsistant sequence reference type (%s)"
 						)(_name, i, pRef[i]));
 					}
 				}
@@ -159,7 +159,7 @@ package struct ChanDecoder {
 					// Make sure the start point and item size are defined
 					if(!("start" in jvChan) || !("bits" in jvChan)){
 						throw new ProdException(StreamExc.Server, format!(
-							"channel %s, comp %d: sequence reference value bit location or "~
+							"channel '%s', comp %d: sequence reference value bit location or "~
 							"size is not defined"
 						)(_name, i));
 					}
@@ -171,7 +171,7 @@ package struct ChanDecoder {
 
 				default:
 					throw new ProdException(StreamExc.Server, format!(
-						"channel %s unknown sequence reference type %s"
+						"channel '%s', unknown sequence reference type %s"
 					)(_name, pRef[i]));
 				}
 
@@ -188,7 +188,7 @@ package struct ChanDecoder {
 
 			if(_comps > 3){
 				throw new ProdException(StreamExc.Server, format!(
-					"channel %s, length %d componet vectors are not yet supported.")(
+					"channel '%s', length %d componet vectors are not yet supported.")(
 					_name, _comps
 				));
 			}
@@ -199,7 +199,7 @@ package struct ChanDecoder {
 
 			if(_bits < 1)
 				throw new ProdException(StreamExc.Server, format!(
-					"channel %s source bit size must be > 0.")(_name)
+					"channel '%s', source bit size must be > 0.")(_name)
 				);
 
 			// Make sure that the bytes each are big enough.  You can always
@@ -216,7 +216,7 @@ package struct ChanDecoder {
 			// doesn't have a local reference
 			if(!("seqbeg" in jvChan))
 				throw new ProdException(StreamExc.Server, format!(
-					"channel %s is neither a sequence or a bit-extractor, so what is it?"
+					"channel '%s', is neither a sequence or a bit-extractor, so what is it?"
 				)(_name));
 		}	
 
@@ -232,7 +232,13 @@ package struct ChanDecoder {
 		// Data that's conditionally set depending on a sub-commutation field
 		if("subid" in jvChan){
 			_subCom   = true;
-			_subId    = jvChan["subid"].jval!short;
+			_subIds   = jvChan["subid"].jval!(short[]);
+			if(_subIds.length > 1){
+				throw new ProdException(StreamExc.Server, format!(
+					"channel '%s', segmenting values across multiple sub-comm IDs "~
+					"is not yet supported."
+				)(_name));
+			}
 			_idItems  = jvChan["numids"].jval!int;
 			_idStart  = jvChan["idstart"].jval!int;
 			_idPad    = jvChan["idpad"].jval!int;
@@ -241,13 +247,13 @@ package struct ChanDecoder {
 
 			if(_idBits > 16){
 				throw new ProdException(StreamExc.Server, format!(
-					"channel %s sub-com IDs are %d bits, expected 16 or less"
+					"channel '%s' sub-com IDs are %d bits, expected 16 or less"
 				)(_name, _idBits));
 			}
 
 			if((_idItems != 1)&&(_idItems != _items)){
 				throw new ProdException(StreamExc.Server, format!(
-					"channel %s sub-com IDs expected to be 1 or %d, not %d"
+					"channel '%s', number sub-com IDs expected to be 1 or %d, not %d"
 				)(_name, _items, _idItems));
 			}
 
@@ -319,12 +325,12 @@ package struct ChanDecoder {
 			_ready = 0;
 		}
 		else if(nIds == 1){
-			_ready = (_idVals[0] == _subId) ? nRead : 0;
+			_ready = (_idVals[0] == _subIds[0]) ? nRead : 0;
 		}
 		else{
 			int nMax = (nIds < nRead) ? nIds : nRead;
 			for(int i = 0; i < nMax; ++i){
-				if(_idVals[i] == _subId) 
+				if(_idVals[i] == _subIds[0]) 
 					++_ready;
 			}
 		}
@@ -377,7 +383,7 @@ package struct ChanDecoder {
 			break;
 		default:
 			throw new ProdException(StreamExc.Server, format!(
-					"channel %s sub-com IDs are in an unhandled encoding"
+					"channel '%s' sub-com IDs are in an unhandled encoding"
 				)(_name));
 		}
 	}
@@ -476,7 +482,7 @@ package struct ChanDecoder {
 				// series (0x202) instead of in parallel (0x20f).
 				if(iEndByte >= pSrc.length){
 					if(!_truncWarn[c]){
-						warnf("Truncation warning for channel %s, component %d @ byte %d", 
+						warnf("Truncation warning for channel '%s', component %d @ byte %d", 
 							   _name, c, pSrc.length - 1
 						);
 						_truncWarn[c] = true;
@@ -530,7 +536,7 @@ package struct ChanDecoder {
 
 		// Sub-commutated data might not have a valid item on this read
 		if(_subCom){
-			if(_idVals[ $ > 1 ? _curItem : 0  ] != _subId){
+			if(_idVals[ $ > 1 ? _curItem : 0  ] != _subIds[0]){
 				++_curItem;
 				return [];
 			}

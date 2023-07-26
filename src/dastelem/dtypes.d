@@ -27,7 +27,7 @@ alias LE = Endian.littleEndian;
 T jval(T)(JsonValue jv)
 	if(
 		is(ET!T == ulong) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte) ||
-		is(ET!T == long) || is(ET!T == uint) || is(ET!T == ushort) || is(ET!T == ubyte)
+		is(ET!T == long) || is(ET!T == int) || is(ET!T == short) || is(ET!T == byte)
 	)
 {
 	return jv.array.map!(je => to!(ET!T)(je.integer)).array;

@@ -11,6 +11,11 @@ import std.json:      JSONValue;
 
 import das2.producer: LE, BE, ProdException, StreamExc, StreamFmt;
 
+// Hack
+import das2.units:   UNIT_TT2000, UNIT_US2000;
+
+import das2.log:      debugf;
+
 import dastelem.dtypes: jval, dval, EncodingType, encodingType;
 import dastelem.packet: isUsableL0Pkt;
 import dastelem.decode: ChanDecoder;
@@ -19,70 +24,57 @@ alias JsonValue = JSONValue;
 
 
 // Write the fill value as a string
-string fillValue(ref JsonValue jvVar, string sEnc, ushort uLen)
+string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 {
 	// If the var has a fill type listed, just use it.
 	if("fill" in jvVar)
 		return jvVar["fill"].str;
 
 	// Okay, make something up
-	string sValType = jvVar["valType"].str;
-	TOP_SWITCH: switch(sValType){
-		case "bool": 
-			return "false";
+	TOP_SWITCH: switch(sEnc){
 		
-		// For integer interpretation of unsigned values, just use
-		// the max available for the width
-		case "int":
-		switch(sEnc){
-			case "byte": return "-128";
-			case "ubyte": return "255";
-			case "BEint":
-			case "LEint":
-				if(uLen == 2) return format!"%d"(short.min);
-				if(uLen == 4) return format!"%d"(int.min);
-				return format!"%d"(long.min);
-			case "BEuint":
-			case "LEuint":
-				if(uLen == 2) return format!"%d"(ushort.max);
-				if(uLen == 4) return format!"%d"(uint.max);
-				return format!"%d"(ulong.max);
-			default:
-				break TOP_SWITCH;
+		case "none": return ""; // No concept of fill, if no byte interp at all
+
+		case "byte":
+		case "BEint": 
+		case "LEint":
+		switch(uLen){
+			case 1: return format!"%d"(byte.min);
+			case 2: return format!"%d"(short.min);
+			case 4: return format!"%d"(int.min);
+			case 8: return format!"%d"(long.min);
+			default: break;
+		}
+		break;
+
+		case "ubyte":
+		case "BEuint": 
+		case "LEuint":
+		switch(uLen){
+			case 1: return format!"%d"(byte.max);
+			case 2: return format!"%d"(short.max);
+			case 4: return format!"%d"(int.max);
+			case 8: return format!"%d"(long.max);
+			default: break;
+		}
+		break;
+
+		static if(SF == StreamFmt.v22){
+			case "LEreal":
+			case "BEreal":
+				return "-1e31";
+		}
+		else{
+			case "LEreal":
+			case "BEreal":
+				return "NaN";
 		}
 
-		case "uint":
-		switch(sEnc){
-			case "ubyte": return "255";
-			case "BEuint":
-			case "LEuint":
-				if(uLen == 2) return format!"%d"(ushort.max);
-				if(uLen == 4) return format!"%d"(uint.max);
-				return format!"%d"(ulong.max);
-			default:
-				break TOP_SWITCH;
-		}
-
-		case "real":
-		switch(sEnc){
-			case "byte": return "-128";
-			case "ubyte": return "255";
-			case "BEint":
-			case "LEint":
-				if(uLen == 2) return format!"%e"(to!double(short.min));
-				if(uLen == 4) return format!"%e"(to!double(int.min));
-				return format!"%e"( 0.0 + long.min);  // cast to double
-			case "BEuint":
-			case "LEuint":
-				if(uLen == 2) return format!"%e"(to!double(ushort.max));
-				if(uLen == 4) return format!"%e"(to!double(uint.max));
-				return format!"%e"( 0.0 + long.min);  // cast to double
-			default:
-				break TOP_SWITCH;
-		}
-
-		case "datetime":
-			return "1901-12-13T20:45:52";  // earliest possible 32-bit unix time
+		// If the encoding is text, just use spaces out to the field width
+		case "utf8":
+			char[] pChars; pChars.length = uLen; 
+			foreach(i; 0..pChars.length) pChars[i] = ' ';
+			return pChars;
 
 		default:
 			break;
@@ -170,6 +162,7 @@ private:
 	int[] _pL0Ids;
 	ChanDecoder[int] _channels;
 	int _curChan;
+	string _units;
 
 	int _comps;       // number of components in each item
 	EncodingType _encType;  // The output encoding of each item
@@ -237,6 +230,8 @@ public:
 				_itemsPerPkt *= pShape[i];
 		}
 
+		_units = jvVar["units"].str;
+
 		_fill = fillBytes(jvVar, sEnc, uLen);
 	}
 
@@ -280,6 +275,12 @@ public:
 			return false;
 
 		auto srcEncoding = _channels[nId].encoding();
+
+		// If I don't have an encoding type, just adopt whatever the channel has
+		if(_encType == EncodingType.NONE){
+			_encType = srcEncoding[0];
+			_encLen  = srcEncoding[1];
+		}
 
 		// If I've switch to a new channel that has different encoding, then
 		// update the needed xforms
@@ -334,8 +335,8 @@ public:
 
 			// Convert the source vector to a D types vector
 			for(ulong c = 0; c < _comps; ++c){
-				ulong uBeg = i*_srcLen*_comps;
-				ulong uEnd = uBeg + c*_srcLen;
+				ulong uBeg = i*_srcLen*_comps + c*_srcLen;
+				ulong uEnd = uBeg + _srcLen;
 
 				pVal = pSrc[uBeg .. uEnd];
 
@@ -370,8 +371,8 @@ public:
 					case EncodingType.LE_REAL:
 					case EncodingType.BE_REAL:
 						switch(_encLen){
-						case 4: aFloat[c]  = pVal.dval!uint(_srcType);   break;
-						case 8: aDouble[c] = pVal.dval!ulong(_srcType);  break;
+						case 4: aFloat[c]  = pVal.dval!float(_srcType);   break;
+						case 8: aDouble[c] = pVal.dval!double(_srcType);  break;
 						default: goto ENC_FAILED;
 					}
 					break;
@@ -382,6 +383,12 @@ public:
 			}
 
 			// Calibrate the vector here if desired...
+			// Converting to a different time standard for das2 is a hard-coded calibration
+			static if(SF == StreamFmt.v22){
+				if(_units == "TT2000"){
+					aDouble[0] = UNIT_US2000.convert(aDouble[0], UNIT_TT2000);
+				}
+			}
 
 			// Now write the D-types to the buffer with the proper endianness
 
@@ -462,10 +469,10 @@ public:
 		EncodingType _encType, ushort _encLen
 	){
 		if((_srcType == _encType)&&(_srcLen == _encLen)){
-			return true;
+			return (_encLen > 1);
 		}
-
-		return (_encLen > 1);
+		
+		return false;
 	}
 
 }
