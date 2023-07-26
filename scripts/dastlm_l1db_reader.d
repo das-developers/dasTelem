@@ -39,7 +39,7 @@ import std.stdio:     stdout, stderr;
 import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
 import std.typecons:  Tuple, tuple;
 
-import das2.log:      loglevel, infof, errorf;
+import das2.log:      loglevel, debugf, infof, errorf;
 import das2.producer: Property, StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
                       ProdException, writeStreamHeader, writeException;
 import das2.time:     DasTime;
@@ -466,18 +466,20 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 
 	int i = 0;
 	string sLastDs = "";
+	debugf("\nQuery: %s", p.sqlCommand);
+
 	foreach(row; conn.execParams(p).rangify()){
 		string sDs = row["dataset"].as!string;
 		string sApid = row["apid"].as!string;
 		if(i == 0){
 			stderr.write(format!"\n%s Datasets:"(sInst.toUpper()));
 		}
-		else{
-			if(sDs != sLastDs)
-				stderr.write(format!"\n   %s  source: %s"(sDs, sApid));
-			else
-				stderr.write(format!", %s"(sApid));
-		}
+		
+		if(sDs != sLastDs)
+			stderr.write(format!"\n   %s  source: %s"(sDs, sApid));
+		else
+			stderr.write(format!", %s"(sApid));
+		
 		sLastDs = sDs;
 		++i;
 	}
@@ -486,6 +488,8 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 		nRet = 7;
 	}
 	stderr.write("\n");
+
+	// Now list the parameters by dataset
 
 	return nRet;
 }

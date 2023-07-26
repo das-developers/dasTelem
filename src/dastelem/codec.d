@@ -527,7 +527,7 @@ static if(SF == StreamFmt.v30){
 			}
 			else{
 				packet.writef!(
-					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s %s>\n"
+					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s\" %s>\n"
 				)(
 					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str,
 					sFill

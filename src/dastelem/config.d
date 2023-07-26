@@ -419,11 +419,19 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 
 			// If this item is a vector add the component defintions
-			if(mVarRow["comps"].as!short != 1){
+			short nComps = mVarRow["comps"].as!short;
+			jvVar["comps"] = nComps;
+			if(nComps != 1){
 				jvVar["varType"]  = "vector";
 				jvVar["vecClass"] = "cartesian";
 
-				foreach(i; 0..mVarRow["cnames"].asArray.length){
+				if(mVarRow["cnames"].asArray.length != nComps){
+					enforce(false, format!"%s/%s Expected %d vector component names"(
+						sParam, sUse, nComps
+					));
+				}
+
+				foreach(i; 0..nComps){
 					string sComp = mVarRow["cnames"].asArray[i].as!string;
 					if(i == 0)
 						jvVar["components"] = [["name":sComp]];

@@ -184,6 +184,15 @@ package struct ChanDecoder {
 
 		// Data that comes from any L0 packet fields
 		if("start" in jvChan){
+			_comps = to!int(jvChan["start"].array.length);
+
+			if(_comps > 3){
+				throw new ProdException(StreamExc.Server, format!(
+					"channel %s, length %d componet vectors are not yet supported.")(
+					_name, _comps
+				));
+			}
+
 			_setComp(_start, jvChan["start"]);
 
 			_bits = jvChan["bits"].jval!(ushort); // all components must be same size
@@ -257,9 +266,12 @@ package struct ChanDecoder {
 	}
 
 	/++ Return the internal buffer's encoding +/
-	Tuple!(EncodingType, ushort) encoding(){
-		if(!_isSeq) return tuple(_encoding, cast(ushort) _bytesEa);
-		return tuple(EncodingType.LE_INT, cast(ushort) 8);
+	Tuple!(EncodingType, ushort) encoding()
+	{
+		if(!_isSeq) 
+			return tuple(_encoding, cast(ushort) _bytesEa);
+		else
+			return tuple(EncodingType.LE_INT, cast(ushort) 8);
 	}
 
 	/++ Extract data into internal buffer
@@ -394,11 +406,11 @@ package struct ChanDecoder {
 
 		// Now write the data buffer
 		size_t uBlkLen = _bytesEa*_comps;
-		foreach(i; 0.._comps){
-			foreach(j; 0.._items){
+		foreach(i; 0.._items){
+			foreach(j; 0.._comps){
 				size_t uBeg = uBlkLen*i + j*_bytesEa;
 				
-				_data.write!(long,LE)(_refVal[j] + j*_incVal[j], uBeg);
+				_data.write!(long,LE)(_refVal[j] + i*_incVal[j], uBeg);
 			}
 		}
 		return _items;
@@ -446,9 +458,9 @@ package struct ChanDecoder {
 		int nItemsRead = 0;
 		ulong[MAX_COMP] padAccum = 0;
 
-		for(ulong i = 0; i < items; ++i){  // Item in component
+		for(ulong i = 0; i < items; ++i){  // Item blob
 
-			for(ulong c = 0; c < comps; ++c){  // Component in blob
+			for(ulong c = 0; c < comps; ++c){  // Component in item
 
 				if(pad[c] && (i > 0) && (i % padEvery[c] == 0))
 					padAccum[c] += pad[c];
@@ -500,8 +512,8 @@ package struct ChanDecoder {
 
 					--uDest;  // Go back to the previous one
 				}
-				++nItemsRead;
 			}
+			++nItemsRead;
 		}
 
 		return nItemsRead;
@@ -528,6 +540,7 @@ package struct ChanDecoder {
 		ulong uEnd = uBeg +_comps*_bytesEa;
 
 		_curItem += 1;
+		_ready -= 1;
 
 		return _data[uBeg .. uEnd];
 	}

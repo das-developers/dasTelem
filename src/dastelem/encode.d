@@ -104,7 +104,7 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 	int nComps = 1;
 	if(jvVar["varType"].str == "vector")
-		nComps = to!int(jvVar["components"].object.length);
+		nComps = to!int(jvVar["components"].array.length);
 
 	ubyte[] pBuf;
 	pBuf.length = nComps * uLen;
@@ -211,7 +211,7 @@ public:
 
 		_comps = 1;
 		if(jvVar["varType"].str == "vector"){
-			_comps = to!int(jvVar["components"].object.length);
+			_comps = to!int(jvVar["components"].array.length);
 			if(_comps > 3){
 				throw new ProdException(StreamExc.Server, format!(
 					"VarCodec limited to 3 vector components can not handle %d"
