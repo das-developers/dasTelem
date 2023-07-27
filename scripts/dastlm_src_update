@@ -1,0 +1,1507 @@
+#!/usr/bin/env python3
+
+
+# TODO:
+# Put the overall mission definitions into the database so that these may be
+# Used for the following to level items:
+
+# Specific TRACERS references below need to be removed
+
+g_sPreflight = 'PreFlight' # Name of ground data directory
+
+g_llDirInfo = [
+	["Preflight",  "TRACERS Instrument suite (TIS), Integration and Test"],
+]
+
+g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@uiowa.edu'}
+
+
+# ########################################################################## #
+#
+#  The general organization for both preflight, and flight follows.  The
+#  preflight organization is more complicated since it has multiple models
+#  for each instrument type.  On orbit, all model based information will 
+#  just collapse into the spacecraft ID.
+#
+#  Data sources are indicated by brakets '[]'
+#
+#  Server Root
+#   |
+#   +- PreFlight     All ground test data preflight data
+#   |  |
+#   |  +- L0            Instrument Catalog, only CCSDS sources under here
+#   |  |  |
+#   |  |  +- INST      Instrument Model Catalog
+#   |  |     |
+#   |  |     +- [ET-2]  Engineering Tesseract #2, CCSDS data source
+#   |  |
+#   |  |
+#   |  +- L1            Instrument Catalog, only Raw data sources under here
+#   |  |  |
+#   |  |  +- MAGIC      Instrument Model Catalog
+#   |  |     |
+#   |  |     +- ET-2    Engineering Tesseract #2, Stream Catalog
+#   |  |        |
+#   |  |        +- [Merged]     All stream types merged
+#   |  |        +- [HSK]        Housekeeping raw values
+#   |  |        +- [MDC_Burst]  128 Hz DC Magnetometor values
+#   |  |        +- [MDC_Survey]   8 Hz DC Magnetometor values
+#   |  |
+#   |  |
+#   |  +- QL            Instrument Catalog, Roughly calibrated data sources
+#   |     |
+#   |     +- MAGIC      Instrument Model Catalog
+#   |        |
+#   |        +- ET-2    Engineering Tesseract #2, Stream Catalog
+#   |           |
+#   |           +- [Merged]     All stream types merged
+#   |           +- [HSK]        Housekeeping calibrated values
+#   |           +- [MDC_Burst]  128 Hz DC Magnetometor values in nT
+#   |           +- [MDC_Survey]   8 Hz DC Magnetometor values in nT
+#   |           +- []           Others as desired
+#   |
+#   |      
+#   +- Tracers1   Flight data from Tracers 1 platform
+#      |
+#      +- L0            Instrument Catalog, only CCSDS sources under here
+#      |  |
+#      |  +- [MAGIC]    Magic FM, CCSDS data source
+#      |
+#      |
+#      +- L1            Instrument Catalog, only Raw data sources under here
+#      |  |
+#      |  +- MAGIC      FM Instrument Stream Catalog
+#      |     |
+#      |     +- [Merged] All stream types merged
+#      |     +- [HSK]    Housekeeping raw values
+#      |     +- [MDC_Burst]  128 Hz DC Magnetometor values
+#      |     +- [MDC_Survey]   8 Hz DC Magnetometor values
+#      |
+#      |
+#      +- QL            Instrument Catalog, Roughly calibrated data sources
+#         |
+#         +- MAGIC      FM Instrument Stream catalog
+#            |
+#            +- [Merged]     All stream types merged
+#            +- [HSK]        Housekeeping calibrated values
+#            +- [MDC_Burst]  128 Hz DC Magnetometor values in nT
+#            +- [MDC_Survey]   8 Hz DC Magnetometor values in nT
+#            +- []           Others as desired      
+
+
+import sys
+import os.path
+from os.path import basename as bname
+from os.path import dirname as dname
+from os.path import join as pjoin
+import psycopg2
+import argparse
+import json
+
+import das2
+
+def pout(thing):
+	sys.stdout.write("%s\n"%str(thing))
+
+g_llDirInfo = None
+g_dMaintainer = None
+
+# ########################################################################## #
+
+def dirInfo(sLocalDir, sDesc):
+	sDirInfo = pjoin(sLocalDir, '_dirinfo_.dsdf')
+
+	with open(sDirInfo,'w', newline='\n') as fOut:
+		pout("Writing: %s"%sDirInfo)
+		fOut.write(
+	"""description = '%s'
+localId = '%s'
+"""%(lDirs[1], lDirs[0]))
+		if len(lDirs) > 2:  # There is a summary, preserve newlines
+			fOut.write("summary = '")
+			i = 0
+			for sLine in lDirs[2].split('\n'):
+				i += 1
+				if i > 1:
+					fOut.write('+$\n')
+				fOut.write("'%s'"%sLine.replace("'",'"'))
+			fOut.write('\n')
+
+# ########################################################################## #
+
+def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
+	"""For a given relpacement dictionary, generate a CCSDS data source"""
+
+	if sObjType == 'HttpStreamSrc':
+		sObjVer = "0.7"
+		sBaseUrl = "%s/source/%s/flex"%(dRep['server'], dRep['lowerId'].lower())
+	elif sObjType == 'WebSockSrc':
+		sBaseUrl = "%s/%s/flexRT"%(dRep['ws_server'], dRep['lowerId'].lower())
+		sObjVer = "0.1"
+	else:
+		raise ValueError("Unknown object type %s"%sObjType)
+
+	lApids = [ d['value'] for d in dRep['apidList'] ]
+
+	lContacts = dRep['contacts']
+
+	dOut = {
+		"label": dRep['label'],   # <-- Fill here
+		"title": dRep['description'],  # <-- Fill here
+		"type": sObjType,   # <-- Fill here
+		"version": sObjVer,# <-- Fill here
+	
+		"protocol": {
+			"method": "GET", "convention": "HTTP/1.1",
+			"baseUrls": [sBaseUrl],  # <-- Fill here
+			"authorization": {"required": False },
+			"httpParams": {
+				"read.time.min": {
+					"required": True, "type": "isotime", "label": "Min Time",
+					"title": "Minimum time value to stream"
+				},
+				"read.time.max": {
+					"required": True, "type": "isotime", "label": "Max Time",
+					"title": "Maximum Time Value to stream"
+				},
+				"read.apid":{ "type":"enum", "required":False, "enum": lApids},
+			}
+		},
+	
+		"contacts": lContacts,  # <-- fill here
+	
+		"interface": {
+			"coords": {
+				"time": {
+					"label": "Time",
+					"props": { 
+						"min": {
+							"label": "Minimum", "value": None, 
+							"set": {"param": "read.time.min","required": True}
+						},
+						"max": {
+							"label": "Maximum", "value": None,
+							"set": {"param": "read.time.max","required": True}
+						},
+						"units": {"value": "UTC"},
+					},
+					"validRange": [dRep['validBeg'], dRep['validEnd']] # <-- Fill here
+				}
+			},
+			"options": {
+				"label": "Options", "title": "Optional properties for this data source",
+				"props": {
+					"filter": {
+						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
+						"type":"enum", "value":None, "set" :{
+							"enum": dRep['apidList'], "param": "read.apid"
+						},
+					}
+				}
+	      },
+		
+			"examples": [{
+				"settings": {
+					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
+					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
+				},
+				"label": "Example 00"
+			}],
+	
+			"formats": {
+				"ccsds": {
+					"label":"CCSDS stream", "title":"Raw L0 packets from TIS",
+					"mimeTypes":["application/vnd.nasa.tracers+ccsds-spp"],
+					"props":{
+						"enabled": {
+							"type": "boolean",
+							"value": True,
+						},
+					}
+				}
+			}
+	   }
+	}
+
+	if sObjType == 'WebSockSrc':
+		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
+
+	return dOut
+
+# ########################################################################## #
+
+def getInternalL0(dRep):
+	"""
+	If dRep below has the 'stream' member, then output is locked to a single
+	stream type, otherwise a full heterogenouos stream is transmitted.
+
+	CCSDS output has no concept of a stream.
+
+	Args:
+		dRep (dict): Replacement strings dictionary
+	"""
+
+	sPrefix = 'tr-pre_l0_%s-%s_'%(dRep['instrument'].lower(), dRep['model'].lower())
+
+	dOut = {
+		"files": {
+			"baseName": [
+				{"function": "echo",      "args": [sPrefix, "#[read.apid#@_#all_]"]},
+				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]}
+			]
+		},
+
+		"commands": [
+			{
+				"label": "ccsds reader", "title": "Raw upstream data reader",
+				"order": 1, "output": {"type": "ccsds"},
+				"template": [
+					"%(invoke)s tis_l0db_ccsds #[read.apids#-a @#] "%dRep,
+					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
+					"#[read.time.min] #[read.time.max]"
+				]
+				# "trigger" section left out, this one is always triggered
+			}
+		]
+	}
+
+	return dOut
+
+# ########################################################################## #
+
+def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
+	"""
+	Args:
+		dRep (dict): A dictionary of information needed to generate the definition
+		sType 
+	"""
+
+	if sObjType == 'HttpStreamSrc':
+		sObjVer = "0.7"
+		sBaseUrl = "%s/source/%s/flex"%(dRep['server'], dRep['lowerId'].lower())
+	elif sObjType == 'WebSockSrc':
+		sBaseUrl = "%s/%s/flexRT"%(dRep['ws_server'], dRep['lowerId'].lower())
+		sObjVer = "0.1"
+	else:
+		raise ValueError("Unknown object type %s"%sObjType)
+
+	lData = [ s.lower() for s in dRep['data'].keys()]
+	
+	lContacts = dRep['contacts']
+	lApids = [ d['value'] for d in dRep['apidList'] ]
+
+	dOut = {
+		"label": dRep['label'],   # <-- Fill here
+		"title": dRep['description'],  # <-- Fill here
+		"type": sObjType,   # <-- Fill here
+		"version": sObjVer,# <-- Fill here
+	
+		"protocol": {
+			"method": "GET", "convention": "HTTP/1.1",
+			"baseUrls": [sBaseUrl],  # <-- Fill here
+			"authorization": {"required": False },
+			"httpParams": {
+				"read.time.min": {"required": True, "type": "isotime"},
+				"read.time.max": {"required": True, "type": "isotime"},
+				"read.apid":{ "type":"enum", "required":False, "enum": lApids} #,
+
+				# Uncomment once das3 binner exists
+				#"bin.time.max": {"required": False,"type": "real","units": "s"}
+
+				# Uncomment once das3_ascii exists
+				#"format.secfrac": { "required": False, "type": "integer", "range": [0,9]},
+				#"format.sigdigit": { "required": False,"type": "integer", "range": [2,17]},
+				#"format.delim": {"required": False,"type":"string"},
+				#"format.serial": {
+				#	"name": "Serialization","required": False,"type": "enum",
+				#	"enum": ["text","binary"]
+				#},
+				#"format.version": {"required": False, "type": "string" }
+			}
+		},
+	
+		"contacts": lContacts,  # <-- fill here
+	
+		"interface": {
+			"coords": {
+				"time": {
+					"label": "Time",
+					"props": { 
+						"min": {
+							"label": "Minimum", "value": None,
+							"title": "Minimum time value to stream",
+							"set": {"param": "read.time.min","required": True}
+						},
+						"max": {
+							"label": "Maximum", "value": None,
+							"title": "Maximum time value to stream",
+							"set": {"param": "read.time.max","required": True}
+						},
+						"units": {"value": "UTC"} #,
+
+						# Uncomment once das3_bin_avg exists
+						#"res": {
+						#	"label": "Resolution","value": None, "units": "s",
+						#	"title": "The maximum time bin width for bin-reduced data in seconds",
+						#
+						#	"description": "The server will return data at or better than the "+\
+						#	"given x-axis resolution if possible.  Leave un-specified to get "+\
+						#	"data at intrinsic resolution without server side averages"
+						#
+						#	"set": { "param": "bin.time.max", "required": False}
+						#}
+					},
+					"validRange": [dRep['validBeg'], dRep['validEnd']] # <-- Fill here
+				}
+			},
+			"options": {
+				"label": "Options", "title": "Optional properties for this data source",
+				"props": {
+					"filter": {
+						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
+						"type":"enum", "value":None, "set" :{
+							"enum": dRep['apidList'], "param": "read.apid"
+						}, 
+					}
+				}
+	      },
+		
+			"examples": [{
+				"settings": {
+					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
+					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
+				},
+				"label": "Example 00"
+			}],
+	
+			"formats": {
+				"das": {
+					"label": "das stream", "title": "Streaming format for plots",
+					"mimeTypes": ["application/vnd.das.stream"],
+					"props": {
+						"enabled": {
+							"type": "boolean",
+							"value": True,
+						},
+						"version": {
+							"label": "Stream Version", "value": "das3"
+						},
+
+						# Uncomment once das3_text exists
+						#"serial": {
+						#	"label": "Serialization", "value": "binary", "set": {
+						#		"param": "format.serial", 
+						#		"enum": [{"value": "text"},{"value": "binary"}]
+						#	}
+						#},
+						#"fracSecs": {
+			         #   "label": "Factional Seconds",
+	            	#	"title": "Number of fractional seconds digits in text streams",
+	            	#	"value": 3, "set": {"param": "format.secfrac"}
+						#},
+						#"sigDigits": {
+						#	"label": "Significant Digits",
+						#	"title": "General significant digits for values in text streams",
+						#	"value": 5, "set": {"param": "format.sigdigit"}
+						#}
+					} #,
+					#"order": [ "enabled", "version", "serial", "sigDigits", "fracSecs"]
+				}
+			}
+	   }
+	}
+
+	if 'data' in dRep:
+		dData = {}
+		dOut['interface']['data'] = dData;
+		
+		list(dRep['data'].keys())
+
+		for sVar in dRep['data']:
+			dVar = dRep['data'][sVar]
+			dData[sVar] = {
+				"label":dVar["label"],
+				"props":{
+					"enabled":{
+						"type":"boolean",
+						"value":True
+					}
+				}
+			}
+			if 'title' in dVar:
+				dData[sVar]['title'] = dVar['title']
+
+	if sObjType == 'WebSockSrc':
+		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
+
+	return dOut
+
+# ########################################################################## #
+
+def getInternalMerged(dRep):
+	"""
+	For the merged stream, only das3 is supported since it would wig-out das2
+	clients.  Also, L0 streams are always merged, so this internal definition
+	is only useful for L0 and QL data
+
+	Args:
+		dRep (dict): Replacement strings dictionary
+	"""
+
+	if dRep['isQuicklook']:
+		dRep['_quicklook'] = '-q'
+		sLevel = 'ql'
+	else:
+		dRep['_quicklook'] = ''
+		sLevel = 'l1'
+
+	sPrefix = 'tr-pre_%s_%s-%s_merged'%(
+		sLevel, dRep['instrument'].lower(), dRep['model'].lower()
+	)
+
+	dOut = {
+		"parameters": {
+			"defaults": {
+				"flex": { "format.type": "das", "format.version": "3"},
+				"flexRT": { "format.type": "das", "format.version": "3"}
+			}
+		},
+	
+		"files": {
+			"baseName": [
+				{"function": "echo",      "args": [sPrefix, "#[read.apid#-@_#_]"]},
+				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]},
+				{"function": "timeres",   "args": ["_","#[bin.time.max#@#]", "s"]}
+			]
+		},
+	
+		"commands": [	
+			{
+				"label": "das3 reader", "title": "Full resolution upstream data reader",
+				"order": 1, "output": {"type": "das", "version": "3"},
+				"template": [
+					"%(invoke)s tis_l1db_das %(_quicklook)s #[read.apids#-a @#] "%dRep,
+					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
+					"#[read.time.min] #[read.time.max]"
+				],
+				"triggers":[
+					{"key":"format.type", "value":"das"}, {"key":"format.version", "value":"3"}
+				]
+			}
+		]
+	}
+
+	return dOut
+
+# ########################################################################## #
+
+def getDas2Src(dReplace):
+	"""Level 1 or Quicklook das2 interface descriptior
+
+	Args:
+		dReplace (dict): A value replacement dictionary, parameters should
+		be a sub dict of flag values and descriptions, so:
+		dReplace['params'] = [('sci','Return all science data in range'), etc.]
+		The default parameter should be the first one.
+
+	Returns (str):
+		A string suitable for writing as a das2.d2t file
+	"""
+
+	lTech = []
+	lSci  = []
+	for dContact in dReplace['contacts']:
+		if dContact['type'] == 'maintainer':
+			lTech.append("%s &lt;%s&gt;"%(dContact['name'], dContact['email']))
+		else:
+			lSci.append("%s &lt;%s&gt;"%(dContact['name'], dContact['email']))
+
+
+	lOut = [
+		"<stream version=\"2.2\">",
+		"  <properties",
+		"    localId=\"%(caseId)s\""%dReplace,
+		"    description=\"%(description)s\""%dReplace,
+		"    summary=\"%(streamDesc)s\""%dReplace,
+		"    das2Stream=\"true\"",
+		"    ",
+		"    validRange=\"%(validBeg)s to %(validEnd)s UTC\""%dReplace,
+		"    exampleRange_00=\"%(exBeg)s to %(exEnd)s UTC\""%dReplace,
+		"    "
+	]
+
+	if len(lSci) > 0:
+		lOut.append("    sciContact=\"%s\""%(",".join(lSci)) )
+	if len(lTech) > 0:
+		lOut.append("    techContact=\"%s\""%(",".join(lTech)) )
+	if (len(lSci) > 0) or (len(lTech) > 0):
+		lOut.append("    ")
+
+	i = 0
+	for sVar in dReplace['data']:
+		dData = dReplace['data']
+		if dData[sVar]['title']: sInfo = dData[sVar]['title']
+		else: sInfo = dData[sVar]['label']
+		lOut.append("    data_%02d=\"%s|%s\""%(i, sVar, sInfo))
+		i += 1
+	if i > 0: lOut.append("    ")
+
+	i = 0
+	for tParam in dReplace['params']:
+		lOut.append("    param_%02d=\"%s|%s\""%(i, tParam[0], tParam[1]))
+		i += 1
+
+	lOut.append("  />")
+	lOut.append("</stream>")
+
+	sOut = "\n".join(lOut)
+	sOut += "\n"
+	return "[00]%06d%s"%(len(sOut), sOut)
+
+# ########################################################################## #
+
+def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
+	"""
+	Args:
+		dRep (dict): A dictionary of information needed to generate the definition
+		sType 
+	"""
+
+	if sObjType == 'HttpStreamSrc':
+		sObjVer = "0.7"
+		sBaseUrl = "%s/source/%s/flex"%(dRep['server'], dRep['lowerId'].lower())
+	elif sObjType == 'WebSockSrc':
+		sBaseUrl = "%s/%s/flexRT"%(dRep['ws_server'], dRep['lowerId'].lower())
+		sObjVer = "0.1"
+	else:
+		raise ValueError("Unknown object type %s"%sObjType)
+
+	lData = [ s.lower() for s in dRep['data'].keys()]
+	lApids = [ d['value'] for d in dRep['apidList'] ]
+
+	lContacts = dRep['contacts']
+
+	dOut = {
+		"label": dRep['label'],   # <-- Fill here
+		"title": dRep['description'],  # <-- Fill here
+		"type": sObjType,   # <-- Fill here
+		"version": sObjVer,# <-- Fill here
+	
+		"protocol": {
+			"method": "GET", "convention": "HTTP/1.1",
+			"baseUrls": [sBaseUrl],  # <-- Fill here
+			"authorization": {"required": False },
+			"httpParams": {
+				"read.time.min": {"required": True, "type": "isotime"},
+				"read.time.max": {"required": True, "type": "isotime"},
+				"bin.time.max": {"required": False,"type": "real","units": "s"},
+				"read.data": { "type": "enum", "required": False,"enum": lData}, # <-- Fill here
+				"read.apid":{ "type":"enum", "required":False, "enum": lApids},
+				"format.type": {"required": False,"type": "enum","enum": ["das", "ccsds"]},
+				"format.secfrac": { "required": False, "type": "integer", "range": [0,9]},
+				"format.sigdigit": { "required": False,"type": "integer", "range": [2,17]},
+				"format.delim": {"required": False,"type":"string"},
+				"format.serial": {
+					"name": "Serialization","required": False,"type": "enum",
+					"enum": ["text","binary"]
+				},
+				"format.version": {"required": False, "type": "string" }
+			}
+		},
+	
+		"contacts": lContacts,  # <-- fill here
+	
+		"interface": {
+			"coords": {
+				"time": {
+					"label": "Time",
+					"props": { 
+						"min": {
+							"label": "Minimum", "value": None,
+							"title": "Minimum time value to stream",
+							"set": {"param": "read.time.min","required": True}
+						},
+						"max": {
+							"label": "Maximum", "value": None,
+							"title": "Maximum time value to stream",
+							"set": {"param": "read.time.max","required": True}
+						},
+						"units": {"value": "UTC"},
+						"res": {
+							"label": "Resolution","value": None, "units": "s",
+							"title": "The maximum time bin width for bin-reduced data in seconds",
+							#"description": "The server will return data at or better than the "+\
+							#"given x-axis resolution if possible.  Leave un-specified to get "+\
+							#"data at intrinsic resolution without server side averages",
+
+							"set": { "param": "bin.time.max", "required": False}
+						}
+					},
+					"validRange": [dRep['validBeg'], dRep['validEnd']] # <-- Fill here
+				}
+			},
+			"options": {
+				"label": "Options", "title": "Optional properties for this data source",
+				"props": {
+					"filter": {
+						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
+						"type":"enum", "value":None, "set" :{
+							"enum": dRep['apidList'], "param": "read.apid"
+						},
+					}
+				}
+	      },
+		
+			"examples": [{
+				"settings": {
+					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
+					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
+				},
+				"label": "Example 00"
+			}],
+	
+			"formats": {
+				"das": {
+					"label": "das stream", "title": "Streaming format for plots",
+					"mimeTypes": [
+						"application/vnd.das2.das2stream", "application/vnd.das.stream",
+						"text/vnd.das2.das2stream"
+					],
+					"props": {
+						"enabled": {
+							"type": "boolean",
+							"xorGroup": "format",
+							"value": True,
+							"set": {"value": True, "param": "format.type", "pval": "das"}
+						},
+						"version": {
+							"label": "Stream Version", "value": "das3",
+							"type":  "enum", "set" :{
+								"param": "format.version",
+								"enum": [{"value":"das3","pval":"3"},{"value":"das2","pval":"2"}],
+							}
+						},
+						"serial": {
+							"label": "Serialization", "value": "binary", "set": {
+								"param": "format.serial", 
+								"enum": [{"value": "text"},{"value": "binary"}]
+							}
+						},
+						"fracSecs": {
+			            "label": "Factional Seconds",
+	            		"title": "Number of fractional seconds digits in text streams",
+	            		"value": 3, "set": {"param": "format.secfrac"}
+						},
+						"sigDigits": {
+							"label": "Significant Digits",
+							"title": "General significant digits for values in text streams",
+							"value": 5, "set": {"param": "format.sigdigit"}
+						}
+					},
+					"order": [ "enabled", "version", "serial", "sigDigits", "fracSecs"]
+				}
+			}
+	   }
+	}
+
+	if 'data' in dRep:
+		dData = {}
+		dOut['interface']['data'] = dData;
+		
+		list(dRep['data'].keys())
+
+		dOut['protocol']['httpParams']['read.data'] = {
+			"type":"FlagSet","required":False, "flagSep":",",
+			"flags":{
+				sVar:{"value":dRep['data'][sVar]['flag']} 
+				for sVar in dRep['data'].keys()
+			}
+		}
+
+		for sVar in dRep['data']:
+			dVar = dRep['data'][sVar]
+			dData[sVar] = {
+				"label":dVar["label"],
+				"props":{
+					"enabled":{
+						"type":"boolean",
+						"value":dVar["enabled"],
+						"set":{ "value":True, "param":"read.data","flag":sVar}
+					}
+				}
+			}
+			if 'title' in dVar:
+				dData[sVar]['title'] = dVar['title']
+
+	if sObjType == 'WebSockSrc':
+		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
+
+	return dOut
+
+# ########################################################################## #
+
+def getInternalStream(dRep):
+	"""
+	Output an internal definition for single stream L1 or QL data
+
+	Args:
+		dRep (dict): Replacement strings dictionary
+	"""
+	
+	dRep['_streamOpt'] = '-S %s'%dRep['stream']
+
+	if dRep['isQuicklook']:
+		dRep['_quicklook'] = '-q'
+		sLevel = 'ql'
+	else:
+		dRep['_quicklook'] = ''
+		sLevel = 'l1'
+
+	sPrefix = 'tr-pre_%s_%s-%s_%s'%(
+		sLevel, dRep['instrument'].lower(), dRep['model'].lower(),
+		dRep['stream'].lower().replace('_','-')
+	)
+
+	sReadChans = ""
+	if 'data' in dRep:
+		dVars = dRep['data']
+		lDef = [
+			dVars[sKey]['flag'] for sKey in list(dVars.keys()) 
+			if dVars[sKey]['enabled']
+		]
+		sDef = ','.join(lDef)
+		if len(sDef) > 0:
+			sReadChans = "#[read.data#-P @#-P %s]"%sDef
+
+	dOut = {
+		"parameters": {
+			"translate": {
+				"das2": {
+					"start_time": "read.time.min", "end_time": "read.time.max",
+					"resolution": "bin.time.max", "params": "read.data", "start": "read.time.min",
+					"stop": "read.time.max", "server": None, "dataset": None
+				}
+			},
+			"defaults": {
+				"das2": { "format.type": "das", "format.version": "2"},
+				"flex": { "format.type": "das", "format.version": "3"},
+				"flexRT": { "format.type": "das", "format.version": "3"}
+			}
+		},
+	
+		"files": {
+			"baseName": [
+				{"function": "echo",      "args": [sPrefix, "#[read.apid#-@_#_]"]},
+				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]},
+				{"function": "timeres",   "args": ["_","#[bin.time.max#@#]", "s"]}
+			]
+		},
+	
+		"commands": [
+			{
+				"label": "das2 reader", "title": "Full resolution upstream data reader",
+				"order": 1, "output": {"type": "das", "version": "2"},
+				"template": [
+					"%(invoke)s tis_l1db_das2 %(_quicklook)s %(_streamOpt)s "%dRep,
+					sReadChans,
+					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
+					"#[read.time.min] #[read.time.max]"
+				],
+				"triggers":[
+					{"key":"format.type","value":"das"}, {"key":"format.version","value":"2"}
+					# TODO: Add or property that will trigger this if CSV is desired also
+				]
+			},
+	
+			{
+				"label": "das3 reader", "title": "Full resolution upstream data reader",
+				"order": 1, "output": {"type": "das", "version": "3"},
+				"template": [
+					"%(invoke)s tis_l1db_das %(_quicklook)s %(_streamOpt)s "%dRep,
+					"#[read.apids#-a @#] ",
+					sReadChans,
+					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
+					"#[read.time.min] #[read.time.max]"
+				],
+				"triggers":[
+					{"key":"format.type", "value":"das"}, {"key":"format.version", "value":"3"}
+				]
+			},
+	
+			{
+				"label": "das2_bin_avgsec", "title": "Reduce in time by averaging",
+				"order": 3,
+				"input": { "type": "das","version": "2"},
+				"output": {"type": "das", "version": "2"},
+				"template": "das2_bin_avgsec #[bin.time.max]",
+				"triggers": [
+					{"key": "bin.time.max", "value": 0,"compare": "gt" },
+					{"key":"format.type","value":"das"}, {"key":"format.version","value":"2"}
+				]
+			},
+	
+			{
+				"label": "das2_ascii", "title": "das 2 binary to text",
+				"order": 5, 
+				"template": "das2_ascii -c #[format.secfrac#-s @#] #[format.sigdigit#-r @#]",
+				"triggers": [
+					{"key":"format.type","value":"das"},{"key":"format.version","value": "2"},
+					{"key":"format.serial","value": "text"}
+				],
+				"input": {"type": "das","version": "2"},
+				"output": {"type": "das","version": "2","variant": "text"},
+			}
+		]
+	}
+
+	return dOut
+
+# ########################################################################## #
+
+def utcBounds(tRng):
+	"""
+	Args:
+		lRng (int, int): A start and stop range in TT2000 units
+	Returns (str, str): 
+		The same range bounded to the nearest UTC day returned as a string.
+	"""
+
+	nBeg = tRng[0]
+	nEnd = tRng[1]
+	dtBeg = das2.DasTime(nBeg, 'TT2000')
+	dtEnd = das2.DasTime(nEnd + 1e9*60*60*24, 'TT2000')
+
+	# Truncate to enclosing days
+	sBeg = "%04d-%02d-%02d"%(dtBeg.year(), dtBeg.month(), dtBeg.dom())
+	sEnd = "%04d-%02d-%02d"%(dtEnd.year(), dtEnd.month(), dtEnd.dom())	
+
+	return (sBeg, sEnd)
+
+# ########################################################################## #
+
+def writeFile(sPath, sOutput):
+	pout("INFO: Writing %s"%sPath)
+	sDir = dname(sPath)
+
+	if not os.path.isdir(sDir):
+		os.makedirs(sDir)
+
+	with open(sPath, 'w') as f:
+		f.write(sOutput)
+
+def writeJsonFile(sPath, dOutput):
+	sOutput = json.dumps(dOutput, indent="  ");
+	writeFile(sPath, sOutput)
+
+# ########################################################################## #
+
+def qlStreams(conn):
+	"""Get a list of all datasets that have at least one calibratable
+	parameter.
+
+	Returns list(str,str,str) - Instrument, Model, Stream
+	"""
+	cur = conn.cursor()
+	sQuery = "select distinct instrument,model,dataset from cal_t;"
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llRes = cur.fetchall()
+
+	lHasQL = []
+	for lRow in llRes:
+		lHasQL.append( (lRow[0], lRow[1], lRow[2]) )
+
+	cur.close()
+	return lHasQL
+
+# ########################################################################## #
+
+def dataRange(conn):
+	"""We only want to make data sources for things that actually have
+	data, and we want the valid range to be useful.  For that, we'll need
+	to talk to the database
+
+	Args:
+		conn: Psycopg2 database connection object.
+
+	Returns (dict): That looks like this:
+	   {
+	      "cdpu":{ "ss1":{ 0x140:[beg,end],0x141:[beg,end] }, "ss2":{} ... },
+	      "mag":{  "ema":{ 0x221:[beg,end],0x222:[beg,end] }, "emb":{} ... },
+	      ...
+	   }
+	"""
+
+	dddTblRng = {} # Key is (instrument), val is subdict
+	              # for sub-dict, keys are versions, value is [ttBegin, ttEnd]
+
+	sQuery = "select table_name from information_schema.tables where table_schema "+\
+	         "= 'public' and table_name like 'l0%';"
+
+	cur = conn.cursor()
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llRes = cur.fetchall()
+
+	nNow = int(das2.DasTime.now().epoch('TT2000'))
+
+	for lRow in llRes:
+		sTbl = lRow[0]
+		sQuery = "select min(tt2k),max(tt2k),count(*) from %s where tt2k > %d and tt2k < %d;"%(
+			sTbl, 536500869184000000, nNow)
+		pout("QUERY: %s"%sQuery)
+		cur.execute(sQuery)
+		llSubRes = cur.fetchall()
+		if llSubRes[0][2] == 0:
+			pout("RESULT: No rows!")
+			continue
+		else:
+			pout("RESULT: %s rows of data in range"%llSubRes[0][2])
+
+		nBeg = llSubRes[0][0]
+		nEnd = llSubRes[0][1]
+		
+		lName = sTbl.split('_')
+		sInst = lName[0][2:].upper()
+		sModel= lName[1]
+		sApid = lName[2]
+		nApid = int(lName[2][1:], 16)
+
+		if not sInst in dddTblRng:
+			dddTblRng[sInst] = {}
+		if not sModel in dddTblRng[sInst]:
+			dddTblRng[sInst][sModel] = {}
+		
+		dddTblRng[sInst][sModel][nApid] = [nBeg, nEnd]
+		
+	cur.close()
+	
+	return dddTblRng
+
+# ########################################################################## #
+
+def maxRange(dRanges):
+	lKeys = list(dRanges.keys())
+	lKeys.sort()
+	lRng = [ dRanges[lKeys[0]][0], dRanges[lKeys[0]][1]]
+	for i in range(1, len(lKeys)):
+		k = lKeys[i]
+		if dRanges[k][0] < lRng[0]: lRng[0] = dRanges[k][0]
+		if dRanges[k][1] > lRng[1]: lRng[1] = dRanges[k][1]
+
+	return lRng
+
+def addQueryRange(lValid, dRep):
+	lValidBnds = utcBounds(lValid)
+	lExampleBnds = utcBounds( (lValid[0], lValid[0]) )
+
+	dRep['validBeg'] = lValidBnds[0]
+	dRep['validEnd'] = lValidBnds[1]
+	dRep['exBeg']    = lExampleBnds[0]
+	dRep['exEnd']    = lExampleBnds[1]
+
+def addInstInfo(conn, sInst, dRep):
+	cur = conn.cursor()
+	# Get information about this instrument DB
+	sQuery = "select instrument, title, institution, tech_name, tech_email,"+\
+		"sci_name, sci_email from inst_t where instrument = '%s';"%sInst
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llInst = cur.fetchall()
+	if len(llInst) != 1:
+		pout("ERROR: Instrument %s not in inst_t;"%sInst);
+		return 0
+
+	dRep['inst_title'] = llInst[0][0];
+	dRep['contacts'] = [
+		{'type':'engineering', 'name':llInst[0][3], 'email':llInst[0][4]},
+		{'type':'scientific',  'name':llInst[0][5], 'email':llInst[0][6]},
+		g_dMaintainer
+	]
+	cur.close()
+
+def addModelInfo(conn, sInst, sModel, dRep):
+	cur = conn.cursor()
+
+	# Get information about this model from the DB
+	sQuery = "select label, title from model_t where instrument = "+\
+		"'%s' and mtoken = '%s';"%(sInst, sModel.lower())
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llMod = cur.fetchall()
+	if len(llMod) != 1:
+		pout("ERROR: Instrument %s, model %s not unique in model_t;"%(sInst, sModel));
+		return 0
+
+	dRep['modelLabel'] = llMod[0][0]
+	dRep['modelitle'] = llMod[0][1]
+	cur.close()
+
+# ########################################################################## #
+
+def makeL0Src(opts, conn, sInst, sModel, lValid):
+	"""Make a CCSDS packet source given the following inputs:
+	Args:
+		opts (object): Any object with .sServerUrl, .sInvoke, and .sCatDir members
+		sInst (str):   The name of the instrument: 'ACE', 'ACI', ... etc.
+		sModel (str):  The name of the model:  'em1', 'ss2', ... etc.
+		lValid (list,int): The current tt2000 range of valid data for this stream
+
+	Returns: (None)
+
+	Side Effects:
+		Creates a set of 4 files on the file system: 
+			preflight/[l0/sInst/sModel/
+		  	|
+		  	+-- flex.json:     public dasflex catalog entry for new clients
+		  	+-- flexRT.json:   public dasflex Realtime catalog entry for web-sock clients
+		  	+-- internal.json: internal command definitions for a dasflex server
+	"""
+	cur = conn.cursor()
+
+	dRep = {
+		'server':opts.sServerUrl, 'ws_server':opts.sSocketUrl, 'invoke':opts.sInvoke,
+		'instrument':sInst, 'model':sModel
+	}
+
+	addQueryRange(lValid, dRep)
+	addInstInfo(conn, sInst, dRep)
+	addModelInfo(conn, sInst, sModel, dRep)
+
+	# Now that we have the model name we can create the directory names
+	dRep['caseId'] = "%s/L0/%s/%s"%(g_sRoot, sInst, dRep['modelLabel'])
+	dRep['lowerId'] = dRep['caseId'].lower()
+
+	# CDPU, SatSim-1, LVPS
+	dRep['description'] = "%s %s: Level 0"%(sInst, dRep['modelLabel'])
+	dRep['label']  = dRep['modelLabel']
+
+	# Get the AppID filters
+	sQuery = "select apid,title from apid_t where instrument = '%s';"%sInst
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llApid = cur.fetchall()
+	if len(llApid) > 0:
+		dRep['apidList'] = []
+		for lApid in llApid:
+			dRep['apidList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+
+	# Information should be ready, write the source set.
+	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
+	os.makedirs(sDir, exist_ok=True) # Generate the directories if needed
+
+	cur.close()
+
+	sDas3File = pjoin(sDir, 'flex.json')
+	dDas3Data = getFlexPubL0(dRep, 'HttpStreamSrc')
+	writeJsonFile(sDas3File, dDas3Data)
+
+	sDas3FileRt = pjoin(sDir, 'flexRT.json')
+	dDas3Data = getFlexPubL0(dRep, 'WebSockSrc')
+	writeJsonFile(sDas3FileRt, dDas3Data)
+
+	sInternFile = pjoin(sDir, 'internal.json')
+	dInternal = getInternalL0(dRep)
+	writeJsonFile(sInternFile, dInternal)
+
+
+# ########################################################################## #
+
+def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
+	"""Generate a source that merges all datasets.  Can only output plot
+	data, since datasets are a concept that doesn't exist for level 0 output
+	"""
+	cur = conn.cursor()
+
+	dRep = {
+		'server':opts.sServerUrl, 'ws_server':opts.sSocketUrl, 'invoke':opts.sInvoke,
+		'instrument':sInst, 'model':sModel, 'isQuicklook': bMkQuickLook
+	}
+
+	addQueryRange(lValid, dRep)
+	addInstInfo(conn, sInst, dRep)
+	addModelInfo(conn, sInst, sModel, dRep)
+
+	# Now that we have the model name we can create the directory names
+	sLevel = 'L1'
+	sLongLvl = 'Level 1'
+	if bMkQuickLook:
+		sLevel = 'QL'
+		sLongLvl = 'Quick-look'
+	dRep['caseId'] = "%s/%s/%s/%s/Merged"%(
+		g_sPreflight, sLevel, sInst, dRep['modelLabel']
+	)
+	dRep['lowerId'] = dRep['caseId'].lower()
+
+	# CDPU, SatSim-1, LVPS
+	dRep['description'] = "%s %s: Merged %s"%(
+		sInst, dRep['modelLabel'], sLongLvl
+	)
+	dRep['label']  = "Merged"
+
+	# Add extra data filters for this output type (aka reader.data), we have to
+	# get the filters for ALL the different stream types.  The only reason to do
+	# this is so all the different data types can be mentioned AND enabled.  So
+	# no PARAMS
+	dRep['data'] = {}
+	sQuery = "select dataset,param,label,description from param_t where instrument = "+\
+		"'%s'"%sInst
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llChan = cur.fetchall()
+	if len(llChan) > 0:
+		for lChan in llChan:
+			dRep['data'][lChan[0].lower()] = {
+				'enabled':True, 'flag':lChan[1].lower(), 'label':lChan[2].replace('_',' '),
+				'title':lChan[3]
+			}
+
+	# Get the AppID filters for dasfex sources 
+	sQuery = "select apid,title from apid_t where instrument = '%s';"%sInst
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llApid = cur.fetchall()
+	if len(llApid) > 0:
+		dRep['apidList'] = []
+		for lApid in llApid:
+			dRep['apidList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+
+	# Information should be ready, write the source set.
+	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
+	os.makedirs(sDir, exist_ok=True) # Generate the directories if needed
+
+	cur.close()
+
+	# Don't bother with das2 because a merged stream would freak out legacy clients
+
+	sDas3File = pjoin(sDir, 'flex.json')
+	dDas3Data = getFlexPubMerged(dRep, 'HttpStreamSrc')
+	writeJsonFile(sDas3File, dDas3Data)
+
+	sDas3FileRt = pjoin(sDir, 'flexRT.json')
+	dDas3Data = getFlexPubMerged(dRep, 'WebSockSrc')
+	writeJsonFile(sDas3FileRt, dDas3Data)
+
+	sInternFile = pjoin(sDir, 'internal.json')
+	dInternal = getInternalMerged(dRep)
+	writeJsonFile(sInternFile, dInternal)
+
+	return True
+
+# ########################################################################## #
+
+def xformToDatasets(conn, dRngByApid):
+	"""Transform an instrument model's data ranges by AppID to a range based
+	on dataset types.  Uses table chan_t to get this done.  In short the function
+	takes in this:
+
+		{ 0x2a1:[ttBeg, ttEnd], 0x2a2:[ttBeg, ttEnd], ... }
+
+	and returns this:
+
+		{ "HSK_Analog":[ttBeg,ttEnd], "EPD":[ttBeg,ttEnd], ... }
+	"""
+	cur = conn.cursor()
+
+	dDatasets = {};
+
+	if len(dRngByApid) == 0:
+		return dDatasets
+
+	sSet  = ','.join( ["%d"%n for n in list(dRngByApid.keys()) ] )
+	sQuery = "select distinct apid, dataset from chan_t where apid in (%s);"%sSet
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+
+	# At this point we have N apid,dataset combinations  For each combination
+	# make sure the dataset dictionary has the widest possible extent
+
+	llRes = cur.fetchall()
+
+	for lRow in llRes:  # Example row: (0x20f, 'BDC_Burst')
+		nApid = lRow[0]
+		sDataset = lRow[1]
+
+		# Push APID based data range to all streams provided by this APID
+		lRng = dRngByApid[nApid]
+		if sDataset in dDatasets:
+			lOldRng = dDatasets[sDataset]
+			if lRng[0] > lOldRng[0]: lRng[0] = lOldRng[0]
+			if lRng[1] < lOldRng[1]: lRng[1] = lOldRng[1]
+
+		dDatasets[sDataset] = lRng
+
+	cur.close()
+
+	#print(dDatasets)
+
+	return dDatasets
+
+# ########################################################################## #
+
+def makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, bDoQL):
+	"""Make a das2, das3 (flex), das3rd (flexRT) source set given the inputs
+	Args:
+		opts (object): Any object with .sServerUrl, .sInvoke, and .sCatDir members
+		sInst (str):   The name of the instrument: 'ACE', 'ACI', ... etc.
+		sModel (str):  The name of the model:  'em1', 'ss2', ... etc.
+		sStream (str): The name of the data stream: 'EPD', 'HSK_Analog', ... etc.
+		lValid (list,int): The current tt2000 range of valid data for this stream
+		bQL (bool):    Add the "calibrate" toggle switch to get Quicklook data
+
+	Returns (bool): True if successful
+
+	Side Effects:
+		Creates a set of 4 files on the file system: 
+			preflight/[l1|ql]/sInst/sModel/sStream/
+		  	|
+		  	+-- das2.d2t:      public das2 catalog entry for legacy clients
+		  	+-- flex.json:     public dasflex catalog entry for new clients
+		  	+-- flexRT.json:   public dasflex Realtime catalog entry for web-sock clients
+		  	+-- internal.json: internal command definitions for a dasflex server
+	"""
+
+	cur = conn.cursor()
+
+	dRep = {
+		'server':opts.sServerUrl, 'ws_server':opts.sSocketUrl, 'invoke':opts.sInvoke,
+		'instrument':sInst, 'model':sModel, 'stream':sStream, 'isQuicklook': bDoQL
+	}
+
+	addQueryRange(lValid, dRep)
+	addInstInfo(conn, sInst, dRep)
+	addModelInfo(conn, sInst, sModel, dRep)
+
+	# Now that we have the model name we can create the directory names
+	sLevel = 'L1'
+	sLongLvl = 'Level 1'
+	if bDoQL:
+		sLevel = 'QL'
+		sLongLvl = 'Quick-look'
+	dRep['caseId'] = "%s/%s/%s/%s/%s"%(
+		g_sPreflight, sLevel, sInst, dRep['modelLabel'], sStream
+	)
+	dRep['lowerId'] = dRep['caseId'].lower()
+
+	# Get information about this stream type from the DB
+	sQuery = "select label,description from dataset_t where instrument ="+\
+		" '%s' and dataset = '%s';"%(sInst, sStream)
+	
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llStream = cur.fetchall()
+	if len(llStream) == 0:
+		pout(
+			"ERROR: Cannot make source for instrument = %s and dataset = %s"%(
+			sInst, sStream) + "  No corresponding stream definition in dataset_t."
+		)
+		return False
+
+	dRep['streamTitle'] = llStream[0][0]
+	dRep['streamDesc'] = llStream[0][1]
+
+	# CDPU, SatSim-1, LVPS
+	dRep['description'] = "%s %s: %s %s"%(
+		sInst, dRep['modelLabel'], dRep['streamTitle'], sLongLvl
+	)
+	dRep['label']  = sStream.replace('_','-')
+	dRep['title']  = dRep['streamTitle']
+
+	# Add extra data filters for this output type (aka reader.data)
+	dRep['data'] = {}
+	dRep['params'] = []
+
+	sQuery = "select param, defout, label, description from param_t where instrument = "+\
+		"'%s' and dataset = '%s'"%(sInst, sStream)
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llChan = cur.fetchall()
+	if len(llChan) > 0:
+		for lChan in llChan:
+			sLabel = lChan[0].replace('_',' ')
+			dRep['data'][lChan[0].lower()] = {
+				'enabled':lChan[1], 'flag':lChan[0].lower(), 'label':sLabel,'title':lChan[2]
+			}
+
+			if not lChan[1]:
+				# If the channel is not on by default, add a parameter to enable it
+				dRep['params'].append( (lChan[0].lower(), "Enable %s (default off)"%sLabel))
+			else:
+				dRep['params'].append( (lChan[0].lower(), "Enable %s (default on)"%sLabel))
+
+	# Get the AppID filters for dasfex sources, das2 doesn't have this opiton
+	# since the one params item is devoted to the channel selection
+	sQuery = "select distinct chan_t.apid,apid_t.title "+\
+	         "from chan_t join apid_t using(apid) "+\
+	         "where chan_t.instrument = '%s' and dataset ilike '%s';"%(
+		sInst, sStream
+	)
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llApid = cur.fetchall()
+	if len(llApid) > 0:
+		dRep['apidList'] = []
+		for lApid in llApid:
+			dRep['apidList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+
+	# Information should be ready, write the source set.
+	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
+	os.makedirs(sDir, exist_ok=True) # Generate the directories if needed
+
+	cur.close()
+
+	sDas2File = pjoin(sDir, 'das2.d2t')
+	sDas2Data = getDas2Src(dRep)
+	writeFile(sDas2File, sDas2Data)
+
+	sDas3File = pjoin(sDir, 'flex.json')
+	dDas3Data = getFlexPubStream(dRep, 'HttpStreamSrc')
+	writeJsonFile(sDas3File, dDas3Data)
+
+	sDas3FileRt = pjoin(sDir, 'flexRT.json')
+	dDas3Data = getFlexPubStream(dRep, 'WebSockSrc')
+	writeJsonFile(sDas3FileRt, dDas3Data)
+
+	sInternFile = pjoin(sDir, 'internal.json')
+	dInternal = getInternalStream(dRep)
+	writeJsonFile(sInternFile, dInternal)
+
+	return True
+
+# ########################################################################## #
+
+def main(argv):
+	# All models of all instruments, whether we have data for them or not
+	global g_dInstruments
+
+	psr = argparse.ArgumentParser(
+		description="""Tracers preflight data source and range maintenance utility""",
+	)
+
+	psr.add_argument(
+		'-H', '--Host', default="localhost", metavar="NAME", dest='sHost',
+		help='Provide the database host machine name, defaults to localhost.'
+	)
+	
+	sDef = None
+	if os.environ['PREFIX']: sDef = "%s/etc/invoke.sh"%os.environ['PREFIX']
+	psr.add_argument(
+		'-i', '--invoke-script', default=sDef, metavar="FILE", dest="sInvoke",
+		help="The location of your TRACERS invoke.sh script.  For the current "+\
+		"environment this defaults to '%s'"%sDef
+	)
+	if 'DASFLEX_GET' in os.environ:
+		sDef = os.environ['DASFLEX_GET']
+		psr.add_argument(
+			'-g','--http-get', default=sDef, metavar="URL", dest="sHttpGet",
+			help="The base URL for the http-get server.  Default:  %s"%sDef
+		)
+	else:
+		sExample = "https://tracers-dev.physics.uiowa.edu/stream"
+		psr.add_argument(
+			'-g','--http-get', default=None, metavar="URL", dest="sHttpGet",
+			help="The base URL for the http-get server.  Example:  %s"%sExample
+		)
+	
+	if 'DASFLEX_WS' in os.environ:
+		sDef = os.environ['DASFLEX_WS']
+		psr.add_argument(
+			'-w','--web-sock', default=sDef, metavar="URL", dest="sWsGet",
+			help="The base URL for the web-socket server.  Default:  %s"%sDef
+		)
+	else:
+		sExample = "wss://tracers-dev.physics.uiowa.edu/dasws"
+		psr.add_argument(
+			'-w','--web-sock', default=None, metavar="URL", dest="sWsGet",
+			help="The base URL for the web-socket server.  Example:  %s"%sExample
+		)
+
+	sHint = "/var/www/dasflex/catalog"
+	if 'DASFLEX_PREFIX' in os.environ:
+		sHint = pjoin(os.environ['DASFLEX_PREFIX'], 'catalog')
+	sDef = "."
+	psr.add_argument(
+		'-c','--cat-dir', default=".", metavar="DIR", dest="sCatDir",
+		help="The dasflex server catalog directory to update.  Defaults to "+\
+		"the current directory which is safest for test runs.  The main "+\
+		"catalog directory on your system is probably: %s."%sHint
+	)
+
+	[
+	["Preflight",  "TRACERS Instrument suite (TIS), Integration and Test"],
+]
+
+g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@uiowa.edu'}
+
+
+	opts = psr.parse_args()
+	opts.sServerUrl = opts.sHttpGet
+	opts.sSocketUrl = opts.sWsGet
+
+	conn = psycopg2.connect(host=opts.sHost, dbname='tracers_tlm', user="soc_reader")
+
+	# Check to see which streams have any calibratable parameters, make quicklook
+	# items for them
+	lHasQL = qlStreams(conn)
+
+	# Preflight data sources are generated here.....
+
+	# Using the tracers standard l0table pattern:  l0 [INST] _ [MODEL] _x [APID] _t
+	# get the list of instruments, models and the range of data in each table.
+	# 
+	# Since tables are only created when data are input, this could return absolutely
+	# no output for a brand new database!
+	#
+	# The valid ranges are rounded out to UTC day edges so this only needs to be
+	# run once per UTC day, or after a new hardware model's data is imported.
+
+	dddAllRanges = dataRange(conn)
+	
+	for sInst in dddAllRanges:    # <-- for each instrument
+		ddRngByModel = dddAllRanges[sInst]
+
+		for sModel in ddRngByModel:              # <--- For each model
+			dRngByApid = ddRngByModel[sModel]
+	
+			# Make the L0 datasource
+			lValid = [None, None]
+			for nApid in dRngByApid:
+
+				if lValid == [None, None]:
+					lValid = dRngByApid[nApid]
+				else:
+					if dRngByApid[nApid][0] < lValid[0]: lValid[0] = dRngByApid[nApid][0]
+					if dRngByApid[nApid][1] > lValid[1]: lValid[1] = dRngByApid[nApid][1]
+
+			# L0 packet sources
+			makeL0Src(opts, conn, sInst, sModel, lValid)
+
+			# L1 & QL merged, useful for real-time viewers
+			makeAllSrc(opts, conn, sInst, sModel, maxRange(dRngByApid), False)
+			for t in lHasQL:
+				if t[0] == sInst:
+					makeAllSrc(opts, conn, sInst, sModel, maxRange(dRngByApid), True)
+					break;
+
+			# L1 & QL by stream type
+			dRngByStream = xformToDatasets(conn, dRngByApid)
+			
+			#print(dRngByStream)
+			for sStream in dRngByStream:
+				lValid = dRngByStream[sStream]
+				makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, False)
+
+				if ((sInst, sModel, sStream) in lHasQL) or \
+				   ((sInst, None, sStream) in lHasQL):
+					makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, True)
+
+	
+	# TODO: Flight data categories
+
+	conn.close()
+
+	pout('To the server catalogs run: dasflex_cupdate')
+	return 0
+
+if __name__ == '__main__':
+	sys.exit(main(sys.argv))
