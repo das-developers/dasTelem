@@ -41,9 +41,10 @@ package struct ChanDecoder {
 	string   _name;          // My path in the config data (for error messages)
 	uint     _L0Id;          // My L0 ID, used for checks
 
+	// Unpacked information
 	int      _bytesEa;       // Storage bytes per item on read-out
 	EncodingType _encoding;  // Interpretation of the bytes on read-out
-
+	
 	int      _items;         // Then max number of items I'm supposed to get
 	int      _comps;         // Number of components in each item
 
@@ -456,6 +457,20 @@ package struct ChanDecoder {
 		// bits - Size checked in constructor, assume > 0
 		// bytesEa - Size checked in constructor, assume big enough
 
+		// Setup for sign extension, if needed.
+
+		bool bExtendSign = ((_bits < (_bytesEa*8)) && (_bits > 1) && (
+			(_encoding == EncodingType.LE_INT) || (_encoding == EncodingType.BE_INT) || 
+			(_encoding == EncodingType.BYTE)
+		));
+		
+		ubyte uNegCheck, uNegBits; // OR in uNegBits to set 2's complement negative
+		if(bExtendSign){
+			int iSignBit = (_bits - 1) % 8;  // where 7 = highest bit.
+			uNegCheck = (0x1u << iSignBit) & 0xFF;
+			uNegBits  = (0xFFu << (iSignBit+1)) & 0xFF;  // for partial bytes
+		}
+
 		// Pre calc:  If these items are not an even number of bits wide then part
 		// of the first byte for each value will need to be masked off.
 		ushort uMask = (_bits % 8 == 0) ? 0u : 
@@ -491,32 +506,57 @@ package struct ChanDecoder {
 				}
 
 				// Find out how much to shift each byte down assumes bits are numbered
-				// as: 0, 1, 2, 3, 4, 5, 6, 7 in a byte. AKA serial transmission.
-				
+				// as: 0, 1, 2, 3, 4, 5, 6, 7 in serial data transmission definitons, 
+				// which is *opposite* of the bit positions for sign bits, etc.
 				ubyte uShift = 7 - (iEndBit%8);
-
+				
 				// Get the end of the output region.  Memory layout is:
 				//     [item][component][byte]
-				ulong uDest = i*comps*bytesEa + c*bytesEa + (bytesEa - 1);
+				long iDestBeg  = i*comps*bytesEa + c*bytesEa;
+
+				// Clear the output region, it may have sign bits and other junk
+				pData[iDestBeg .. iDestBeg + bytesEa] = 0u;
 
 				// Extract bits in each item backwards so that we are automatically
 				// shifted low.
-				for(long b = (iEndByte-1); b >= iBegByte; --b){  // Byte in item
+				long iDest = iDestBeg + (bytesEa - 1);
+
+				for(long b = iEndByte; b >= iBegByte; --b){  // Bytes in item
 					
-					// Take this byte and the one before it and add it to a short
+					// Take this byte and the one before it and add it to a short 
+					// (TODO: fails if interpt 1st byte of source!)
 					ushort uSrc = (pSrc[b-1] << 8) | pSrc[b];
 
 					uSrc = uSrc >> uShift;  // Shift it down
 
-					// If this is the first byte of the set, we might need a mask off
-					// the earlier bits.
-					if((b == iBegByte)&&(uMask != 0u))
-						uSrc &= uMask;
+					// If this is the first byte of the set, save the sign bit.  Also,
+					// we might need a mask off the earlier bits.
+					if(b == iBegByte){
+						if(uMask != 0u)
+							uSrc &= uMask;
+					}
 
-					assert(uDest < int.max, "Underflow error");
-					pData[uDest] = to!ubyte(uSrc & 0xFFu);  // Save the last byte
+					pData[iDest] = to!ubyte(uSrc & 0xFFu);  // Save the last byte
 
-					--uDest;  // Go back to the previous one
+					--iDest;  // Go back to the previous one
+				}
+
+				// If this is a signed value, we have to extend the sign when
+				// occupying more space
+				if(bExtendSign){ 
+					long iLastWritten = iDest+1;  // remember, we wrote backwards
+
+					// If value is negative, we have to set all excess bits in the first
+					// writen byte to 1.  Then we have to set all bytes in the output
+					// region before the last one written to 0xFF.
+
+					if(pData[iDest+1] & uNegCheck){
+						
+						for(long s = iDest;  s >= iDestBeg; --s)
+							pData[s] = 0xFFu;
+
+						pData[iLastWritten] |= uNegBits;
+					}
 				}
 			}
 			++nItemsRead;
