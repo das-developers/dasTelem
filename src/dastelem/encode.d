@@ -265,32 +265,40 @@ public:
 	// it could have got something had the right sub-com ID been present.
 	bool read(L0PKT)(ref L0PKT l0Pkt)
 	{
-		_curChan = -1;
-		int nId = l0Pkt.id();
+		try{
+			_curChan = -1;
+			int nId = l0Pkt.id();
 		
-		if(!(nId in _channels)) 
-			return false;
+			if(!(nId in _channels)) 
+				return false;
 
-		if(!_channels[nId].decode(l0Pkt))
-			return false;
+			if(!_channels[nId].decode(l0Pkt))
+				return false;
 
-		auto srcEncoding = _channels[nId].encoding();
+			auto srcEncoding = _channels[nId].encoding();
 
-		// If I don't have an encoding type, just adopt whatever the channel has
-		if(_encType == EncodingType.NONE){
-			_encType = srcEncoding[0];
-			_encLen  = srcEncoding[1];
+			// If I don't have an encoding type, just adopt whatever the channel has
+			if(_encType == EncodingType.NONE){
+				_encType = srcEncoding[0];
+				_encLen  = srcEncoding[1];
+			}
+
+			// If I've switch to a new channel that has different encoding, then
+			// update the needed xforms
+			if((_srcType != srcEncoding[0])||(_srcLen != srcEncoding[1])){
+				_srcType = srcEncoding[0];
+				_srcLen  = srcEncoding[1];
+				_bPassThru = _passThrough(_srcType, _srcLen, _encType, _encLen);
+			}
+
+			_curChan = nId;
+		}
+		catch(Error ex){
+			throw new ProdException(StreamExc.Server, format!("In variable %s: %s")(
+				_name, ex.msg
+			));
 		}
 
-		// If I've switch to a new channel that has different encoding, then
-		// update the needed xforms
-		if((_srcType != srcEncoding[0])||(_srcLen != srcEncoding[1])){
-			_srcType = srcEncoding[0];
-			_srcLen  = srcEncoding[1];
-			_bPassThru = _passThrough(_srcType, _srcLen, _encType, _encLen);
-		}
-
-		_curChan = nId;
 		return true;
 	}
 
@@ -322,7 +330,7 @@ public:
 		for(ulong i = 0; i < uItems; ++i){
 	
 			if((_curChan < 0)||
-				((pSrc = _channels[_curChan].next()).length == 0))
+				((pSrc = _channels[_curChan].nextItem()).length == 0))
 			{  
 				packet.write(_fill);
 				continue;
@@ -469,7 +477,7 @@ public:
 		EncodingType _encType, ushort _encLen
 	){
 		if((_srcType == _encType)&&(_srcLen == _encLen)){
-			return (_encLen > 1);
+			return (_encLen >= 1);
 		}
 		
 		return false;

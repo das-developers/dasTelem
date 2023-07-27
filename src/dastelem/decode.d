@@ -2,9 +2,10 @@
 module dastelem.decode;
 
 import std.algorithm: canFind, map;
-import std.bitmanip:  write;
 import std.array:     array;
+import std.bitmanip:  write;
 import std.conv:      to;
+import std.exception: enforce;
 import std.format:    format;
 import std.string:    join, replace;
 import std.typecons:  Tuple, tuple;
@@ -81,6 +82,7 @@ package struct ChanDecoder {
 	// that they fit into a short.
 	ubyte[] _idData;
 	ushort[] _idVals;
+
 
 	/++ Construct a single channel reader from a JSON config
 	 + 
@@ -232,14 +234,23 @@ package struct ChanDecoder {
 
 		// Data that's conditionally set depending on a sub-commutation field
 		if("subid" in jvChan){
+			enforce(_bits > 0);
 			_subCom   = true;
 			_subIds   = jvChan["subid"].jval!(short[]);
-			if(_subIds.length > 1){
+			if(_subIds.length > 2){
 				throw new ProdException(StreamExc.Server, format!(
-					"channel '%s', segmenting values across multiple sub-comm IDs "~
+					"channel '%s', segmenting values across %d sub-comm IDs "~
 					"is not yet supported."
+				)(_name, _subIds.length));
+			}
+			if((_subIds.length > 1)&&((_bits % 8) != 0)){
+				throw new ProdException(StreamExc.Server, format!(
+					"channel '%s', currently using a cheap byte-copy re-assembly for"~
+					"segmented, sub-commutated values.  Re-assembling values that are "~
+					"not an even number of bytes is not yet supported."
 				)(_name));
 			}
+
 			_idItems  = jvChan["numids"].jval!int;
 			_idStart  = jvChan["idstart"].jval!int;
 			_idPad    = jvChan["idpad"].jval!int;
@@ -281,6 +292,8 @@ package struct ChanDecoder {
 			return tuple(EncodingType.LE_INT, cast(ushort) 8);
 	}
 
+	@property int items(){ return _items;}
+
 	/++ Extract data into internal buffer
 	 +  
 	 + In the fashion of common bitstream documentation, the 0th order bit is
@@ -304,6 +317,9 @@ package struct ChanDecoder {
 		// Most common case, regular data that is not sub-commutated
 		if(!_subCom && !_isSeq){
 			_ready = _extractData(pkt);
+
+			_ready = _items; // I need to rethink my life
+
 			_curItem = (_ready > 0) ? 0 : -1;
 			return (_ready > 0);
 		}
@@ -311,6 +327,9 @@ package struct ChanDecoder {
 		// second most common case, sequences (usually time values)
 		if(_isSeq){
 			_ready = _extractSeq(pkt);
+
+			_ready = _items; // I need to rethink my life
+
 			_curItem = (_ready > 0) ? 0: -1;
 			return (_ready > 0);
 		}
@@ -322,19 +341,23 @@ package struct ChanDecoder {
 		int nRead = _extractData(pkt);  // maybe
 
 		// If the any sub-com Id's match my Id then I have data.
+
+		/*
 		if((nIds == 0)||(nRead == 0)){
 			_ready = 0;
 		}
 		else if(nIds == 1){
-			_ready = (_idVals[0] == _subIds[0]) ? nRead : 0;
+			_ready = (_idVals[0] == _subIds[$-1]) ? nRead : 0;
 		}
 		else{
 			int nMax = (nIds < nRead) ? nIds : nRead;
 			for(int i = 0; i < nMax; ++i){
-				if(_idVals[i] == _subIds[0]) 
+				if(_idVals[i] == _subIds[$-1]) // last sub-com id says field is ready?
 					++_ready;
 			}
-		}
+		}*/
+
+		_ready = _items; // I need to rethink my life
 
 		_curItem = (_ready > 0) ? 0 : -1;
 		return (_ready > 0);
@@ -350,7 +373,7 @@ package struct ChanDecoder {
 		ubyte[] pSrc = pkt.bytes();
 
 		return _extractTo(
-			_data, _bytesEa, 
+			_data, _encoding, _bytesEa,
 			pSrc, _items, _comps, _bits, _start[], _pad[], _padEvery[]
 		);
 	}
@@ -363,7 +386,7 @@ package struct ChanDecoder {
 		int[1] aPad   = [_idPad];
 
 		return _extractTo(
-			_idData, ID_BYTES, 
+			_idData, _idEnc, ID_BYTES,
 			pSrc, _idItems, 1, _idBits, aStart[], aPad[],
 		);	
 	}
@@ -399,7 +422,7 @@ package struct ChanDecoder {
 		else{
 			if(_refType == RefType.CHAN_VAL){
 				int nRead = _extractTo(
-					_data, _bytesEa, pkt.bytes(), 1, _comps, _bits, _start[],
+					_data, _encoding, _bytesEa, pkt.bytes(), 1, _comps, _bits, _start[],
 				);
 				
 				if(nRead != 1)
@@ -425,29 +448,34 @@ package struct ChanDecoder {
 
 	/++ Extract a repeating set of bits to byte aligned output.
 	 + 
-	 + Extracted items are not byte-swapped, merely byte aligned
+	 + Extracted items are not byte-swapped, merely byte aligned.  
+	 +
+	 + Signed values have the sign extended if the destination space is larger than
+	 + the source space.  The smalled signed value allowed is 2-bits.  Assumes 2's
+	 + complement for any signed values.
 	 +
 	 + Params:
-	 +    pData = Output byte array.  Must be items * comps * bytesEa long
-	 +    bytesEa = The number of output bytes for each item, for non string
-	 +              data, this should be a power of two
-	 +    pSrc = The input data source
-	 +    items = The number of items to extract
-	 +    comps = The number of componest in each item
-	 +    bits = The number of source bits in each item
-	 +    start = The starting bit offset for first value of each component
-	 +    pad = The pad amount between each component
-	 +    padEvery = How often to apply the pad between input values 1 = 
-	 +            after every read, 2 means after every other, and so forth.
+	 +    pData = Destination byte array.  Must be items * comps * bytesEa long
+	 +    encType = The destination encoding type
+	 +    bytesEa = The number of output bytes for each item
 	 +
+	 +    pSrc  = The input data source
+	 +    items = The number of items to extract (an item can be a vector)
+	 +    comps = The number of componets in each item, this is 1 for scalars
+	 +    bits  = The number of source bits in each component
+	 +    start = The starting bit offset for first value of each component
+	 +    pad   = The number of pad bits between each component
+	 +    padEvery = How often to apply the pad between input values: 
+	 +               1 means after every read, 2 means after every other, 
+	 +               and so forth.
 	 + Returns:
-	 +    The number of items extracted.  Which if all went right should
-	 +    be: components * items.
+	 +    The number of items extracted, which is less then the number of values
+	 +    extracted if each item is a vector.
 	 +/
 	int _extractTo(
-		ubyte[] pData, int bytesEa, 
+		ubyte[] pData, EncodingType encType, int bytesEa, 
 		ubyte[] pSrc, int items, int comps, int bits, int[] start,
-		int[] pad = [0,0,0], int[] padEvery = [0,0,0]
+		int[] pad = [0,0,0], int[] padEvery = [1,1,1]
 	){
 		// Generic extraction.  Many pre-computed optimizations are possible,
 		// especially when data are already byte aligned! As time permits and
@@ -459,22 +487,22 @@ package struct ChanDecoder {
 
 		// Setup for sign extension, if needed.
 
-		bool bExtendSign = ((_bits < (_bytesEa*8)) && (_bits > 1) && (
-			(_encoding == EncodingType.LE_INT) || (_encoding == EncodingType.BE_INT) || 
-			(_encoding == EncodingType.BYTE)
+		bool bExtendSign = ((bits < (bytesEa*8)) && (bits > 1) && (
+			(encType == EncodingType.LE_INT) || (encType == EncodingType.BE_INT) || 
+			(encType == EncodingType.BYTE)
 		));
 		
 		ubyte uNegCheck, uNegBits; // OR in uNegBits to set 2's complement negative
 		if(bExtendSign){
-			int iSignBit = (_bits - 1) % 8;  // where 7 = highest bit.
+			int iSignBit = (bits - 1) % 8;  // where 7 = highest bit.
 			uNegCheck = (0x1u << iSignBit) & 0xFF;
 			uNegBits  = (0xFFu << (iSignBit+1)) & 0xFF;  // for partial bytes
 		}
 
 		// Pre calc:  If these items are not an even number of bits wide then part
 		// of the first byte for each value will need to be masked off.
-		ushort uMask = (_bits % 8 == 0) ? 0u : 
-			cast(ushort) ( ~(0xFFFFu << (_bits % 8)) );
+		ushort uMask = (bits % 8 == 0) ? 0xFFFF /* aka keep all */: 
+			cast(ushort) ( ~(0xFFFFu << (bits % 8)) );
 
 		int nItemsRead = 0;
 		ulong[MAX_COMP] padAccum = 0;
@@ -512,50 +540,51 @@ package struct ChanDecoder {
 				
 				// Get the end of the output region.  Memory layout is:
 				//     [item][component][byte]
-				long iDestBeg  = i*comps*bytesEa + c*bytesEa;
+				long iDestBeg = i*comps*bytesEa + c*bytesEa;
+				long iDestEnd = iDestBeg + (bytesEa - 1);
 
 				// Clear the output region, it may have sign bits and other junk
-				pData[iDestBeg .. iDestBeg + bytesEa] = 0u;
+				pData[iDestBeg .. iDestEnd] = 0u;
 
 				// Extract bits in each item backwards so that we are automatically
 				// shifted low.
-				long iDest = iDestBeg + (bytesEa - 1);
+				long iSrc = iEndByte;  // last source byte
+				long iDest = iDestEnd;
 
-				for(long b = iEndByte; b >= iBegByte; --b){  // Bytes in item
-					
+				// Fill each destination byte
+				while(true){
+
 					// Take this byte and the one before it and add it to a short 
-					// (TODO: fails if interpt 1st byte of source!)
-					ushort uSrc = (pSrc[b-1] << 8) | pSrc[b];
+					// TODO: fails if interpt iSrc == 0 (1st byte of whole input packet!)
+					ushort uSrc = (pSrc[iSrc-1] << 8) | pSrc[iSrc];
 
 					uSrc = uSrc >> uShift;  // Shift it down
 
-					// If this is the first byte of the set, save the sign bit.  Also,
-					// we might need a mask off the earlier bits.
-					if(b == iBegByte){
-						if(uMask != 0u)
-							uSrc &= uMask;
+					// If this is the first byte of the input set, mask off earlier bits
+					// (mask might be all 1's, so could keep everything)
+					if(iSrc == iBegByte)
+						uSrc &= uMask;
+
+					pData[iDest] = to!ubyte(uSrc & 0xFFu); // save the last byte
+
+					// If the source or the dest is out of space, I'm done.
+					if((iDest == iDestBeg)||(iSrc == iBegByte)){
+						break;
 					}
-
-					pData[iDest] = to!ubyte(uSrc & 0xFFu);  // Save the last byte
-
-					--iDest;  // Go back to the previous one
+					
+					--iSrc;  // go to the previous source pair...
+					--iDest;
 				}
 
-				// If this is a signed value, we have to extend the sign when
-				// occupying more space
-				if(bExtendSign){ 
-					long iLastWritten = iDest+1;  // remember, we wrote backwards
+				if(bExtendSign){   // A signed value, may need sign extension
 
-					// If value is negative, we have to set all excess bits in the first
-					// writen byte to 1.  Then we have to set all bytes in the output
-					// region before the last one written to 0xFF.
+					if(pData[iDest] & uNegCheck){   // Highest bit of last byte is 1 ...
 
-					if(pData[iDest+1] & uNegCheck){
+						pData[iDest] |= uNegBits;    // ... set all higher bits to 1
 						
-						for(long s = iDest;  s >= iDestBeg; --s)
-							pData[s] = 0xFFu;
-
-						pData[iLastWritten] |= uNegBits;
+						// ... and set all previous bytes in output buffer to 1
+						for(long iSignByte = iDest - 1; iSignByte >= iDestBeg; --iSignByte)
+							pData[iSignByte] = 0xFFu;
 					}
 				}
 			}
@@ -566,29 +595,101 @@ package struct ChanDecoder {
 	}
 
 
-	/++ Provide access to a buffer containing the given number of items 
+	/++ Provide the next item.  
 	 +
-	 + Consumer can interpret as they wish
+	 + For sub-commutated data, receiving a empty array does not mean that the
+	 + next read will also be empty.  You have to keep reaading for .items() 
+	 + times to get everything.
+	 +
+	 + 
 	 +/
-	ubyte[] next(){
+	ubyte[] nextItem(){
 
 		if(_curItem >= _items) return [];
 
+		long iBeg = _curItem*(_comps*_bytesEa);
+		long iEnd = iBeg +_comps*_bytesEa;
+
 		// Sub-commutated data might not have a valid item on this read
 		if(_subCom){
-			if(_idVals[ $ > 1 ? _curItem : 0  ] != _subIds[0]){
+
+			if(_idVals[ $ > 1 ? _curItem : 0  ] != _subIds[$-1]){
 				++_curItem;
+				--_ready;
 				return [];
+			}
+			else{
+				// HACK ALERT!
+				// TODO: Remove this code and replace with a considered and
+				//       general handling of split fields!
+				
+				// re-assemble the split field, by finding the provious ID
+				// an then copy this value in to the upper bytes of it and
+				// returning the previous one.
+				if(_subIds.length > 1){
+					
+					assert(_idVals.length > 1);
+					assert(_subIds.length == 2);
+
+					bool bFound = false;
+					for(int iFirstPart = _curItem -1; iFirstPart >= 0; --iFirstPart){
+						if(_idVals[iFirstPart] == _subIds[0]){
+							_reAssemble(  /* slide in first part */
+								_data, 
+								_encoding, /* <-- must be BE or LE type */
+								_bits/8,                      // size of each value
+								iBeg,                         // index of dest bytes
+								iFirstPart*(_comps*_bytesEa), // index of extra bytes
+								_bytesEa                      // size of each slot
+							);
+							bFound = true;
+							break;		
+						}
+					}
+
+					if(!bFound){
+						++_curItem;
+						--_ready;
+						return [];
+					}
+				}
+				// End HACK Alert!
+
+				// Nothing special to do if subcom is one item long
+				// regular iBeg and iEnd above do the job
 			}
 		}
 		
-		ulong uBeg = _curItem*(_comps*_bytesEa);
-		ulong uEnd = uBeg +_comps*_bytesEa;
-
 		_curItem += 1;
 		_ready -= 1;
 
-		return _data[uBeg .. uEnd];
+		return _data[iBeg .. iEnd];
+	}
+
+	// Hacky reassembly of split values 
+	// TODO: Throw this away when general split values are handled.
+	void _reAssemble(
+		ubyte[] pData, EncodingType et, int nPartSz, long iHiSlot, long iLoSlot,
+		int nSlotSz
+	){
+
+		assert((_bits >= 8) && ((_bits % 8) == 0));
+		assert((nPartSz > 0) && (nPartSz < nSlotSz));
+
+		if((et == EncodingType.BE_INT)||(et == EncodingType.BE_UINT)){
+
+			for(int i = 0; i < nPartSz; ++i){  // Shift current high
+				pData[iHiSlot+i] = pData[iHiSlot + nPartSz+i];
+				pData[iHiSlot+nPartSz+i] = pData[iLoSlot+nPartSz+i];
+			}
+		}
+		else{
+			assert((et == EncodingType.LE_INT)||(et == EncodingType.LE_UINT));
+
+			for(int i = 0; i < nPartSz; ++i){
+				pData[iHiSlot+i] = pData[iLoSlot + nPartSz + i];
+			}
+		}
 	}
 
 	/++ Read out data as big endian +/

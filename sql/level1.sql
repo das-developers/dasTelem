@@ -552,7 +552,10 @@ next value.';
 
 comment on column chan_t.bytes is
 'Each channel presents byte-aligned data on its
-output.  This is the number of bytes for each item.';
+output.  This is the number of bytes for each full
+item.  Not that items which are split across 
+multiple sub-comm IDs take more bytes then the 
+number of bits in a single read';
 
 comment on column chan_t.enc is
 'Each channel presents byte-aligned data on its
