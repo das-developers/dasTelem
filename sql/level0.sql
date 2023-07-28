@@ -416,7 +416,7 @@ begin
 	end if;
 
 	select model into sModel from model_t where
-		model_t.instrument = sInst and model_t.model = nModel::smallint;
+		model_t.instrument = sInst and model_t.mid = nModel::smallint;
 	if not found then
 		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
 	end if;
