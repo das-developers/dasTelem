@@ -56,11 +56,13 @@ $(BD):
 test: $(BUILD_BINS)
 	@echo "Dry-Run Test"
 	$(BD)/tis_l0file_import -n -t -y -M cdpu_fm1 test/20230504_160811.ccsds143
+	scripts/tis_l1src_update -c $(BD) $(DASFLEX_GET) $(DASFLEX_WS)
 	
 # Install a small amount of LVPS data to make sure it works
 init: $(BUILD_DINS)
 	@echo "Real LVPS Test"
 	$(BD)/tis_l0file_import -n -y -M cdpu_fm1 test/20230504_160811.ccsds143
+	scripts/dastlm_src_update -c $(DASFLEX_PREFIX)/catalog $(DASFLEX_GET) $(DASFLEX_WS)
 
 clean:
 	rm -f -r $(BD)
