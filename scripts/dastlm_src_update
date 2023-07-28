@@ -103,9 +103,6 @@ import das2
 def pout(thing):
 	sys.stdout.write("%s\n"%str(thing))
 
-g_llDirInfo = None
-g_dMaintainer = None
-
 # ########################################################################## #
 
 def dirInfo(sLocalDir, sDesc):
@@ -507,6 +504,7 @@ def getDas2Src(dReplace):
 
 	lTech = []
 	lSci  = []
+
 	for dContact in dReplace['contacts']:
 		if dContact['type'] == 'maintainer':
 			lTech.append("%s &lt;%s&gt;"%(dContact['name'], dContact['email']))
@@ -537,7 +535,7 @@ def getDas2Src(dReplace):
 	i = 0
 	for sVar in dReplace['data']:
 		dData = dReplace['data']
-		if dData[sVar]['title']: sInfo = dData[sVar]['title']
+		if 'title' in dData[sVar]: sInfo = dData[sVar]['title']
 		else: sInfo = dData[sVar]['label']
 		lOut.append("    data_%02d=\"%s|%s\""%(i, sVar, sInfo))
 		i += 1
@@ -1109,7 +1107,7 @@ def getParamProps(cur, sInst, sDataset=None):
 	lProps = []
 
 	if sDataset:
-		sQuery = "select param,pname,pval from pprop_t where instrument = '%s';"%sInst
+		sQuery = "select param,pname,pval from pprop_t where instrument = '%s'"%sInst
 		sQuery += " and dataset = '%s'"%sDataset;
 	else:
 		sQuery = "select param,pname,pval from pprop_t where instrument = '%s';"%sInst
@@ -1323,11 +1321,10 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 	sLabel = None
 	sInfo = None
 	for lProp in llProps:
-		if lProp[1] == 'label':
-			sLabel = lProp[2]
-		if lProp[1] == 'info':
-			sInfo = lProp[2]
-
+		if lProp[0] == 'label':
+			sLabel = lProp[1]
+		if lProp[0] == 'info':
+			sInfo = lProp[1]
 	
 	if sLabel == None:
 		pout(
@@ -1338,6 +1335,7 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 
 	dRep['streamTitle'] = sLabel
 	if sInfo: dRep['streamDesc'] = sInfo
+	else: dRep['streamDesc'] = sLabel
 
 	# CDPU, SatSim-1, LVPS
 	dRep['description'] = "%s %s: %s %s"%(
@@ -1352,8 +1350,8 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 
 	(dLabels, dInfo) = getParamProps(cur, sInst, sDataset)
 
-	sQuery = "select param, defout, from param_t where instrument = "+\
-		"'%s' and dataset = '%s'"%(sInst, sDataset)
+	sQuery = "select param, defout from param_t where instrument = "+\
+		"'%s' and dataset = '%s';"%(sInst, sDataset)
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llChan = cur.fetchall()

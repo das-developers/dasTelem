@@ -307,7 +307,7 @@ int main(string[] argv){
 		return writeException!DASVER(StreamExc.Query, ex.toString());
 	}
 
-	size_t uPktsIn = 0;
+	size_t uPktsOut = 0;
 
 	// Build a codec definition using the database as an input source
 	// (Though not applicable here, simpiler codecs might be defined from 
@@ -338,12 +338,15 @@ int main(string[] argv){
 	ubyte[] data; // del-me once codec compiles
 	try{
 		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-			.tee!(_ => uPktsIn++)
 			.streamCodec!(DASVER)(conf, bQuicklook, bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+			.tee!(_ => uPktsOut++)
 			.flushBinWriter();
 	}
 	catch(Exception ex){
+		if(uPktsOut == 0)
+			writeStreamHeader!DASVER();
+
 		return writeException!DASVER(StreamExc.Server, ex.toString() /*ex.msg*/);
 	}
 
@@ -352,10 +355,10 @@ int main(string[] argv){
 	// a notification that here are new data, read as many as we can.  Again
 	// recording the high-water mark.
 
-	if(uPktsIn == 0)
+	if(uPktsOut == 0)
 		writeException!DASVER(StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd));
 	else
-		infof("%u packets processed for range %s to %s", uPktsIn, sBeg, sEnd);
+		infof("%u packets output for range %s to %s", uPktsOut, sBeg, sEnd);
 
 	return 0;
 }
