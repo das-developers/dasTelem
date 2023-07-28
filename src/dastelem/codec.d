@@ -18,7 +18,7 @@ import std.typecons:  tuple, Tuple;
 
 import das2.log:      debugf, warnf, errorf;
 import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
-                      writeStreamHdr, ProdException, StreamExc;
+                      writeStreamHeader, ProdException, StreamExc;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
@@ -214,7 +214,7 @@ private:
 			}
 		}
 
-		writeStreamHdr!SF(_outBuf, pProp);
+		writeStreamHeader!SF(_outBuf, pProp);
 
 		if(bAllHdrs){
 			foreach(ref codec; _dsCodecs){
