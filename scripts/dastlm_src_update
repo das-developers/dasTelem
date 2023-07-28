@@ -250,7 +250,7 @@ def getInternalL0(dRep):
 				"label": "ccsds reader", "title": "Raw upstream data reader",
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
-					"%(invoke)s dastlm_l0db_ccsds #[read.apids#-a @#] "%dRep,
+					"%(invoke)s dastlm_l0db_reader #[read.apids#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
