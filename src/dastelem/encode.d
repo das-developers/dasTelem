@@ -51,10 +51,10 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 		case "BEuint": 
 		case "LEuint":
 		switch(uLen){
-			case 1: return format!"%d"(byte.max);
-			case 2: return format!"%d"(short.max);
-			case 4: return format!"%d"(int.max);
-			case 8: return format!"%d"(long.max);
+			case 1: return format!"%d"(ubyte.max);
+			case 2: return format!"%d"(ushort.max);
+			case 4: return format!"%d"(uint.max);
+			case 8: return format!"%d"(ulong.max);
 			default: break;
 		}
 		break;
