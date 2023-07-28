@@ -428,9 +428,9 @@ struct Lv0DbReader
 				_row.segno = NOT_SEGMENTED;
 
 			if(!aTbl[0][2].isNull)
-				_row.crc = -1;
-			else
 				_row.crc = aTbl[0][2].as!int;
+			else
+				_row.crc = -1;
 
 			auto src = aTbl[0][3].as!PGbytea;
 			src.copy(_row.pkt.data[]);
