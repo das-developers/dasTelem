@@ -85,7 +85,7 @@ int main(string[] aArgs)
 	fOut.write("\"Instrument\",\"ModelID\",\"ModelToken\",\"Name\",\"Description\"\r\n");
 
 	p.sqlCommand = "select 
-		instrument, mid, mtoken, label, title 
+		instrument, mid, model, label, info 
 	from model_t order by
 		instrument, mid;";
 
