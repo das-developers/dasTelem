@@ -15,6 +15,8 @@ BINS=dastlm_l0db_meta dastlm_l0db_reader dastlm_l1db_reader dastlm_l1db_reader2 
 
 BUILD_BINS=$(patsubst %, $(BD)/%, $(BINS))
 INST_BINS=$(patsubst %, $(INST_NAT_BIN)/%, $(BINS))
+PY_SCRIPTS=dastlm_src_update
+INST_SCRIPTS=$(patsubst %, $(INST_NAT_BIN)/%, $(PY_SCRIPTS))
 
 # ########################################################################## #
 # Pattern Rules
@@ -22,8 +24,8 @@ INST_BINS=$(patsubst %, $(INST_NAT_BIN)/%, $(BINS))
 $(INST_NAT_BIN)/%:$(BD)/%
 	install -D -m 775 $< $@
 
-$(INST_NAT_BIN)/%.sh:scripts/%.sh
-	install -D -m 775 $< $@	
+$(INST_NAT_BIN)/%:scripts/%
+	install -D -m 775 $< $@
 
 $(BD)/%:scripts/%.d
 	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single $<
@@ -39,7 +41,7 @@ $(BD)/%2:scripts/%.d
 # ########################################################################## #
 # Explicit Rules
 
-.PHONY: test
+.PHONY: test vars install test clean
 
 build: $(BD) $(BUILD_BINS)
 
@@ -47,7 +49,7 @@ vars:
 	echo "$(PROGS)"
 	echo "$(INST_BINS)"
 
-install: $(INST_BINS)
+install: $(INST_BINS) $(INST_SCRIPTS)
 
 $(BD):
 	@if [ ! -e "$(BD)" ]; then mkdir $(BD); fi

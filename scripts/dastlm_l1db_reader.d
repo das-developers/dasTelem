@@ -117,7 +117,7 @@ int main(string[] argv){
 
 		// footer
 		"SEE ALSO\v
-		tis_l0db_ccsds - Stream CCSDS packets from the database\v
+		dastlm_l0db_reader - Stream Level 0 packets from the database\v
 		AUTHOR\v
 		Chris Piker <chris-piker@uiowa.edu>", 
 

@@ -42,7 +42,7 @@ g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@u
 #   |  |     |
 #   |  |     +- ET-2    Engineering Tesseract #2, Stream Catalog
 #   |  |        |
-#   |  |        +- [Merged]     All stream types merged
+#   |  |        +- [Merged]     All datasets in a merged stream
 #   |  |        +- [HSK]        Housekeeping raw values
 #   |  |        +- [MDC_Burst]  128 Hz DC Magnetometor values
 #   |  |        +- [MDC_Survey]   8 Hz DC Magnetometor values
@@ -54,7 +54,7 @@ g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@u
 #   |        |
 #   |        +- ET-2    Engineering Tesseract #2, Stream Catalog
 #   |           |
-#   |           +- [Merged]     All stream types merged
+#   |           +- [Merged]     All datasets in a merged stream
 #   |           +- [HSK]        Housekeeping calibrated values
 #   |           +- [MDC_Burst]  128 Hz DC Magnetometor values in nT
 #   |           +- [MDC_Survey]   8 Hz DC Magnetometor values in nT
@@ -72,7 +72,7 @@ g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@u
 #      |  |
 #      |  +- MAGIC      FM Instrument Stream Catalog
 #      |     |
-#      |     +- [Merged] All stream types merged
+#      |     +- [Merged] All datasets in a merged stream
 #      |     +- [HSK]    Housekeeping raw values
 #      |     +- [MDC_Burst]  128 Hz DC Magnetometor values
 #      |     +- [MDC_Survey]   8 Hz DC Magnetometor values
@@ -82,7 +82,7 @@ g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@u
 #         |
 #         +- MAGIC      FM Instrument Stream catalog
 #            |
-#            +- [Merged]     All stream types merged
+#            +- [Merged]     All datasets merged in one stream
 #            +- [HSK]        Housekeeping calibrated values
 #            +- [MDC_Burst]  128 Hz DC Magnetometor values in nT
 #            +- [MDC_Survey]   8 Hz DC Magnetometor values in nT
@@ -232,10 +232,7 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 
 def getInternalL0(dRep):
 	"""
-	If dRep below has the 'stream' member, then output is locked to a single
-	stream type, otherwise a full heterogenouos stream is transmitted.
-
-	CCSDS output has no concept of a stream.
+	CCSDS output has no concept of a dataset.
 
 	Args:
 		dRep (dict): Replacement strings dictionary
@@ -256,7 +253,7 @@ def getInternalL0(dRep):
 				"label": "ccsds reader", "title": "Raw upstream data reader",
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
-					"%(invoke)s tis_l0db_ccsds #[read.apids#-a @#] "%dRep,
+					"%(invoke)s dastlm_l0db_ccsds #[read.apids#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
@@ -440,9 +437,9 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 
 def getInternalMerged(dRep):
 	"""
-	For the merged stream, only das3 is supported since it would wig-out das2
-	clients.  Also, L0 streams are always merged, so this internal definition
-	is only useful for L0 and QL data
+	For the merged stream of all instrument datasets, only das3 is supported
+	since it would wig-out das2 clients.  Also, L0 streams are always merged,
+	so this internal definition is only useful for L0 and QL data
 
 	Args:
 		dRep (dict): Replacement strings dictionary
@@ -480,7 +477,7 @@ def getInternalMerged(dRep):
 				"label": "das3 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
-					"%(invoke)s tis_l1db_das %(_quicklook)s #[read.apids#-a @#] "%dRep,
+					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apids#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				],
@@ -742,13 +739,13 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 
 def getInternalStream(dRep):
 	"""
-	Output an internal definition for single stream L1 or QL data
+	Output an internal definition for single dataset L1 or QL data
 
 	Args:
 		dRep (dict): Replacement strings dictionary
 	"""
 	
-	dRep['_streamOpt'] = '-S %s'%dRep['stream']
+	dRep['_datasetOpt'] = '-D %s'%dRep['dataset']
 
 	if dRep['isQuicklook']:
 		dRep['_quicklook'] = '-q'
@@ -759,7 +756,7 @@ def getInternalStream(dRep):
 
 	sPrefix = 'tr-pre_%s_%s-%s_%s'%(
 		sLevel, dRep['instrument'].lower(), dRep['model'].lower(),
-		dRep['stream'].lower().replace('_','-')
+		dRep['dataset'].lower().replace('_','-')
 	)
 
 	sReadChans = ""
@@ -802,7 +799,7 @@ def getInternalStream(dRep):
 				"label": "das2 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "2"},
 				"template": [
-					"%(invoke)s tis_l1db_das2 %(_quicklook)s %(_streamOpt)s "%dRep,
+					"%(invoke)s dastlm_l1db_reader2 %(_quicklook)s %(_datasetOpt)s "%dRep,
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -817,7 +814,7 @@ def getInternalStream(dRep):
 				"label": "das3 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
-					"%(invoke)s tis_l1db_das %(_quicklook)s %(_streamOpt)s "%dRep,
+					"%(invoke)s dastlm_l1db_reader %(_quicklook)s %(_datasetOpt)s "%dRep,
 					"#[read.apids#-a @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
@@ -1003,7 +1000,7 @@ def addQueryRange(lValid, dRep):
 def addInstInfo(conn, sInst, dRep):
 	cur = conn.cursor()
 	# Get information about this instrument DB
-	sQuery = "select instrument, title, institution, tech_name, tech_email,"+\
+	sQuery = "select instrument, label, institution, tech_name, tech_email,"+\
 		"sci_name, sci_email from inst_t where instrument = '%s';"%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
@@ -1024,8 +1021,8 @@ def addModelInfo(conn, sInst, sModel, dRep):
 	cur = conn.cursor()
 
 	# Get information about this model from the DB
-	sQuery = "select label, title from model_t where instrument = "+\
-		"'%s' and mtoken = '%s';"%(sInst, sModel.lower())
+	sQuery = "select label, label from model_t where instrument = "+\
+		"'%s' and model = '%s';"%(sInst, sModel.lower())
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llMod = cur.fetchall()
@@ -1045,7 +1042,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 		opts (object): Any object with .sServerUrl, .sInvoke, and .sCatDir members
 		sInst (str):   The name of the instrument: 'ACE', 'ACI', ... etc.
 		sModel (str):  The name of the model:  'em1', 'ss2', ... etc.
-		lValid (list,int): The current tt2000 range of valid data for this stream
+		lValid (list,int): The current tt2000 range of valid data for this dataset
 
 	Returns: (None)
 
@@ -1069,7 +1066,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	addModelInfo(conn, sInst, sModel, dRep)
 
 	# Now that we have the model name we can create the directory names
-	dRep['caseId'] = "%s/L0/%s/%s"%(g_sRoot, sInst, dRep['modelLabel'])
+	dRep['caseId'] = "%s/L0/%s/%s"%(g_sPreflight, sInst, dRep['modelLabel'])
 	dRep['lowerId'] = dRep['caseId'].lower()
 
 	# CDPU, SatSim-1, LVPS
@@ -1077,7 +1074,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	dRep['label']  = dRep['modelLabel']
 
 	# Get the AppID filters
-	sQuery = "select apid,title from apid_t where instrument = '%s';"%sInst
+	sQuery = "select apid,label from apid_t where instrument = '%s';"%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
@@ -1103,6 +1100,31 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	sInternFile = pjoin(sDir, 'internal.json')
 	dInternal = getInternalL0(dRep)
 	writeJsonFile(sInternFile, dInternal)
+
+# ########################################################################## #
+
+def getParamProps(cur, sInst, sDataset=None):
+	""" The get label and info for parameters in an instrument, and
+	optionally for just one dataset"""
+	lProps = []
+
+	if sDataset:
+		sQuery = "select param,pname,pval from pprop_t where instrument = '%s';"%sInst
+		sQuery += " and dataset = '%s'"%sDataset;
+	else:
+		sQuery = "select param,pname,pval from pprop_t where instrument = '%s';"%sInst
+	pout("QUERY: %s"%sQuery)
+	cur.execute(sQuery)
+	llProps = cur.fetchall()
+	dLabels = {}
+	dInfo = {}
+	for lProp in llProps:
+		if lProp[1] == 'label':
+			dLabels[lProp[0].lower()] = lProp[2]
+		if lProp[1] == 'info':
+			dInfo[lProp[0].lower()] = lProp[2]
+
+	return (dLabels, dInfo)
 
 
 # ########################################################################## #
@@ -1140,24 +1162,30 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 	dRep['label']  = "Merged"
 
 	# Add extra data filters for this output type (aka reader.data), we have to
-	# get the filters for ALL the different stream types.  The only reason to do
+	# get the filters for ALL the different dataset types.  The only reason to do
 	# this is so all the different data types can be mentioned AND enabled.  So
 	# no PARAMS
+
+	(dLabels, dInfo) = getParamProps(cur, sInst)
+
 	dRep['data'] = {}
-	sQuery = "select dataset,param,label,description from param_t where instrument = "+\
-		"'%s'"%sInst
+	sQuery = "select dataset,param from param_t where instrument = "+\
+		"'%s' and not coord; "%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llChan = cur.fetchall()
 	if len(llChan) > 0:
 		for lChan in llChan:
-			dRep['data'][lChan[0].lower()] = {
-				'enabled':True, 'flag':lChan[1].lower(), 'label':lChan[2].replace('_',' '),
-				'title':lChan[3]
-			}
+			sChan = lChan[1].lower()
+			dRep['data'][sChan] = {'enabled':True, 'flag':lChan[1].lower()}
+			if sChan in dLabels:
+				dRep['data'][sChan]['label'] = dLabels[sChan].replace('_',' ');
+
+			if sChan in dInfo:
+				dRep['data'][sChan]['title'] = dInfo[sChan];
 
 	# Get the AppID filters for dasfex sources 
-	sQuery = "select apid,title from apid_t where instrument = '%s';"%sInst
+	sQuery = "select apid,label from apid_t where instrument = '%s';"%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
@@ -1172,7 +1200,7 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 
 	cur.close()
 
-	# Don't bother with das2 because a merged stream would freak out legacy clients
+	# Don't bother with das2 because a merged dataset stream would freak out legacy clients
 
 	sDas3File = pjoin(sDir, 'flex.json')
 	dDas3Data = getFlexPubMerged(dRep, 'HttpStreamSrc')
@@ -1222,7 +1250,7 @@ def xformToDatasets(conn, dRngByApid):
 		nApid = lRow[0]
 		sDataset = lRow[1]
 
-		# Push APID based data range to all streams provided by this APID
+		# Push APID based data range to all datasets provided by this APID
 		lRng = dRngByApid[nApid]
 		if sDataset in dDatasets:
 			lOldRng = dDatasets[sDataset]
@@ -1239,21 +1267,21 @@ def xformToDatasets(conn, dRngByApid):
 
 # ########################################################################## #
 
-def makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, bDoQL):
+def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 	"""Make a das2, das3 (flex), das3rd (flexRT) source set given the inputs
 	Args:
 		opts (object): Any object with .sServerUrl, .sInvoke, and .sCatDir members
 		sInst (str):   The name of the instrument: 'ACE', 'ACI', ... etc.
 		sModel (str):  The name of the model:  'em1', 'ss2', ... etc.
-		sStream (str): The name of the data stream: 'EPD', 'HSK_Analog', ... etc.
-		lValid (list,int): The current tt2000 range of valid data for this stream
+		sDataset (str): The name of the dataset: 'EPD', 'HSK_Analog', ... etc.
+		lValid (list,int): The current tt2000 range of valid data for this dataset
 		bQL (bool):    Add the "calibrate" toggle switch to get Quicklook data
 
 	Returns (bool): True if successful
 
 	Side Effects:
 		Creates a set of 4 files on the file system: 
-			preflight/[l1|ql]/sInst/sModel/sStream/
+			preflight/[l1|ql]/sInst/sModel/sDataset/
 		  	|
 		  	+-- das2.d2t:      public das2 catalog entry for legacy clients
 		  	+-- flex.json:     public dasflex catalog entry for new clients
@@ -1265,7 +1293,7 @@ def makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, bDoQL):
 
 	dRep = {
 		'server':opts.sServerUrl, 'ws_server':opts.sSocketUrl, 'invoke':opts.sInvoke,
-		'instrument':sInst, 'model':sModel, 'stream':sStream, 'isQuicklook': bDoQL
+		'instrument':sInst, 'model':sModel, 'dataset':sDataset, 'isQuicklook': bDoQL
 	}
 
 	addQueryRange(lValid, dRep)
@@ -1279,49 +1307,67 @@ def makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, bDoQL):
 		sLevel = 'QL'
 		sLongLvl = 'Quick-look'
 	dRep['caseId'] = "%s/%s/%s/%s/%s"%(
-		g_sPreflight, sLevel, sInst, dRep['modelLabel'], sStream
+		g_sPreflight, sLevel, sInst, dRep['modelLabel'], sDataset
 	)
 	dRep['lowerId'] = dRep['caseId'].lower()
 
-	# Get information about this stream type from the DB
-	sQuery = "select label,description from dataset_t where instrument ="+\
-		" '%s' and dataset = '%s';"%(sInst, sStream)
-	
+	# Get information about this dataset type from the DB
+
+	lProps = []
+	sQuery = "select pname,pval from dprop_t where instrument = '%s' "%sInst +\
+	         "and dataset = '%s';"%sDataset
+
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
-	llStream = cur.fetchall()
-	if len(llStream) == 0:
+	llProps = cur.fetchall()
+	sLabel = None
+	sInfo = None
+	for lProp in llProps:
+		if lProp[1] == 'label':
+			sLabel = lProp[2]
+		if lProp[1] == 'info':
+			sInfo = lProp[2]
+
+	
+	if sLabel == None:
 		pout(
 			"ERROR: Cannot make source for instrument = %s and dataset = %s"%(
-			sInst, sStream) + "  No corresponding stream definition in dataset_t."
+			sInst, sDataset) + "  No corresponding dataset label in dprop_t"
 		)
 		return False
 
-	dRep['streamTitle'] = llStream[0][0]
-	dRep['streamDesc'] = llStream[0][1]
+	dRep['streamTitle'] = sLabel
+	if sInfo: dRep['streamDesc'] = sInfo
 
 	# CDPU, SatSim-1, LVPS
 	dRep['description'] = "%s %s: %s %s"%(
 		sInst, dRep['modelLabel'], dRep['streamTitle'], sLongLvl
 	)
-	dRep['label']  = sStream.replace('_','-')
+	dRep['label']  = sDataset.replace('_','-')
 	dRep['title']  = dRep['streamTitle']
 
 	# Add extra data filters for this output type (aka reader.data)
 	dRep['data'] = {}
 	dRep['params'] = []
 
-	sQuery = "select param, defout, label, description from param_t where instrument = "+\
-		"'%s' and dataset = '%s'"%(sInst, sStream)
+	(dLabels, dInfo) = getParamProps(cur, sInst, sDataset)
+
+	sQuery = "select param, defout, from param_t where instrument = "+\
+		"'%s' and dataset = '%s'"%(sInst, sDataset)
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llChan = cur.fetchall()
 	if len(llChan) > 0:
 		for lChan in llChan:
-			sLabel = lChan[0].replace('_',' ')
-			dRep['data'][lChan[0].lower()] = {
-				'enabled':lChan[1], 'flag':lChan[0].lower(), 'label':sLabel,'title':lChan[2]
+			sChan = lChan[0]
+			if sChan in dLabels: sLabel = dLabels[sChan]
+			else:                sLabel = lChan[0].replace('_',' ')
+
+			dRep['data'][sChan.lower()] = {
+				'enabled':lChan[1], 'flag':sChan.lower(), 'label':sLabel
 			}
+			if sChan in dInfo:
+				dRep['data'][sChan.lower()]['title'] = sInfo
 
 			if not lChan[1]:
 				# If the channel is not on by default, add a parameter to enable it
@@ -1331,10 +1377,10 @@ def makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, bDoQL):
 
 	# Get the AppID filters for dasfex sources, das2 doesn't have this opiton
 	# since the one params item is devoted to the channel selection
-	sQuery = "select distinct chan_t.apid,apid_t.title "+\
+	sQuery = "select distinct chan_t.apid,apid_t.label "+\
 	         "from chan_t join apid_t using(apid) "+\
 	         "where chan_t.instrument = '%s' and dataset ilike '%s';"%(
-		sInst, sStream
+		sInst, sDataset
 	)
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
@@ -1378,9 +1424,12 @@ def main(argv):
 		description="""Tracers preflight data source and range maintenance utility""",
 	)
 
+	sDef = "postgresql://tlm_ro@localhost/dastelem"
+	if os.environ['DASTELEM']: sDef = os.environ['DASTELEM']
 	psr.add_argument(
-		'-H', '--Host', default="localhost", metavar="NAME", dest='sHost',
-		help='Provide the database host machine name, defaults to localhost.'
+		'-d', '--database', default=sDef, metavar="DB_CONN", dest='sDbConn',
+		help="Provide the PostgreSQL connection string, defaults to '%s'"%sDef +\
+		" for your current environment."
 	)
 	
 	sDef = None
@@ -1427,20 +1476,13 @@ def main(argv):
 		"catalog directory on your system is probably: %s."%sHint
 	)
 
-	[
-	["Preflight",  "TRACERS Instrument suite (TIS), Integration and Test"],
-]
-
-g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@uiowa.edu'}
-
-
 	opts = psr.parse_args()
 	opts.sServerUrl = opts.sHttpGet
 	opts.sSocketUrl = opts.sWsGet
 
-	conn = psycopg2.connect(host=opts.sHost, dbname='tracers_tlm', user="soc_reader")
+	conn = psycopg2.connect(opts.sDbConn)
 
-	# Check to see which streams have any calibratable parameters, make quicklook
+	# Check to see which datasets have any calibratable parameters, make quicklook
 	# items for them
 	lHasQL = qlStreams(conn)
 
@@ -1483,17 +1525,17 @@ g_dMaintainer = {'type':'maintainer','name':'Chris Piker','email':'chris-piker@u
 					makeAllSrc(opts, conn, sInst, sModel, maxRange(dRngByApid), True)
 					break;
 
-			# L1 & QL by stream type
+			# L1 & QL by dataset type
 			dRngByStream = xformToDatasets(conn, dRngByApid)
 			
 			#print(dRngByStream)
-			for sStream in dRngByStream:
-				lValid = dRngByStream[sStream]
-				makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, False)
+			for sDataset in dRngByStream:
+				lValid = dRngByStream[sDataset]
+				makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, False)
 
-				if ((sInst, sModel, sStream) in lHasQL) or \
-				   ((sInst, None, sStream) in lHasQL):
-					makeStreamSrc(opts, conn, sInst, sModel, sStream, lValid, True)
+				if ((sInst, sModel, sDataset) in lHasQL) or \
+				   ((sInst, None, sDataset) in lHasQL):
+					makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, True)
 
 	
 	# TODO: Flight data categories
