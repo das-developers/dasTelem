@@ -68,7 +68,8 @@ begin
 			instrument = NEW.instrument and dataset = NEW.dataset and
 			param = NEW.param and use = NEW.use;
 		if not found then
-			raise exception 'Corresponding parameter not found for calibration';
+			raise exception 'Corresponding variable %, %, %, % not found for calibration',
+			NEW.instrument, NEW.dataset, NEW.param, NEW.use;
 		end if;
 
 		nNewComp = array_length(NEW.caldata, 1);
