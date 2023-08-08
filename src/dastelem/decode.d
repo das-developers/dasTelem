@@ -53,7 +53,7 @@ package struct ChanDecoder {
 	bool _isSeq;             // True if this is a sequence
 	RefType _refType;        // Special reference values
 	long[MAX_COMP] _refVal;  // The reference value
-	long[MAX_COMP] _incVal;  // the increment amount
+	double[MAX_COMP] _incVal;  // the increment amount (can be non integer)
 
 	// Packet data channels
 	int _bits;               // Size of each item
@@ -129,7 +129,9 @@ package struct ChanDecoder {
 				)(_items, _name));
 
 			string[] pRef = jvChan["seqbeg"].jval!(string[]);
-			string[] pInc = jvChan["seqinc"].jval!(string[]);
+			string[] pInc;
+			if("seqinc" in jvChan)
+				pInc = jvChan["seqinc"].jval!(string[]);
 
 			_comps = to!int(pRef.length);
 
@@ -180,8 +182,13 @@ package struct ChanDecoder {
 
 				// Allow sequence increments to have underscores in the 
 				// values, similar to 7_000_000.
-				string sTmp = pInc[i].replace("_","");
-				_incVal[i] = to!long(sTmp);  // convert & save the increment
+				if(pInc.length > i){
+					string sTmp = pInc[i].replace("_","");
+					_incVal[i] = to!double(sTmp);  // convert & save the increment
+				}
+				else{
+					_incVal[i] = 0.0;
+				}
 			}
 		}
 
@@ -440,7 +447,7 @@ package struct ChanDecoder {
 			foreach(j; 0.._comps){
 				size_t uBeg = uBlkLen*i + j*_bytesEa;
 				
-				_data.write!(long,LE)(_refVal[j] + i*_incVal[j], uBeg);
+				_data.write!(long,LE)(_refVal[j] + to!long(i*_incVal[j]), uBeg);
 			}
 		}
 		return _items;

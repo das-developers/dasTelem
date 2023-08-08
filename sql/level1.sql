@@ -688,12 +688,20 @@ declare
 	nApid int;
 begin
 	nApid = xApid::int;
-	insert into chan_t (
-		apid, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
-	) values (
-		nApid, sInst, sDs, sParam, nItems, true, array['pkttime'], array[sIncrement],
-		nBytes, sEnc
-	);
+	if sIncrement is null then 
+		insert into chan_t (
+			apid, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
+		) values (
+			nApid, sInst, sDs, sParam, nItems, true, array['pkttime'], null, nBytes, sEnc
+		);
+	else
+		insert into chan_t (
+			apid, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
+		) values (
+			nApid, sInst, sDs, sParam, nItems, true, array['pkttime'], array[sIncrement],
+			nBytes, sEnc
+		);
+	end if;	
 end
 $do$ language plpgsql;
 

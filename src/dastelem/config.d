@@ -495,7 +495,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// Handle sequence channels
 		if(mChan["isseq"].as!bool){
 			jvChan["seqbeg"] = mChan["seqbeg"].as!(string[]);
-			jvChan["seqinc"] = mChan["seqinc"].as!(string[]);
+			if(!mChan["seqinc"].isNull())
+				jvChan["seqinc"] = mChan["seqinc"].as!(string[]);
 		}
 		else{
 			// Will at least be a commutated channel, may be a subcom channel
@@ -506,7 +507,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 			
 			//Is subcom?
-			if(!mChan["subcom"].isNull){
+			if(!mChan["subcom"].isNull()){
 				jvChan["subid"] = mChan["subid"].as!(int[]);
 
 				// Note on numids.  If numids == items, then we have to look up a
