@@ -789,6 +789,15 @@ else{
 							// they go in das2 since it has no concept of either a variable group 
 							// or a vector.
 							if("properties" in jvParam){
+
+								// Override the label property so that components are identified
+								foreach(ref jvProp; jvParam["properties"].array){
+									if(jvProp["name"].str == "label"){
+										jvProp["value"] = jvComp["name"].str;
+										break;
+									}
+								}
+						
 								string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
 								if(sProps.length > 0)
 									packet.write(sProps.rep);
