@@ -736,7 +736,7 @@ else{
 				// Slide in our automatically determined fill values, these are always
 				// doubles for das2
 				jvParam["properties"].array ~= [
-					parseJson(format!`{"name":"fill","value":"%s","type":"double"})`(
+					parseJson(format!`{"name":"fill","value":"%s","type":"real"})`(
 						fillValue!(StreamFmt.v22)(jvCent, encCent[0], encCent[1])
 					))
 				];
@@ -949,6 +949,11 @@ ref Property _info2Summary(ref Property p){
 	return p;
 }
 
+ref Property _addAxis(ref Property p, string sAxis){
+	p.name = format!"%s%s%s"(sAxis, p.name[0..1].toUpper(), p.name[1..$]);
+	return p;
+}
+
 string legacyUnits(string sUnits){
 	// TODO:  Work this in with standard calibration info!
 	// 
@@ -971,9 +976,9 @@ string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 	auto rStrings = jvProps
 		.array
 		.map!(jv => Property(jv))
+		.map!(p => _addAxis(p, sAxis))
 		.map!(p => _info2Summary(p))
-		.map!(p => p.toString!(StreamFmt.v22))
-		.map!(s => format!"%s%s%s"(sAxis, s[0..1].toUpper(), s[1..$]));
+		.map!(p => p.toString!(StreamFmt.v22));
 
 	// Short style if few properties
 	if(jvProps.array.length < 3)  
