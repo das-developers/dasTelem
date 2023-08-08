@@ -184,10 +184,13 @@ package struct ChanDecoder {
 				// values, similar to 7_000_000.
 				if(pInc.length > i){
 					string sTmp = pInc[i].replace("_","");
-					_incVal[i] = to!double(sTmp);  // convert & save the increment
+					if(sTmp.length > 0)
+						_incVal[i] = to!double(sTmp);  // convert & save the increment
+					else
+						_incVal[i] = 0.0;	  // the empty string case
 				}
 				else{
-					_incVal[i] = 0.0;
+					_incVal[i] = 0.0;      // the null array case
 				}
 			}
 		}
