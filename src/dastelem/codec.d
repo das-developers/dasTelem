@@ -733,9 +733,10 @@ else{
 				);
 				string sType = legacyEncode(encCent);
 
-				// Slide in our automatically determined fill values
+				// Slide in our automatically determined fill values, these are always
+				// doubles for das2
 				jvParam["properties"].array ~= [
-					parseJson(format!`{"name":"fill","value":"%s"})`(
+					parseJson(format!`{"name":"fill","value":"%s","type":"double"})`(
 						fillValue!(StreamFmt.v22)(jvCent, encCent[0], encCent[1])
 					))
 				];
