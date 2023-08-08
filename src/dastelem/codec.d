@@ -435,7 +435,7 @@ static if(SF == StreamFmt.v30){
 			packet.write("  <properties>\n".rep);
 
 			foreach(ref JsonValue jvProp; jvDs["properties"].array)
-				packet.writef!"%s%s\n"("    ", Property(jvProp).toString!SF());
+				packet.writef!"%s%s\n"("    ", Property(jvProp).toXmlStr!SF());
 
 			packet.write("  </properties>\n".rep);
 		}
@@ -489,7 +489,7 @@ static if(SF == StreamFmt.v30){
 			// Use less space if only one property
 			if(jvParam["properties"].array.length == 1){
 				packet.writef!"    <properties>%s</properties>\n"(
-					Property(jvParam["properties"].array[0]).toString!(StreamFmt.v30)
+					Property(jvParam["properties"].array[0]).toXmlStr!(StreamFmt.v30)
 				);
 			}
 			else{
@@ -497,7 +497,7 @@ static if(SF == StreamFmt.v30){
 				packet.write( 
 					jvParam["properties"].array
 						.map!(jv => Property(jv))
-						.map!(p => p.toString!(StreamFmt.v30))
+						.map!(p => p.toXmlStr!(StreamFmt.v30))
 						.join("\n    ").rep
 				);
 				packet.write("\n    </properties>\n".rep);
@@ -754,7 +754,7 @@ else{
 							packet.writef!"    %s\n"(
 								pYProps
 									.map!(p => _info2Summary(p))
-									.map!(p => p.toString!(StreamFmt.v22))
+									.map!(p => p.toXmlStr!(StreamFmt.v22))
 									.map!(s => format!"y%s%s"(s[0..1].toUpper(), s[1..$]))
 									.join("    \n")
 							);
@@ -765,7 +765,7 @@ else{
 									.array
 									.map!(jv => Property(jv))
 									.map!(p => _info2Summary(p))
-									.map!(p => p.toString!(StreamFmt.v22))
+									.map!(p => p.toXmlStr!(StreamFmt.v22))
 									.map!(s => format!"z%s%s"(s[0..1].toUpper(), s[1..$]))
 									.join("    \n")
 							);
@@ -987,7 +987,7 @@ string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 		.map!(jv => Property(jv))
 		.map!(p => _addAxis(p, sAxis))
 		.map!(p => _info2Summary(p))
-		.map!(p => p.toString!(StreamFmt.v22));
+		.map!(p => p.toXmlStr!(StreamFmt.v22));
 
 	// Short style if few properties
 	if(jvProps.array.length < 3)  
