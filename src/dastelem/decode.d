@@ -554,7 +554,7 @@ package struct ChanDecoder {
 				long iDestEnd = iDestBeg + (bytesEa - 1);
 
 				// Clear the output region, it may have sign bits and other junk
-				pData[iDestBeg .. iDestEnd] = 0u;
+				pData[iDestBeg .. iDestEnd+1] = 0u;
 
 				// Extract bits in each item backwards so that we are automatically
 				// shifted low.

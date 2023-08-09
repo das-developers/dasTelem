@@ -22,6 +22,7 @@ import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
+import dastelem.dtypes: jval;
 
 // TODO: Remove these
 enum MAX_SEGMENTS = 16;
@@ -722,7 +723,12 @@ else{
 		// If the data has a shape of [-1], it goes in Y (unless we have Y center coords, then
 		// it goes in Z).  If it has a shape of [-1, fixed] it goes in y scan.
 		if("data" in jvDs){
-			foreach(sParam; jvDs["data"].object.byKey()){
+
+			// Have to output these according to the Dataset ordering parameter
+			foreach(jvName; jvDs["order"].array){
+				string sParam = jvName.jval!string;
+				if(!(sParam in jvDs["data"]))
+					continue;
 
 				JsonValue jvParam = jvDs["data"][sParam];
 				JsonValue jvCent  = jvDs["data"][sParam]["vars"]["center"];
