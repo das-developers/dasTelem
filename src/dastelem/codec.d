@@ -255,6 +255,9 @@ private:
 	bool    _headerSet;
 	ushort  _pktId;
 
+	enum COORD = true;
+	enum DATA  = false;
+
 	// Only params with packet data matter after the header is constructed.
 	VarEncoder[] _varEncoders;
 
@@ -274,7 +277,7 @@ private:
 			JsonValue jvParam = jvDs["coords"][sParam];
 
 			foreach(sUse; jvParam["vars"].object.byKey())
-				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sParam, sUse]);
+				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sParam, sUse], COORD);
 		}
 
 		if("data" in jvDs){
@@ -283,7 +286,7 @@ private:
 				JsonValue jvParam = jvDs["data"][sParam];
 
 				foreach(sUse; jvParam["vars"].object.byKey())
-					_codecMaybe(jvParam["vars"][sUse], [_name, "data", sParam, sUse]);
+					_codecMaybe(jvParam["vars"][sUse], [_name, "data", sParam, sUse], DATA);
 			}
 		}
 	}
@@ -293,7 +296,7 @@ private:
 	+/
 	public string header(){return cast(string)_pHeader;}
 
-	private void _codecMaybe(ref JsonValue jvVar, string[] pPath)
+	private void _codecMaybe(ref JsonValue jvVar, string[] pPath, bool bCoord)
 	{
 		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
 			return;
@@ -308,7 +311,7 @@ private:
 		// format dependent
 		auto tEnc = valEncode!SF(chanEncode(jvVar, pPath));
 
-		_varEncoders ~= [ VarEncoder(jvVar, sConfPath, tEnc[0], tEnc[1]) ];
+		_varEncoders ~= [ VarEncoder(jvVar, bCoord, sConfPath, tEnc[0], tEnc[1]) ];
 	}
 
 	// Return list of all Level0 IDs I can read something from
@@ -361,6 +364,7 @@ private:
 
 		// Iterate till the number of ready encoders drops to 0
 		PktBuf!(USE_HEAP, SF) packet;
+		int nPktsWritten = 0;
 
 		int nReady = to!int(_varEncoders[0].readyPackets());
 		while(nReady > 0){
@@ -369,6 +373,7 @@ private:
 			packet.tag(TagType.Pd, _pktId);
 
 
+			bool bHasNonFillData = false;
 			foreach(ref var; _varEncoders){
 
 				if(to!int(var.readyPackets()) != nReady){
@@ -399,15 +404,19 @@ private:
 				//  needed and _mkHeader would have to be altered.
 				// 
 				//  For now, just output one channel item per packet 
-				var.encode!SF(packet, 1);
+				if( (var.encode!SF(packet, 1) > 0) && var.isData)
+					bHasNonFillData = true;
 			}
 
-			buf.put(packet.bytes);
+			if(bHasNonFillData){
+				buf.put(packet.bytes);
+				++nPktsWritten;
+			}
 
 			--nReady;
 		}
 
-		return true;
+		return (nPktsWritten > 0);
 	}
 private:
 static if(SF == StreamFmt.v30){
@@ -417,9 +426,6 @@ static if(SF == StreamFmt.v30){
 	////////////////////////////////////////////////////////////////////////////
 
 	void _mkHeader(ref JsonValue jvDs){
-
-		enum COORD = true;  
-		enum DATA  = false;
 
 		PktBuf!(USE_HEAP, SF) packet;
 		packet.tag(TagType.Hx, _pktId);

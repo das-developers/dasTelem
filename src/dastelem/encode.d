@@ -177,9 +177,12 @@ private:
 
 	int _itemsPerPkt = 1;
 
+	bool _isCoord;  // True if var is part of a coordinate parameter
+
 public:
-	this(ref JsonValue jvVar, string sConfPath, string sEnc, ushort uLen)
+	this(ref JsonValue jvVar, bool bCoord, string sConfPath, string sEnc, ushort uLen)
 	{
+		_isCoord = bCoord;
 		_name = sConfPath;
 		_curChan = -1;
 		_encType = encodingType(sEnc);
@@ -236,6 +239,8 @@ public:
 	}
 
 	@property string name(){return _name;}
+
+	@property bool isData(){return !_isCoord;}
 
 	/++ Get the list of Level 0 packet IDs that I understand in some way +/
 	int[] idLevel0()
@@ -306,10 +311,12 @@ public:
 
 	// encode the requested number of component sets to a packet buffer.  Always
 	// write, even if you have to output fill
-	void encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uPackets){
+	// Returns the number of non-fill items written to the output
+	int encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uPackets){
 
 		ubyte[] pSrc;
 		ubyte[] pVal;
+		int nValid = 0;
 		
 		// Should probably do this as a union to save space
 		byte[3]   aByte;
@@ -338,6 +345,7 @@ public:
 
 			if(_bPassThru){
 				packet.write(pSrc);
+				++nValid;
 				continue;
 			}
 
@@ -460,9 +468,11 @@ public:
 				default:
 					goto ENC_FAILED;
 			}
+
+			++nValid;
 		}
 
-		return;
+		return nValid;
 
 		ENC_FAILED: 
 		throw new ProdException(StreamExc.Server, format!(
