@@ -40,7 +40,7 @@ import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
 import std.typecons:  Tuple, tuple;
 
 import das2.log:      loglevel, debugf, infof, errorf;
-import das2.producer: Property, StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
+import das2.producer: StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
                       ProdException, writeStreamHeader, writeException;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
