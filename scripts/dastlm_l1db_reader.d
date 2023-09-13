@@ -19,9 +19,6 @@
 		targetType "executable"
 		versions   "das2"
 	}
-
-	subConfiguration "dpq2" "static"
-	subConfiguration "das2" "spice"
 +/
 
 // A single threaded das2 reader for L0 packets from the tracers telemetry database
@@ -37,7 +34,6 @@ import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, stderr;
 import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
-import std.typecons:  Tuple, tuple;
 
 import das2.log:      loglevel, debugf, infof, errorf;
 import das2.producer: StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
@@ -45,8 +41,8 @@ import das2.producer: StreamFmt, StreamExc, getRdrOpts, flushBinWriter,
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
-import dastelem.dbase: as, rangify, Answer, Connection, QueryParams,
-                       lv0DbReader, isInstrument, apidsByInst, setsByInst;
+import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
+                       checkModel, isInstrument, apidsByInst, setsByInst;
                        
 import dastelem.config: codecConfig;
 import dastelem.codec:  streamCodec;
@@ -84,13 +80,14 @@ int main(string[] argv){
 	bool bAllHdrs = false;
 	bool bPrnConf = false;
 
-	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
+	string DBCONN = "postgresql://tlm_ro@localhost/dastelem";
+	string sDbConn = DBCONN;
 	if("DASTELEM" in environment)
 		sDbConn = environment["DASTELEM"];
 
 	if(! getRdrOpts!DASVER(argv,
 		PROG, // name
-		"Read CCSDS packets from postgresql and write a das "~STREAM_VER~" stream", // summary
+		"Read raw packets from postgresql and write a das "~STREAM_VER~" stream", // summary
 		PROG ~ " [options] INST MODEL BEGIN END", // USAGE
 		// description
 		PROG ~ " opens a connection to the database and reads Level 0 packets for
@@ -116,7 +113,13 @@ int main(string[] argv){
 		",
 
 		// footer
-		"SEE ALSO\v
+		"ENVIRONMENT\v
+		The environment variable DASTELEM is present it provides the default
+		database connection string.  If DASTELEM in not in your environment,
+		the compiled in default
+		is \""~DBCONN~"\".\v
+		\v
+		SEE ALSO\v
 		dastlm_l0db_reader - Stream Level 0 packets from the database\v
 		AUTHOR\v
 		Chris Piker <chris-piker@uiowa.edu>", 
@@ -380,28 +383,6 @@ ushort[] _parseApids(string sApid)
 		a ~= to!ushort(s, 16); // Convert as hex
 	}
 	return a;
-}
-
-/* *************************************************************************** 
- * Check a string to see if it's a valid model for a given instrument.  
- * If so returns the proper case token for the model, otherwise throws.
- */
-Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sModel)
-{
-
-	string _inst  = sInst.toUpper();
-	string _model = sModel.toLower();
-
-	QueryParams p;
-	p.sqlCommand = "select model,mid from model_t where instrument = $1 and model = $2";
-	p.argsVariadic(_inst, _model);
-	immutable Answer mTbl = pConn.execParams(p);
-	if(mTbl.length == 0){
-		throw new Exception(format!"%s is not a recognized %s model."(_model, _inst));
-	}
-	char[3] aRet = _model[0..3];
-	ubyte nRet = (mTbl[0][1].as!ushort).to!ubyte;
-	return tuple!(char[3], ubyte)(aRet, nRet);
 }
 
 /* *************************************************************************** 

@@ -31,7 +31,6 @@ import dastelem.dbase;
 
 int main(string[] pArgs){
 	const string name = "tis_l0db_ccsds";
-	string level = "info";
 	string sLevel = "info";
 	string sStreams;
 	string sApids;

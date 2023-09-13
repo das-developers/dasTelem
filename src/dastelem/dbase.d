@@ -14,6 +14,7 @@ import std.format:    format;
 import std.socket:    Socket, SocketSet;
 import std.stdio:     stderr;
 import std.string:    join, representation, indexOf, split, toLower, toUpper;
+import std.typecons:  Tuple, tuple;
 
 import das2.log:      errorf;
 
@@ -74,6 +75,29 @@ bool isInstrument(ref Connection conn, string sInst)
 	long n = conn.execParams(p)[0][0].as!long;
 	return (n == 1);
 }
+
+/* *************************************************************************** 
+ * Check a string to see if it's a valid model for a given instrument.  
+ * If so returns the proper case token for the model, otherwise throws.
+ */
+Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sModel)
+{
+
+	string _inst  = sInst.toUpper();
+	string _model = sModel.toLower();
+
+	QueryParams p;
+	p.sqlCommand = "select model,mid from model_t where instrument = $1 and model = $2";
+	p.argsVariadic(_inst, _model);
+	immutable Answer mTbl = pConn.execParams(p);
+	if(mTbl.length == 0){
+		throw new Exception(format!"%s is not a recognized %s model."(_model, _inst));
+	}
+	char[3] aRet = _model[0..3];
+	ubyte nRet = (mTbl[0][1].as!ushort).to!ubyte;
+	return tuple!(char[3], ubyte)(aRet, nRet);
+}
+
 
 /* ************************************************************************ */
 /* General Information */
@@ -263,7 +287,7 @@ int listAssemblies(ref Connection pConn /* var name is nuts */)
  +   
  +   ttAfter = A TT2000 time for which the platform configuration is known
  +/
-string _getL0Table(ref Connection conn, ushort uAppId, char[3] aModel){
+string getL0Table(ref Connection conn, ushort uAppId, char[3] aModel){
 	QueryParams p;
 
 	// Convert the model name to an ID in the range of 1-15
@@ -325,7 +349,7 @@ struct Lv0DbReader
 		for(ushort i = 0; i < _validApid; ++i){
 			ushort apid = _aApid[i];
 
-			string sTbl = 	_getL0Table(_cConn, apid, _row.mtok);
+			string sTbl = 	getL0Table(_cConn, apid, _row.mtok);
 			if(sTbl.length > 0) 
 				mTbl[apid] = sTbl;
 		}
@@ -348,7 +372,7 @@ struct Lv0DbReader
 			(mTbl[apid], ttBeg, ttEnd);
 		}
 
-		string sQuery = aSubQueries.join("\nunion\n");
+		string sQuery = aSubQueries.join("\nunion all\n");
 		sQuery ~= " order by tt2k;";
 
 		QueryParams p;
@@ -373,7 +397,7 @@ struct Lv0DbReader
 
 			// TODO: Add platform lookup by date 
 
-			string sTbl = 	_getL0Table(_cConn, apid, _row.mtok);
+			string sTbl = 	getL0Table(_cConn, apid, _row.mtok);
 			if(sTbl.length > 0){
 				_cConn.exec(format!"listen %s;"(sTbl));
 			}
@@ -411,6 +435,10 @@ struct Lv0DbReader
 			immutable(Answer) aTbl = result.getAnswer();
 			if( aTbl.length == 0)
 				return false;
+
+			if( aTbl.length != 1){
+				stderr.writefln("ERROR: More then one row returned!");
+			}
 
 			_row.ttCal = aTbl[0][0].as!long;
 			if(_row.ttCal > _ttHighest){ 
