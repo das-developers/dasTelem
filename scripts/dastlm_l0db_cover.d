@@ -75,18 +75,18 @@ int main(string[] pArgs){
 		// description
 		PROG ~ " opens a connection to the database and reads packet counts
 		per bin of INTERVAL seconds for a given INSTrument MODEL over the
-		time range BEGIN to END. By default output is broken out by Level 0
-		packet ID, though this can be changed using the options below.",
+		time range BEGIN to END. In addition to the total packet count the
+		counts by Level 0 packet ID are provided as well.",
 
 		// footer
 		"ENVIRONMENT\v
 		The environment variable DASTELEM is present it provides the default
-		database connection string.  If DASTELEM in not in your environment,
-		the compiled in default
-		is \""~DBCONN~"\".\v
+		database connection string.  If DASTELEM is not in your environment,
+		the compiled in default is \""~DBCONN~"\".\v
 		\v
 		SEE ALSO\v
 		dastlm_l0db_reader - Stream Level 0 packets from the database\v
+		\v
 		AUTHOR\v
 		Chris Piker <chris-piker@uiowa.edu>",
 
@@ -129,7 +129,7 @@ int main(string[] pArgs){
 
 	string sInst = pArgs[1].toUpper();
 	string sModel = pArgs[2].toLower();
-	string sIntr = pArgs[3];
+	string sInter = pArgs[3];
 	string sBeg = pArgs[4];
 	string sEnd = pArgs[5];
 	long ttBeg, ttEnd;
@@ -158,25 +158,30 @@ int main(string[] pArgs){
 	// For now this depends on all packet times being TT2K
 	// TODO: Generalize to not TT2K DB storage in order to handle planetary 
 	//       missions what use Solar System Barycenter times.
-	if( sInst.to!float < 1.0){
+	if( sInter.to!float < 1.0){
 		return writeException!DASVER(StreamExc.Query, 
 			"Coverage bins must be at least 1 second long"
 		);
 	}
 
-	long nBinLen = cast(int)(sInst.to!float) * 1_000_000_000L;
+	long nBinLen = cast(int)(sInter.to!float) * 1_000_000_000L;
 	long nBinHalf = nBinLen / 2; //<--sane truncation, not python3 type change insanity
 
 	// The number of nano seconds to subtract from  a post 2017-01-01 leap-second time
 	// to get to the beginning of a even minute for nice bin boundaries
-	immutable long nTt2k2017EvenMin = 9184000000L;  
+	immutable long nEvenMinute = 9184000000L;  
 
 	// Construct the query over all APIDs
-	string[] pCols = ["center"];
-	string[] pSum = []; 
-	string[] pSubQuery = [];
-	short[] pPktIds = [];
-	string[] pInfo = [];
+	string[] pCols; // The apid columns to select. 
+	string   sColJoin = ", ";
+	string[] pSum;  // The sum column, 
+	string   sSumJoin = " + ";
+	string[] pWith; // The sub queries in the with section
+	string   sWithJoin = ",\n  ";
+	string[] pJoin; // The full join section
+	string   sJoinJoin = " ";
+	short[]  pPktIds;
+	string[] pInfo;
 
 	QueryParams p;
 	p.sqlCommand = "select apid,label from apid_t where instrument = $1 order by apid";
@@ -184,36 +189,39 @@ int main(string[] pArgs){
 	immutable Answer mApid = pConn.execParams(p);
 	foreach(row; mApid.rangify()){
 		short nPktId = row["apid"].as!short;  // database doesn't have unsigned types :-(
-		pInfo ~= row["label"].as!string;
-		pPktIds ~= nPktId;
 		string sL0Tbl = getL0Table(pConn, nPktId, aModel);
+
 		if(sL0Tbl.length == 0) continue;
 
+		pInfo ~= row["label"].as!string;
+		pPktIds ~= nPktId;
 		pCols ~= format!"coalesce(x%03x, 0) as num_x%03x"(nPktId, nPktId);
 		pSum ~= format!"coalesce(x%03x, 0)"(nPktId);
 
-		pSubQuery ~= format!("
-  (
+		pWith ~= format!(
+"  x%03x_t as (
     select   ((tt2k-%d)/%d)*%d + %d + %d as center, count(*) as x%03x
-    from     l0mag_fm1_x%03x_t
+    from     %s
+    where    tt2k >= %d and tt2k < %d
     group by (tt2k-%d)/%d
-  ) x%03x_t
-"     )(nTt2k2017EvenMin, nBinLen, nBinLen, nTt2k2017EvenMin, nBinHalf, 
-        nPktId, nPktId, nTt2k2017EvenMin, nBinLen, nPktId
+  )"  
+		)(
+			nPktId, nEvenMinute, nBinLen, nBinLen, nEvenMinute, nBinHalf, nPktId,
+			sL0Tbl, 
+			ttBeg, ttEnd, 
+			nEvenMinute, nBinLen
       );
+
+		pJoin ~= (pJoin.length == 0 ? format!"x%03x_t"(nPktId) : 
+			format!"full join x%03x_t using(center)"(nPktId)
+		);
 	}
 
-	if(mApid.length == 0){
+	if(pPktIds.length == 0){
 		return writeException!DASVER(StreamExc.NoData, format!(
 			"No Level 0 packets found for %s - %s data from %s to %s"
 			)(sInst, sModel, sBeg, sEnd)
 		);
-	}
-
-	string sOpen = "";
-	string sClose = "";
-	if(mApid.length > 1){
-		sOpen = "("; sClose = ")";
 	}
 
 	// Send the packet header
@@ -221,14 +229,16 @@ int main(string[] pArgs){
 
 	// Finish the query string, and send the packet header
 	string sQuery = format!(
-"select %s as total, %s
-from %s 
-  %s 
-%s where 
-  center >= %d and center < %d order by center;
+"with
+  %s
+select 
+  center, %s as total, %s
+from
+  %s
+order by center;
 "	)(
-		pSum.join(" + "), pCols.join(", "), sOpen, pSubQuery.join("full outer join"),
-		sClose, ttBeg, ttEnd
+		pWith.join(sWithJoin), pSum.join(sSumJoin), pCols.join(sColJoin), 
+		pJoin.join(sJoinJoin)
 	);
 
 	int nPkts = 0;
@@ -256,24 +266,31 @@ from %s
 			packet.tag(TagType.Pd, 1);   // Format and send data
 
 			static if (DASVER == StreamFmt.v30){
-				packet.write(row["center"].as!long);
-				packet.write(row["total"].as!int);
+				packet.write(to!int(row["center"].as!long));
+				packet.write(to!int(row["total"].as!long));
 				foreach(i; 2..row.length)
-					packet.write(row[i].as!int);
+					packet.write(to!int(row[i].as!long));
 			}
 			else{
 				double fTime = UNIT_US2000.convert(
 					to!double(row["center"].as!long), UNIT_TT2000
 				);
 				packet.write(fTime);
-				packet.write( to!float(row["total"].as!int) );
+				packet.write( to!float(row["total"].as!long) );
 				foreach(i; 2..row.length)
-					packet.write( to!float(row[i].as!int) );
+					packet.write( to!float(row[i].as!long) );
 			}
 
 			packet.send(stdout);
+			++nPkts;
 		}
 	}
+
+	// If 
+	if(nPkts == 0)
+		writeException!DASVER(StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd));
+	else
+		infof("%d packets output for range %s to %s", nPkts, sBeg, sEnd);
 
 	return 0;
 }
@@ -298,7 +315,7 @@ void _sendStreamHdr(ref Connection pConn, string sInst, string sModel)
 			" order by pname;"
 		)(sInst.toUpper()),
 		format!(
-			"select pname, ptype, pval, punits from iprop_t where instrument = '%s'"~
+			"select pname, ptype, pval, punits from mprop_t where instrument = '%s'"~
 			" and model = '%s' order by pname;"
 		)(sInst.toUpper(), sModel.toLower())
 	];
