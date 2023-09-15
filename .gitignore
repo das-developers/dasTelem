@@ -6,3 +6,4 @@ build.*
 temp.*
 test*.py
 scripts/.dub
+test/root

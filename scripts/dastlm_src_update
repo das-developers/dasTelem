@@ -202,7 +202,7 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
 					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
 				},
-				"label": "Example 00"
+				"label": "Most Recent Day"
 			}],
 	
 			"formats": {
@@ -224,6 +224,123 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
 
 	return dOut
+
+# ########################################################################## #
+
+def getFlexL0Cover(dRep):
+	"""For a given relpacement dictionary, generate a CCSDS data source"""
+
+	sBaseUrl = "%s/source/%s/flex"%(dRep['server'], dRep['lowerId'].lower())
+	
+	lContacts = dRep['contacts']
+
+	dOut = {
+		"label": dRep['label'],
+		"title": dRep['description'],
+		"type": "HttpStreamSrc",
+		"version":"0.7",
+
+		"protocol":{
+			"method": "GET", "convention": "HTTP/1.1",
+			"baseUrls": [sBaseUrl],  # <-- Fill here
+			"authorization": {"required": False },
+			"httpParams": {
+				"read.time.min": {"required": True, "type": "isotime"},
+				"read.time.max": {"required": True, "type": "isotime"},
+				"read.time.inter":{"required": True, "type": "real"},
+				"format.type": {"required": False,"type": "enum","enum": ["das", "ccsds"]},
+				"format.secfrac": { "required": False, "type": "integer", "range": [0,9]},
+				"format.sigdigit": { "required": False,"type": "integer", "range": [2,17]},
+				"format.delim": {"required": False,"type":"string"},
+				"format.serial": {
+					"name": "Serialization","required": False,"type": "enum",
+					"enum": ["text","binary"]
+				},
+				"format.version": {"required": False, "type": "string" }
+			}
+		},
+
+		"contacts": lContacts,
+
+		"interface":{
+			"coords":{
+				"time": {
+					"label":"Time",
+					"props":{
+						"min": {
+							"label": "Minimum", "value": None,
+							"title": "Minimum time value to stream",
+							"set": {"param": "read.time.min","required": True}
+						},
+						"max": {
+							"label": "Maximum", "value": None,
+							"title": "Maximum time value to stream",
+							"set": {"param": "read.time.max","required": True}
+						},
+						"units": {"value": "UTC"},
+						"inter": {
+							"label": "Resolution","value": None, "units": "s",
+							"title": "The maximum time bin width for bin-reduced data in seconds",
+							#"description": "The server will return data exactly this bin size
+							"set": {"param": "read.time.inter", "required":True}
+						}
+					},
+					"validRange": [dRep['validBeg'], dRep['validEnd']] # <-- Fill here
+				}
+			},
+			"examples": [{
+				"settings": {
+					"coords/time/props/min": dRep['exBeg'],
+					"coords/time/props/max": dRep['exEnd'],
+					"coords/time/props/inter": dRep['exInter'],
+				},
+				"label": "Most Recent 30-Days"
+			}],
+			"formats": {
+				"das": {
+					"label": "das stream", "title": "Streaming format for plots",
+					"mimeTypes": [
+						"application/vnd.das2.das2stream", "application/vnd.das.stream",
+						"text/vnd.das2.das2stream"
+					],
+					"props": {
+						"enabled": {
+							"type": "boolean",
+							"xorGroup": "format",
+							"value": True,
+							"set": {"value": True, "param": "format.type", "pval": "das"}
+						},
+						"version": {
+							"label": "Stream Version", "value": "das3",
+							"type":  "enum", "set" :{
+								"param": "format.version",
+								"enum": [{"value":"das3","pval":"3"},{"value":"das2","pval":"2"}],
+							}
+						},
+						"serial": {
+							"label": "Serialization", "value": "binary", "set": {
+								"param": "format.serial", 
+								"enum": [{"value": "text"},{"value": "binary"}]
+							}
+						},
+						"fracSecs": {
+			            "label": "Factional Seconds",
+	            		"title": "Number of fractional seconds digits in text streams",
+	            		"value": 3, "set": {"param": "format.secfrac"}
+						},
+						"sigDigits": {
+							"label": "Significant Digits",
+							"title": "General significant digits for values in text streams",
+							"value": 5, "set": {"param": "format.sigdigit"}
+						}
+					},
+					"order": [ "enabled", "version", "serial", "sigDigits", "fracSecs"]
+				}
+			}
+		}
+	}
+
+	return dOut;
 
 # ########################################################################## #
 
@@ -250,11 +367,86 @@ def getInternalL0(dRep):
 				"label": "ccsds reader", "title": "Raw upstream data reader",
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
-					"%(invoke)s dastlm_l0db_reader #[read.apid#-a @#] "%dRep,
+					"%(invoke)s dastlm_l0db_reader #[read.apids#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
 				# "trigger" section left out, this one is always triggered
+			}
+		]
+	}
+
+	return dOut
+
+# ########################################################################## #
+
+def getInternL0Cover(dRep):
+	"""Get internal command runner for the Level-0 cover interface
+	"""
+
+	sPrefix = "tr-pre_l0_%s-%s_coverage_"%(
+		dRep['instrument'].lower(), dRep['model'].lower()
+	)
+
+	dOut = {
+		"parameters": {
+			"translate": {
+				"das2": {
+					"start_time": "read.time.min", "end_time": "read.time.max",
+					"interval": "read.time.inter", "start": "read.time.min",
+					"stop": "read.time.max", "server": None, "dataset": None
+				}
+			},
+			"defaults": {
+				"das2": { "format.type": "das", "format.version": "2"},
+				"flex": { "format.type": "das", "format.version": "3"},
+			}
+		},
+	
+		"files": {
+			"baseName": [
+				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]},
+				{"function": "timeres",   "args": ["_","#[read.time.inter#@#]", "s"]}
+			]
+		},
+	
+		"commands": [
+			{
+				"label": "dastlm_l0db_cover2", "title": "Packet data rate for an instrument",
+				"order": 1, "output": {"type": "das", "version": "2"},
+				"template": [
+					"%(invoke)s dastlm_l0db_cover2"%dRep,
+					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
+					"#[read.time.inter] #[read.time.min] #[read.time.max]"
+				],
+				"triggers":[
+					{"key":"format.type","value":"das"}, {"key":"format.version","value":"2"}
+					# TODO: Add or property that will trigger this if CSV is desired also
+				]
+			},
+	
+			{
+				"label": "dastlm_l0db_cover", "title": "Packet data rate for an instrument",
+				"order": 1, "output": {"type": "das", "version": "3"},
+				"template": [
+					"%(invoke)s dastlm_l0db_cover"%dRep,
+					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
+					"#[read.time.inter] #[read.time.min] #[read.time.max]"
+				],
+				"triggers":[
+					{"key":"format.type", "value":"das"}, {"key":"format.version", "value":"3"}
+				]
+			},
+			{
+				"label": "das2_ascii", "title": "das 2 binary to text",
+				"order": 5, 
+				"template": "das2_ascii -c #[format.secfrac#-s @#] #[format.sigdigit#-r @#]",
+				"triggers": [
+					{"key":"format.type","value":"das"},{"key":"format.version","value": "2"},
+					{"key":"format.serial","value": "text"}
+				],
+				"input": {"type": "das","version": "2"},
+				"output": {"type": "das","version": "2","variant": "text"},
 			}
 		]
 	}
@@ -365,7 +557,7 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
 					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
 				},
-				"label": "Example 00"
+				"label": "Most Recent Day"
 			}],
 	
 			"formats": {
@@ -474,7 +666,7 @@ def getInternalMerged(dRep):
 				"label": "das3 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
-					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-a @#] "%dRep,
+					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apids#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				],
@@ -489,7 +681,9 @@ def getInternalMerged(dRep):
 
 # ########################################################################## #
 
-def getDas2Src(dReplace):
+INTERVAL = bool
+
+def getDas2Src(dReplace, bInterval=False):
 	"""Level 1 or Quicklook das2 interface descriptior
 
 	Args:
@@ -524,6 +718,12 @@ def getDas2Src(dReplace):
 		"    exampleRange_00=\"%(exBeg)s to %(exEnd)s UTC\""%dReplace,
 		"    "
 	]
+	if bInterval:
+		lOut += [
+		"    requiresInterval=\"true\"",
+		"    exampleInterval_00=\"%(exInter)s\""%dReplace,
+		"    reducer=\"not_reducable\""
+		]
 
 	if len(lSci) > 0:
 		lOut.append("    sciContact=\"%s\""%(",".join(lSci)) )
@@ -533,18 +733,20 @@ def getDas2Src(dReplace):
 		lOut.append("    ")
 
 	i = 0
-	for sVar in dReplace['data']:
-		dData = dReplace['data']
-		if 'title' in dData[sVar]: sInfo = dData[sVar]['title']
-		else: sInfo = dData[sVar]['label']
-		lOut.append("    data_%02d=\"%s|%s\""%(i, sVar, sInfo))
-		i += 1
-	if i > 0: lOut.append("    ")
+	if 'data' in dReplace:
+		for sVar in dReplace['data']:
+			dData = dReplace['data']
+			if 'title' in dData[sVar]: sInfo = dData[sVar]['title']
+			else: sInfo = dData[sVar]['label']
+			lOut.append("    data_%02d=\"%s|%s\""%(i, sVar, sInfo))
+			i += 1
+		if i > 0: lOut.append("    ")
 
 	i = 0
-	for tParam in dReplace['params']:
-		lOut.append("    param_%02d=\"%s|%s\""%(i, tParam[0], tParam[1]))
-		i += 1
+	if 'params' in dReplace:
+		for tParam in dReplace['params']:
+			lOut.append("    param_%02d=\"%s|%s\""%(i, tParam[0], tParam[1]))
+			i += 1
 
 	lOut.append("  />")
 	lOut.append("</stream>")
@@ -652,7 +854,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
 					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
 				},
-				"label": "Example 00"
+				"label": "Most Recent Day"
 			}],
 	
 			"formats": {
@@ -798,6 +1000,7 @@ def getInternalStream(dRep):
 				"order": 1, "output": {"type": "das", "version": "2"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader2 %(_quicklook)s %(_datasetOpt)s "%dRep,
+					"#[read.apids#-A @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -813,7 +1016,7 @@ def getInternalStream(dRep):
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader %(_quicklook)s %(_datasetOpt)s "%dRep,
-					"#[read.apid#-a @#] ",
+					"#[read.apids#-A @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -988,7 +1191,7 @@ def maxRange(dRanges):
 
 def addQueryRange(lValid, dRep):
 	lValidBnds = utcBounds(lValid)
-	lExampleBnds = utcBounds( (lValid[0], lValid[0]) )
+	lExampleBnds = utcBounds( (lValid[1], lValid[1]) )
 
 	dRep['validBeg'] = lValidBnds[0]
 	dRep['validEnd'] = lValidBnds[1]
@@ -1019,7 +1222,7 @@ def addModelInfo(conn, sInst, sModel, dRep):
 	cur = conn.cursor()
 
 	# Get information about this model from the DB
-	sQuery = "select label, label from model_t where instrument = "+\
+	sQuery = "select label, info from model_t where instrument = "+\
 		"'%s' and model = '%s';"%(sInst, sModel.lower())
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
@@ -1029,7 +1232,7 @@ def addModelInfo(conn, sInst, sModel, dRep):
 		return 0
 
 	dRep['modelLabel'] = llMod[0][0]
-	dRep['modelitle'] = llMod[0][1]
+	dRep['modelTitle'] = llMod[0][1]
 	cur.close()
 
 # ########################################################################## #
@@ -1046,7 +1249,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 
 	Side Effects:
 		Creates a set of 4 files on the file system: 
-			preflight/[l0/sInst/sModel/
+			preflight/l0/sInst/sModel/
 		  	|
 		  	+-- flex.json:     public dasflex catalog entry for new clients
 		  	+-- flexRT.json:   public dasflex Realtime catalog entry for web-sock clients
@@ -1067,7 +1270,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	dRep['caseId'] = "%s/L0/%s/%s"%(g_sPreflight, sInst, dRep['modelLabel'])
 	dRep['lowerId'] = dRep['caseId'].lower()
 
-	# CDPU, SatSim-1, LVPS
+	# CDPU, EM-1
 	dRep['description'] = "%s %s: Level 0"%(sInst, dRep['modelLabel'])
 	dRep['label']  = dRep['modelLabel']
 
@@ -1097,6 +1300,79 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 
 	sInternFile = pjoin(sDir, 'internal.json')
 	dInternal = getInternalL0(dRep)
+	writeJsonFile(sInternFile, dInternal)
+
+# ########################################################################## #
+
+def makeL0Cover(opts, conn, sInst, sModel, lValid):
+	"""Make a das2/das3 packet source given the following inputs:
+	Args:
+		opts (object): Any object with .sServerUrl, .sInvoke, and .sCatDir members
+		sInst (str):   The name of the instrument: 'ACE', 'ACI', ... etc.
+		sModel (str):  The name of the model:  'em1', 'ss2', ... etc.
+		lValid (list,int): The current tt2000 range of valid data for this dataset
+
+	Returns: (None)
+
+	Side Effects:
+		Creates a set of 4 files on the file system: 
+			preflight/l0/sInst/sModel-coverage/
+		  	|
+		  	+-- das2.d2t:      public das2 catalog entry for legacy clients
+		  	+-- flex.json:     public dasflex catalog entry for new clients
+		  	+-- internal.json: internal command definitions for a dasflex server
+	"""
+	cur = conn.cursor()
+
+	dRep = {
+		'server':opts.sServerUrl, 'invoke':opts.sInvoke,
+		'instrument':sInst, 'model':sModel
+	}
+
+	lValidBnds = utcBounds(lValid)
+	dRep['validBeg'] = lValidBnds[0]
+	dRep['validEnd'] = lValidBnds[1]
+
+	# Make the example range the most recent 30-day period
+	dtEnd = das2.DasTime(lValid[1] + 1e9*60*60*24, 'TT2000')
+	dtBeg = dtEnd - 30*24*60*60;
+
+	# Truncate to enclosing days
+	dRep['exBeg'] = "%04d-%02d-%02d"%(dtBeg.year(), dtBeg.month(), dtBeg.dom())
+	dRep['exEnd'] = "%04d-%02d-%02d"%(dtEnd.year(), dtEnd.month(), dtEnd.dom())
+	dRep['exInter'] = '3600'  # Default to hourly coverage
+
+	addInstInfo(conn, sInst, dRep)
+	addModelInfo(conn, sInst, sModel, dRep)
+
+	# Now that we have the model name we can create the directory names
+	dRep['caseId'] = "%s/L0/%s/%s-coverage"%(g_sPreflight, sInst, dRep['modelLabel'])
+	dRep['lowerId'] = dRep['caseId'].lower()
+	dRep['associations'] = [
+		{'type':'coverage', 'of':"../%s"%dRep['modelLabel'] }
+	]
+
+	# CDPU, EM-1
+	dRep['description'] = "%s %s: Level 0 Time Coverage"%(sInst, dRep['modelLabel'])
+	dRep['streamDesc'] = "Packets per variable time width bins"
+	dRep['label']  = "%s_Coverage"%(dRep['modelLabel'])
+
+	# Information should be ready, write the source set.
+	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
+	os.makedirs(sDir, exist_ok=True) # Generate the directories if needed
+
+	cur.close()
+
+	sDas2File = pjoin(sDir, 'das2.d2t')
+	sDas2Data = getDas2Src(dRep, INTERVAL)
+	writeFile(sDas2File, sDas2Data)
+
+	sDas3File = pjoin(sDir, 'flex.json')
+	dDas3Data = getFlexL0Cover(dRep)
+	writeJsonFile(sDas3File, dDas3Data)
+
+	sInternFile = pjoin(sDir, 'internal.json')
+	dInternal = getInternL0Cover(dRep)
 	writeJsonFile(sInternFile, dInternal)
 
 # ########################################################################## #
@@ -1358,6 +1634,12 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 	if len(llChan) > 0:
 		for lChan in llChan:
 			sChan = lChan[0]
+
+			# Channels that are obviously coordinates are not part of the 
+			# data selection
+			if sChan in ('x','y','z','ρ','r','θ','φ','t'):
+				continue
+
 			if sChan in dLabels: sLabel = dLabels[sChan]
 			else:                sLabel = lChan[0].replace('_',' ')
 
@@ -1515,6 +1797,9 @@ def main(argv):
 
 			# L0 packet sources
 			makeL0Src(opts, conn, sInst, sModel, lValid)
+
+			# L0 packet coverage
+			makeL0Cover(opts, conn, sInst, sModel, lValid)
 
 			# L1 & QL merged, useful for real-time viewers
 			makeAllSrc(opts, conn, sInst, sModel, maxRange(dRngByApid), False)

@@ -152,13 +152,12 @@ int main(string[] pArgs){
 		return writeException!DASVER(StreamExc.Query, ex.msg /* ex.toString()*/);
 	}
 
-	_sendStreamHdr(pConn, sInst, sModel);
-
 	// Get the integer bin width and the 1/2 bin width  
 	// For now this depends on all packet times being TT2K
 	// TODO: Generalize to not TT2K DB storage in order to handle planetary 
 	//       missions what use Solar System Barycenter times.
 	if( sInter.to!float < 1.0){
+		writeStreamHeader!DASVER();
 		return writeException!DASVER(StreamExc.Query, 
 			"Coverage bins must be at least 1 second long"
 		);
@@ -166,6 +165,8 @@ int main(string[] pArgs){
 
 	long nBinLen = cast(int)(sInter.to!float) * 1_000_000_000L;
 	long nBinHalf = nBinLen / 2; //<--sane truncation, not python3 type change insanity
+
+	_sendStreamHdr(pConn, sInst, sModel, nBinLen);
 
 	// The number of nano seconds to subtract from  a post 2017-01-01 leap-second time
 	// to get to the beginning of a even minute for nice bin boundaries
@@ -266,7 +267,7 @@ order by center;
 			packet.tag(TagType.Pd, 1);   // Format and send data
 
 			static if (DASVER == StreamFmt.v30){
-				packet.write(to!int(row["center"].as!long));
+				packet.write(row["center"].as!long);
 				packet.write(to!int(row["total"].as!long));
 				foreach(i; 2..row.length)
 					packet.write(to!int(row[i].as!long));
@@ -303,11 +304,28 @@ int _listInstInfo(ref Connection pConn, string sInst)
 }
 
 /* ************************************************************************ */
+string _getUnits(long nBinNano){
+	string sUnits = "packets/bin";
+	
+	if(nBinNano ==           1_000_000_000L)
+		sUnits = "packets/sec";
+	else if(nBinNano ==     60_000_000_000L)
+		sUnits = "packets/min";
+	else if(nBinNano ==  3_600_000_000_000L)
+		sUnits = "packets/hour";
+	else if(nBinNano == 86_400_000_000_000L)
+		sUnits = "packets/day";
+	
+	return sUnits;
+}
+
+/* ************************************************************************ */
 
 // Get the mission, instrument & model properties and send them down
 // the line in a stream header
-void _sendStreamHdr(ref Connection pConn, string sInst, string sModel)
-{
+void _sendStreamHdr(
+	ref Connection pConn, string sInst, string sModel, long nBinNano
+){
 	string[] aQueries = [
 		"select pname, ptype, pval, punits from prop_t order by pname;",
 		format!(
@@ -336,9 +354,15 @@ void _sendStreamHdr(ref Connection pConn, string sInst, string sModel)
 		}
 	}
 
-	writeStreamHeader!DASVER([
-		Property("title",format!"%s - %s Coverage by Packet ID"(sInst, sModel.toUpper())),
-	]);
+	// Get the yLabel in there at the top or autoplot won't show it at all.
+	// inclusion in the packet header isn't enough
+	string sYLabel = _getUnits(nBinNano);
+	pProps ~= Property("yLabel", "s", sYLabel, UNIT_DIMENSIONLESS.toString());
+	pProps ~= Property("title",format!"%s - %s Coverage by Packet ID"(
+		sInst, sModel.toUpper()
+	));
+
+	writeStreamHeader!DASVER(pProps);
 }
 
 
@@ -348,17 +372,7 @@ void _sendPktHdr(
 	string sInst, string sModel, short[] pPktIds, string[] pInfo, long nBinNano
 ){
 
-	string sUnits;
-	if(nBinNano ==           1_000_000_000L)
-		sUnits = "Hz";
-	else if(nBinNano ==     60_000_000_000L)
-		sUnits = "minute**-1";
-	else if(nBinNano ==  3_600_000_000_000L)
-		sUnits = "hour**-1";
-	else if(nBinNano == 86_400_000_000_000L)
-		sUnits = "day**-1";
-	else
-		sUnits = "time bin**-1";
+	string sUnits = _getUnits(nBinNano);
 
 	PktBuf!(USE_HEAP, DASVER) packet;
 	packet.tag(TagType.Hx, 1);
@@ -366,10 +380,10 @@ void _sendPktHdr(
 	static if (DASVER == StreamFmt.v30){  // Das3 Version
 
 		packet.writef!("
-<dataset name=\"%s_%s_coverage\" plot=\"cartesian2d\" rank=\"1\" shape=\"*\">
+<dataset name=\"%s_%s_coverage\" plot=\"cartesian2d\" rank=\"1\" index=\"*\">
   <coord axis=\"x\" physDim=\"time\" >
     <properties><p name=\"label\">UTC</p></properties>
-    <scalar use=\"center\" valType=\"datetime\" shape=\"*\" units=\"TT2000\">
+    <scalar use=\"center\" valType=\"datetime\" index=\"*\" units=\"TT2000\">
       <packet numItems=\"1\" itemBytes=\"8\" encoding=\"LEint\" />
     </scalar>
   </coord>
@@ -382,11 +396,11 @@ void _sendPktHdr(
       <p name=\"label\">Total Rate</p>
       <p name=\"info\">Total rate for all %s - %s packets</p>
     </properties>
-    <scalar use=\"center\" valType=\"int\" shape=\"*\" units=\"%s\" >
+    <scalar use=\"center\" valType=\"int\" index=\"*\" units=\"%s\" >
       <packet numItems=\"1\" itemBytes=\"4\" encoding=\"LEint\" />
     </scalar>
   </data>
-")(sUnits, sInst, sModel.toUpper());
+")(sUnits, sInst, sUnits);
 
 		// Now each 
 		foreach(i, nPktId; pPktIds){
@@ -396,14 +410,14 @@ void _sendPktHdr(
       <p name=\"label\">0x%03x Rate</p>
       <p name=\"info\">%s</p>
     </properties>
-    <scalar use=\"center\" valType=\"int\" shape=\"*\" units=\"%s\" >
+    <scalar use=\"center\" valType=\"int\" index=\"*\" units=\"%s\" >
       <packet numItems=\"1\" itemBytes=\"4\" encoding=\"LEint\" />
     </scalar>
   </data>
 ")(nPktId, nPktId, pInfo[i], sUnits);
 		}
 
-		packet.write("</dateset>\n".rep);
+		packet.write("</dataset>\n".rep);
 	}
 	else{                              // Das2 Version 
 
