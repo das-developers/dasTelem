@@ -240,6 +240,8 @@ def getFlexL0Cover(dRep):
 		"type": "HttpStreamSrc",
 		"version":"0.7",
 
+		"associations":dRep['associations'],
+
 		"protocol":{
 			"method": "GET", "convention": "HTTP/1.1",
 			"baseUrls": [sBaseUrl],  # <-- Fill here
@@ -1346,10 +1348,10 @@ def makeL0Cover(opts, conn, sInst, sModel, lValid):
 	addModelInfo(conn, sInst, sModel, dRep)
 
 	# Now that we have the model name we can create the directory names
-	dRep['caseId'] = "%s/L0/%s/%s-coverage"%(g_sPreflight, sInst, dRep['modelLabel'])
+	dRep['caseId'] = "%s/L0/%s/%s_coverage"%(g_sPreflight, sInst, dRep['modelLabel'])
 	dRep['lowerId'] = dRep['caseId'].lower()
 	dRep['associations'] = [
-		{'type':'coverage', 'of':"../%s"%dRep['modelLabel'] }
+		{'type':'coverage', 'of':"../%s/flex.json"%dRep['modelLabel'].lower() }
 	]
 
 	# CDPU, EM-1
