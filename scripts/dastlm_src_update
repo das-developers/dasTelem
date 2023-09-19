@@ -369,7 +369,7 @@ def getInternalL0(dRep):
 				"label": "ccsds reader", "title": "Raw upstream data reader",
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
-					"%(invoke)s dastlm_l0db_reader #[read.apids#-a @#] "%dRep,
+					"%(invoke)s dastlm_l0db_reader #[read.apid#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
@@ -668,7 +668,7 @@ def getInternalMerged(dRep):
 				"label": "das3 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
-					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apids#-a @#] "%dRep,
+					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-a @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				],
@@ -1002,7 +1002,7 @@ def getInternalStream(dRep):
 				"order": 1, "output": {"type": "das", "version": "2"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader2 %(_quicklook)s %(_datasetOpt)s "%dRep,
-					"#[read.apids#-A @#] ",
+					"#[read.apid#-A @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -1018,7 +1018,7 @@ def getInternalStream(dRep):
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader %(_quicklook)s %(_datasetOpt)s "%dRep,
-					"#[read.apids#-A @#] ",
+					"#[read.apid#-A @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
