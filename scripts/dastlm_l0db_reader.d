@@ -35,7 +35,6 @@ int main(string[] pArgs){
 	string sStreams;
 	string sApids;
 	bool bRealTime = false;
-	bool bAllPkts = false;
 	bool bListModels = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
@@ -83,12 +82,6 @@ int main(string[] pArgs){
 		but all values will be interpreted as hexidecimal numbers even without
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
 		To print a list of AppIDs by instrument use the -L option.", &sApids,
-		
-		"keep|k",
-		"Since the same exact packet can come from multiple AppID tables, 
-		non-monotonically increasing data are normally dropped.  Use this option
-		to pass all packets to the output.  Note this will result in time revisions!",
-		&bAllPkts,
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
@@ -203,9 +196,11 @@ int main(string[] pArgs){
 		}
 	
 		ubyte[] data;  // Need a place to store the lvalue during iteration
-	
+		
+		enum ALL_PKTS = false;
+
 		try{
-			lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
+			lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 				.tee!(_ => uPktsIn++)
 				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 				.copy(stdout.lockingBinaryWriter());
