@@ -3,11 +3,17 @@
 module dastelem.encode;
 
 import std.algorithm: map;
-import std.array:     array;
-import std.bitmanip:  write;
+import std.array:     array, staticArray;
+import std.bitmanip:  read, write;
 import std.conv:      to;
 import std.format:    format;
 import std.json:      JSONValue;
+import std.range:     chunks, takeExactly;
+import std.string:    representation;
+import std.system:    Endian;
+import std.typecons:  Tuple;
+
+alias rep = representation;
 
 import das2.producer: LE, BE, ProdException, StreamExc, StreamFmt;
 
@@ -16,9 +22,11 @@ import das2.units:   UNIT_TT2000, UNIT_US2000;
 
 import das2.log:      debugf;
 
-import dastelem.dtypes: jval, dval, EncodingType, encodingType;
+import dastelem.dtypes: jval, dval, EncodingType, encodingType, toString;
 import dastelem.packet: isUsableL0Pkt;
 import dastelem.decode: ChanDecoder;
+import dastelem.item:   Item, VAR_ITEM_LEN;
+import dastelem.calib:  VarCalib;
 
 alias JsonValue = JSONValue;
 
@@ -164,29 +172,34 @@ private:
 	int _curChan;
 	string _units;
 
-	int _comps;       // number of components in each item
+	int _comps;             // number of components in each item
 	EncodingType _encType;  // The output encoding of each item
 	ushort _encLen;         // The output length of each item
 
 	EncodingType _srcType; // The encoding of each item in the source buffer
-	ushort  _srcLen;   // The length in bytes of each item in the source buffer
+	ushort  _srcLen;       // The length in bytes of each item in the source buffer
 	
 	bool _bPassThru;       // Switchs to turn on for various tranforms actions
 
-	ubyte[] _fill; // My fill value, as a byte buffer
+	ubyte[] _fill;         // My fill value, as a byte buffer
 
 	int _itemsPerPkt = 1;
 
 	bool _isCoord;  // True if var is part of a coordinate parameter
 
+	VarCalib _calibrator;
+
 public:
-	this(ref JsonValue jvVar, bool bCoord, string sConfPath, string sEnc, ushort uLen)
-	{
+	this(
+		ref JsonValue jvVar, bool bCoord, string sConfPath, string sEnc,
+		ushort uLen, VarCalib calib = VarCalib.init
+	){
 		_isCoord = bCoord;
 		_name = sConfPath;
 		_curChan = -1;
 		_encType = encodingType(sEnc);
 		_encLen  = uLen;
+		_calibrator = calib;
 		
 		ulong uReserve = jvVar["packet"]["channels"].object.length;
 		_pL0Ids.reserve = uReserve;
@@ -268,7 +281,7 @@ public:
 
 	// Get my channel for this L0 ID, return true if it got something *or* if
 	// it could have got something had the right sub-com ID been present.
-	bool read(L0PKT)(ref L0PKT l0Pkt)
+	bool readPkt(L0PKT)(ref L0PKT l0Pkt)
 	{
 		try{
 			_curChan = -1;
@@ -280,7 +293,7 @@ public:
 			if(!_channels[nId].decode(l0Pkt))
 				return false;
 
-			auto srcEncoding = _channels[nId].encoding();
+			Tuple!(EncodingType, short) srcEncoding = _channels[nId].encoding();
 
 			// If I don't have an encoding type, just adopt whatever the channel has
 			if(_encType == EncodingType.NONE){
@@ -309,35 +322,202 @@ public:
 
 	/* ********************************************************************* */
 
-	// encode the requested number of component sets to a packet buffer.  Always
-	// write, even if you have to output fill
-	// Returns the number of non-fill items written to the output
+	/* extract single item from decoder storage */
+	Item _getItem(ubyte[] pSrc, int comps, EncodingType enc, short len)
+	{
+		Item item;
+
+		// Syntax sugar
+		T[3] getVals(T)(Endian endian, ubyte[] pSrc, int comps){
+			T[3] dest;
+			if(endian == LE){
+				foreach(i; 0..comps)
+					dest[i] = pSrc.read!(T, LE);
+			}
+			else{
+				foreach(i; 0..comps)
+					dest[i] = pSrc.read!(T, BE);
+			}
+			return dest;
+		}
+
+		// The single byte types...
+		if(enc == EncodingType.UBYTE){
+			item = pSrc[0..comps];
+			return item;
+		}
+		if(enc == EncodingType.BYTE){
+			item = cast(byte[])pSrc[0..comps];
+			return item;
+		}
+		if(enc == EncodingType.NONE){
+			if(comps == 1)    // avoid loop for scalar raw data
+				item = [pSrc[0..len]];
+			else              // Raw data vectors use dynamically allocated array
+				item = pSrc.chunks(len).takeExactly(comps).array;
+			return item;
+		}
+		if(enc == EncodingType.UTF8){
+			if(comps == 1){      // avoid loop for scalar string data
+				item = [ cast(string)pSrc[0..len] ];
+			}
+			else{               // Uses dynamic memory if vector of strings (really rare)
+				string[3] pDest;
+				foreach(i; 0..comps)
+					pDest[i] = cast(string)(pSrc[i*len .. (i+1)*len]);
+				item = pDest[0..comps];
+			}
+			return item;
+		}
+
+		// The multibyte types
+		Endian endian = (
+			enc == EncodingType.LE_INT  || 
+			enc == EncodingType.LE_UINT || 
+			enc == EncodingType.LE_REAL
+		) ? LE : BE;
+
+		if(enc == EncodingType.LE_INT || enc == EncodingType.BE_INT){
+			switch(len){
+				case 2u: item = getVals!(short)(endian, pSrc, comps)[0..comps]; break;
+				case 4u: item = getVals!(int  )(endian, pSrc, comps)[0..comps]; break;
+				case 8u: item = getVals!(long )(endian, pSrc, comps)[0..comps]; break;
+				default: goto EXTRACT_FAIL;
+			}
+			return item;
+		}
+		if(enc == EncodingType.LE_UINT || enc == EncodingType.BE_UINT){
+			switch(len){
+				case 2u: item = getVals!(ushort)(endian, pSrc, comps)[0..comps]; break;
+				case 4u: item = getVals!(uint  )(endian, pSrc, comps)[0..comps]; break;
+				case 8u: item = getVals!(ulong )(endian, pSrc, comps)[0..comps]; break;
+				default: goto EXTRACT_FAIL;
+			}
+			return item;	
+		}
+		if(enc == EncodingType.LE_REAL || enc == EncodingType.BE_REAL){
+			switch(len){
+				case 4u: item = getVals!(float )(endian, pSrc, comps)[0..comps]; break;
+				case 8u: item = getVals!(double)(endian, pSrc, comps)[0..comps]; break;
+				default: goto EXTRACT_FAIL;
+			}
+			return item;
+		}
+
+		EXTRACT_FAIL:
+		throw new ProdException(StreamExc.Server, format!(
+			"Extracting L0 bytes values encoded as %s:%d not yet implemented"
+		)(enc, len));
+	}
+
+	/* Encode single item as desired */
+
+	bool _encodeItem(StreamFmt SF, L1PKT)(
+		ref L1PKT packet, Item item, EncodingType outEnc, short outSzEa
+	){
+		
+		// The string types (either binary or utf8)
+		if(outEnc == EncodingType.NONE || outEnc == EncodingType.UTF8){
+			foreach(i; 0..item.components){
+				if(item.sizeEach == VAR_ITEM_LEN){ // Lengths are required
+					packet.write(format!("|%d|")(item.sizeOf(i)).rep);
+				}
+				if(outEnc == EncodingType.NONE)
+					packet.write( item.as!(ubyte[])(i) );
+				else
+					packet.write( item.as!string(i).rep);	
+			}
+		}
+
+		// The single byte values
+		if( outEnc == EncodingType.BYTE )
+			packet.write( item.as!byte());
+		if( outEnc == EncodingType.UBYTE )
+			packet.write( item.as!ubyte());
+
+		// The multibyte values
+		Endian endian = (
+			outEnc == EncodingType.LE_INT  || 
+			outEnc == EncodingType.LE_UINT || 
+			outEnc == EncodingType.LE_REAL
+		) ? LE : BE;
+
+		if(outEnc == EncodingType.LE_INT || outEnc == EncodingType.BE_INT){
+			if(endian == LE){
+				switch(outSzEa){
+					case 2: packet.write!LE( item.as!short() ); break;
+					case 4: packet.write!LE( item.as!int()   ); break;
+					case 8: packet.write!LE( item.as!long()  ); break;
+					default: return false;
+				}
+			}
+			else{
+				switch(outSzEa){
+					case 2: packet.write!BE( item.as!short() ); break;
+					case 4: packet.write!BE( item.as!int()   ); break;
+					case 8: packet.write!BE( item.as!long()  ); break;	
+					default: return false;
+				}
+			}
+		}
+
+		if(outEnc == EncodingType.LE_UINT || outEnc == EncodingType.BE_UINT){
+			if(endian == LE){
+				switch(outSzEa){
+					case 2: packet.write!LE( item.as!ushort() ); break;
+					case 4: packet.write!LE( item.as!uint()   ); break;
+					case 8: packet.write!LE( item.as!ulong()  ); break;
+					default: return false;
+				}
+			}
+			else{
+				switch(outSzEa){
+					case 2: packet.write!BE( item.as!ushort() ); break;
+					case 4: packet.write!BE( item.as!uint()   ); break;
+					case 8: packet.write!BE( item.as!ulong()  ); break;
+					default: return false;
+				}
+			}
+		}
+		
+		if(outEnc == EncodingType.LE_REAL || outEnc == EncodingType.BE_REAL){
+			if(endian == LE){
+				switch(outSzEa){
+					case 4: packet.write!LE( item.as!float() ); break;
+					case 8: packet.write!LE( item.as!double()); break;
+					default: return false;
+				}
+			}
+			else{
+				switch(outSzEa){
+					case 4: packet.write!BE( item.as!float() ); break;
+					case 8: packet.write!BE( item.as!double()); break;
+					default: return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/++ encode the requested number of component sets to a packet buffer.  Always
+	 + write, even if you have to output fill.
+	 + Returns the number of non-fill items written to the output
+	 +/
 	int encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uPackets){
 
 		ubyte[] pSrc;
-		ubyte[] pVal;
 		int nValid = 0;
 		
-		// Should probably do this as a union to save space
-		byte[3]   aByte;
-		ubyte[3]  aUByte;
-		short[3]  aShort;
-		ushort[3] aUShort;
-		int[3]    aInt;
-		uint[3]   aUInt;
-		long[3]   aLong;
-		ulong[3]  aULong;
-		
-		float[3] aFloat;
-		double[3] aDouble;
+		Item item;
 
 		ulong uItems = _itemsPerPkt * uPackets;
 
 		// Inner item loop with most decisions removed...
 		for(ulong i = 0; i < uItems; ++i){
 	
+			// Skip all conversions if there's no need to translate the bytes
 			if((_curChan < 0)||
-				((pSrc = _channels[_curChan].nextItem()).length == 0))
+				((pSrc = _channels[_curChan].nextItemBytes()).length == 0))
 			{  
 				packet.write(_fill);
 				continue;
@@ -349,136 +529,41 @@ public:
 				continue;
 			}
 
-			// Convert the source vector to a D types vector
-			for(ulong c = 0; c < _comps; ++c){
-				ulong uBeg = i*_srcLen*_comps + c*_srcLen;
-				ulong uEnd = uBeg + _srcLen;
+			ulong uBeg = i*_srcLen*_comps;
+			ulong uEnd = uBeg + _srcLen*_comps;
 
-				pVal = pSrc[uBeg .. uEnd];
-
-				switch(_encType){
-					// Going to internal signed ints
-					case EncodingType.BYTE:
-					case EncodingType.LE_INT:
-					case EncodingType.BE_INT:
-					switch(_encLen){
-						case 1: aByte[c]  = pVal.dval!byte(_srcType); break;
-						case 2: aShort[c] = pVal.dval!short(_srcType); break;
-						case 4: aInt[c]   = pVal.dval!int(_srcType);   break;
-						case 8: aLong[c]  = pVal.dval!long(_srcType);  break;
-						default: goto ENC_FAILED;
-					}
-					break;
-
-					// Going to internal unsigned ints
-					case EncodingType.UBYTE:
-					case EncodingType.LE_UINT:
-					case EncodingType.BE_UINT:
-					switch(_encLen){
-						case 1: aUByte[c] = pVal.dval!ubyte(_srcType); break;
-						case 2: aUShort[c] = pVal.dval!ushort(_srcType); break;
-						case 4: aUInt[c]   = pVal.dval!uint(_srcType);   break;
-						case 8: aULong[c]  = pVal.dval!ulong(_srcType);  break;
-						default: goto ENC_FAILED;
-					}
-					break;
-
-					// Going to internal reals
-					case EncodingType.LE_REAL:
-					case EncodingType.BE_REAL:
-						switch(_encLen){
-						case 4: aFloat[c]  = pVal.dval!float(_srcType);   break;
-						case 8: aDouble[c] = pVal.dval!double(_srcType);  break;
-						default: goto ENC_FAILED;
-					}
-					break;
-
-					default:
-						goto ENC_FAILED;
-				}
-			}
+			item = _getItem(pSrc[uBeg .. uEnd], _comps, _srcType, _srcLen);
 
 			// Calibrate the vector here if desired...
 			// Converting to a different time standard for das2 is a hard-coded calibration
 			static if(SF == StreamFmt.v22){
 				if(_units == "TT2000"){
-					aDouble[0] = UNIT_US2000.convert(aDouble[0], UNIT_TT2000);
+					item = UNIT_US2000.convert(item.as!double(0), UNIT_TT2000);
 				}
 			}
 
-			// Now write the D-types to the buffer with the proper endianness
+			// Possible Calibration of the item
+			EncodingType outType = _encType;
+			short outLen = _encLen;
+			if(!_calibrator.identity){
+				outType = _calibrator.encoding;
+				outLen = _calibrator.sizeEach;
 
-			switch(_encType){
-				case EncodingType.LE_INT:
-				switch(_encLen){
-					case 1: packet.write!LE( aByte [0.._comps]); break;
-					case 2: packet.write!LE( aShort[0.._comps]); break;
-					case 4: packet.write!LE( aInt  [0.._comps]); break;
-					case 8: packet.write!LE( aLong [0.._comps]); break;
-					default: goto ENC_FAILED;
-				}
-				break;
-
-				case EncodingType.LE_UINT:
-				switch(_encLen){
-					case 1: packet.write!LE( aUByte [0.._comps]); break;
-					case 2: packet.write!LE( aUShort[0.._comps]); break;
-					case 4: packet.write!LE( aUInt  [0.._comps]); break;
-					case 8: packet.write!LE( aULong [0.._comps]); break;
-					default: goto ENC_FAILED;
-				}
-				break;
-
-				case EncodingType.BE_INT:
-				switch(_encLen){
-					case 1: packet.write!BE( aByte [0.._comps]); break;
-					case 2: packet.write!BE( aShort[0.._comps]); break;
-					case 4: packet.write!BE( aInt  [0.._comps]); break;
-					case 8: packet.write!BE( aLong [0.._comps]); break;
-					default: goto ENC_FAILED;
-				}
-				break;
-
-				case EncodingType.BE_UINT:
-				switch(_encLen){
-					case 1: packet.write!BE( aUByte [0.._comps]); break;
-					case 2: packet.write!BE( aUShort[0.._comps]); break;
-					case 4: packet.write!BE( aUInt  [0.._comps]); break;
-					case 8: packet.write!BE( aULong [0.._comps]); break;
-					default: goto ENC_FAILED;
-				}
-				break;
-
-				case EncodingType.LE_REAL:
-				switch(_encLen){
-					case 4: packet.write!LE( aFloat [0.._comps]); break;
-					case 8: packet.write!LE( aDouble[0.._comps]); break;
-					default: goto ENC_FAILED;
-				}
-				break;
-
-				case EncodingType.BE_REAL:
-				switch(_encLen){
-					case 4: packet.write!BE( aFloat [0.._comps]); break;
-					case 8: packet.write!BE( aDouble[0.._comps]); break;
-					default: goto ENC_FAILED;
-				}
-				break;
-
-				default:
-					goto ENC_FAILED;
+				// Use the buffers aready allocated on this stack to store data
+				item = _calibrator.calibrate(item);
 			}
 
+			// Output of the item
+			if(!_encodeItem!(SF)(packet, item, outType, outLen))
+				throw new ProdException(StreamExc.Server, format!(
+					"%s enconding failure, couldn't convert channel format of %s:%d "~
+					"to an output format of %s:%d"
+				)(_name, _srcType, _srcLen, outType.toString(), outLen));
+			
 			++nValid;
 		}
 
 		return nValid;
-
-		ENC_FAILED: 
-		throw new ProdException(StreamExc.Server, format!(
-			"%s enconding failure, couldn't convert channel format of %s:%d "~
-			"to an output format of %s:%d"
-		)(_name, _srcType, _srcLen, _encType, _encLen));
 	}
 
 	// Determine if value transformations are needed

@@ -294,12 +294,12 @@ package struct ChanDecoder {
 	}
 
 	/++ Return the internal buffer's encoding +/
-	Tuple!(EncodingType, ushort) encoding()
+	Tuple!(EncodingType, short) encoding()
 	{
 		if(!_isSeq) 
-			return tuple(_encoding, cast(ushort) _bytesEa);
+			return tuple(_encoding, cast(short) _bytesEa);
 		else
-			return tuple(EncodingType.LE_INT, cast(ushort) 8);
+			return tuple(EncodingType.LE_INT, cast(short) 8);
 	}
 
 	@property int items(){ return _items;}
@@ -613,7 +613,7 @@ package struct ChanDecoder {
 	 +
 	 + 
 	 +/
-	ubyte[] nextItem(){
+	ubyte[] nextItemBytes(){
 
 		if(_curItem >= _items) return [];
 

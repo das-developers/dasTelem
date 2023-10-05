@@ -1,0 +1,303 @@
+/++ Container for any type of das3 value, both scalars and vectors +/
+module dastelem.item;
+
+import core.exception: RangeError;
+
+import std.conv:      to;
+import std.format:    format;
+import std.range:     ElementType;
+import std.sumtype:   SumType, MatchException, match;
+import std.traits:    isArray;
+
+import dastelem.dtypes: EncodingType, toString;
+
+enum VAR_ITEM_LEN = -1;
+
+alias ItemVal = SumType!(
+	void*, // No item defined
+
+	// Integer value types
+	byte[3],  ubyte[3], short[3], ushort[3], int[3], uint[3], long[3], ulong[3], 
+
+	float[3], double[3],   // Floating types
+	string[3], ubyte[][3]  // string-of-data types
+);
+
+/++ Represents one item (aka scalar or vector) that is read or emitted 
+ +
+ + The underlying storage is a union of most of the basic D types that map to
+ + the das3 stream types as follows:
+ + 
+ +   Das3                D-Type
+ +   ---------------     -------
+ +   byte                byte
+ +   ubyte               ubyte
+ +   BEint:2, LEint:2    short
+ +   BEint:4, LEint:4    int
+ +   BEint:8, LEint:8    long
+ +   BEuint:2, LEuint:2  short
+ +   BEuint:4, LEuint:4  int
+ +   BEuint:8, LEuint:8  long
+ +   utf8                char[]   (null terminated strings)
+ +   none                ubyte[]  (blobs)
+ +
+ + However, be careful with this when reading blobs or strings!  
+ +   If the item is a vector and the data are blobs or strings it will
+ +   allocate a buffer and all strings will be run together!  For blobs
+ +   it's even worse, all N blob components are run together and lose
+ +   thier identity!
+ +/
+struct Item {
+
+	ItemVal values;
+	size_t comps;   // 0 to 3 always
+
+	/++ Redirect value assigment to internal storage 
+	 +
+	 + The other item can be a single value, which is automatically put in 
+	 + component 0.  This is useful for containing <scalar> values.  Otherwise
+	 + whole vector sets can be added.  In order to specifically set one item
+	 + use index assignemnts, for example: 
+	 +   item[i] = other 
+	 + style assignements.  
+	 +/
+	Item opAssign(T)(T thing)
+		if(!is(T : Item)){
+		static if(isArray!T){
+			ElementType!T[3] a;
+			if(thing.length > 3){
+				throw new RangeError("General relativity not supported, max number of vector components is 3");
+			}
+			comps = thing.length;
+ 			a[0..comps] = thing;
+			values = a;
+		}
+		else{
+			static if(is(T :void*)){
+				values = null;
+				comps = 0;
+			}
+			else{
+				T[3] a; a[0] = thing;
+				values = a;
+				comps = 1;
+			}
+		}
+		return this;
+	}
+		
+	@property bool isNull(){
+
+		return values.match!(
+			(void* _) => true,   // Matches if type is void*
+			_ => false           // Matches anything else
+		);	
+	}
+
+	@property string typeStringOf(){
+		return values.match!(
+			a => typeof(a).stringof   // Matches everything
+		);	
+	}
+
+	@property string itemOf(){
+		if(comps == 0) return "";
+		if(comps == 1) return "scalar";
+		return "vector";
+	}
+
+	/++ The number of components in the item.  
+	 + All non-null items have at least one.  For now the max is three.
+	 +/
+	@property ushort components(){
+		return to!ushort(comps);		
+	}
+
+	@property EncodingType encoding(){
+		version(LittleEndian){
+			return values.match!(
+				(void* _)      => EncodingType.NONE, // nothing also has no known encoding
+				(byte[3] _)    => EncodingType.BYTE,
+				(ubyte[3] _)   => EncodingType.UBYTE,
+				(string[3] _)  => EncodingType.UTF8,
+				(ubyte[][3] _) => EncodingType.NONE, 
+
+				(short[3] _)   => EncodingType.LE_INT,
+				(int[3] _)     => EncodingType.LE_INT,
+				(long[3] _)    => EncodingType.LE_INT,			
+				(ushort[3] _)  => EncodingType.LE_UINT,
+				(uint[3] _)    => EncodingType.LE_UINT,
+				(ulong[3] _)   => EncodingType.LE_UINT,
+				(float[3] _)   => EncodingType.LE_REAL,
+				(double[3] _)  => EncodingType.LE_REAL
+			);
+		}
+		version(BigEndian){
+			return values.match!(
+				(void* _)      => EncodingType.NONE, // nothing also has no known encoding
+				(byte[3] _)    => EncodingType.BYTE,
+				(ubyte[3] _)   => EncodingType.UBYTE,
+				(string[3] _)  => EncodingType.UTF8,
+				(ubyte[][3] _) => EncodingType.NONE, 
+
+				(short[3] _)   => EncodingType.BE_INT,
+				(int[3] _)     => EncodingType.BE_INT,
+				(long[3] _)    => EncodingType.BE_INT,			
+				(ushort[3] _)  => EncodingType.BE_UINT,
+				(uint[3] _)    => EncodingType.BE_UINT,
+				(ulong[3] _)   => EncodingType.BE_UINT,
+				(float[3] _)   => EncodingType.BE_REAL,
+				(double[3] _)  => EncodingType.BE_REAL
+			);
+		}
+	}
+
+	/++ The length of each item value. 
+	 + Special values:
+	 +   0 indicates a variable length item
+	 +   -1 indicates an uninitialized item (void*) content
+	 +/
+	@property int sizeEach(){
+		return values.match!(
+			(void* _) => 0,
+			(byte[3] _) => 1,
+			(short[3] _) => 2,
+			(int[3] _) => 4,
+			(long[3] _) => 8,
+			(ubyte[3] _) => 1,
+			(ushort[3] _) => 2,
+			(uint[3] _) => 4,
+			(ulong[3] _) => 8,
+			(float[3] _) => 4,
+			(double[3] _) => 8,
+			(string[3] _) => VAR_ITEM_LEN,  // -1 = variable length, see var_t.shape (SQL)
+			(ubyte[][3] _) => VAR_ITEM_LEN  // -1 = variable length, see var_t.shape (SQL)
+		);
+	}
+
+	int sizeOf(int idx){
+		if(idx > comps)
+			throw new RangeError("Index out of range");
+
+		return values.match!(
+			(void* _) => 0,
+			(ubyte[][3] a) => to!int(a[idx].length),
+			(string[3] a) => to!int(a[idx].length),
+			a => this.sizeEach()
+		);	
+	}
+
+	string info(){
+		if(isNull()) return "empty";
+
+		string sBytesEa = (sizeEach == 0) ? "*":to!string(sizeEach);
+
+		string sVals = values.match!(
+			(void* p) => "null",              // matches null case (void* type)
+			(string[3] a) => format!"%s"(a[0..comps]),
+			a => format!"%s"(a[0..comps])     // matches everything else
+		);
+
+		return format!"%s encoding=%s itemBytes=%s value=%s"(
+			itemOf, encoding().toString(), sBytesEa, sVals
+		);
+	}	
+
+	RT fail(RT)(){
+		throw new MatchException("Requested return type does not match current value type");
+		return RT.init;
+	}
+
+	/++ Get the whole array assuming it is exactly the type given as the 
+	 + template parameter
+	 +/
+	TVal[] get(TVal)(){
+		return values.match!(
+			(TVal[] a) => a[0..3],  // Matches anything that promotable to a slice
+			_ => fail!(TVal[])()    // Match anything else
+		);	
+	}
+
+	/++ Get a single component of an exactly specified type +/
+	TComp get(TComp)(int idx){
+		if(idx > comps)
+			throw new RangeError("Index out of range");
+
+		return values.match!(
+			(TComp[3] a) => a[idx],  // Maches a static array of three things
+			_ => fail!TComp()        // Matches anything else
+		);
+	}
+
+	/++ Convert the entire object to the desired slice type if possible +/
+	TRet[] as(TRet)(){
+		return values.match!(
+			(a) => to!(TRet[])(a[0..comps]),
+			_ => fail!(TRet[])()
+		);
+	}
+
+	/++ Convert the type contained to the type desired if possible +/
+	TRet as(TRet)(int idx){
+		if(idx > comps)
+			throw new RangeError("Index out of range");
+
+		return values.match!(
+			(a) => to!TRet(a[idx]),  // matches anything indexable
+			_ => fail!TRet()         // matches anything else
+		);
+	}
+}
+
+// Tests for the Item structure
+unittest{
+	import std.stdio:   writeln;
+
+	Item item;
+	item.info();
+	
+	byte[3] stuff = [0x01, 0x02, 0x03];
+	item = stuff;
+	writeln(item.info());
+
+	byte[3] copyout = item.get!(byte)();
+	writeln(format!"The copy out was %s"(copyout));
+
+	byte b = item.get!byte(1);
+	writeln(format!"Byte 1 is: %f"(b));
+
+	double d = item.as!(double)(2);
+	writeln(format!"Byte 2 as a double: %f"(d));
+
+	// Now turn it into a scalar
+	item = 3;
+	writeln(item.info());	
+
+	item = null;
+	writeln(item.info());
+
+	string[3] other = ["1.23","2.34","3.45"];
+	item = other;
+	writeln(item.info());
+	string[3] sCopyOut = item.get!string();
+
+	writeln(format!("String 2 is %s")(item.get!string(2)));
+
+	writeln(format!("String 2 as double is %.4e")(item.as!double(2)));
+
+	writeln(format!("Whole item as doubles is %s")(item.as!double()));
+
+	// Now try for 2-D vectors
+	item = [2.45678f, 3.1415f];
+	writeln(item.info());
+
+	// And doubles, just to be sure
+	item = [2.45678, 3.1415];
+	writeln(item.info());
+
+	// Handling 1-component of raw bytes
+	ubyte[] ub = [0x1, 0x2, 0x3, 0x4, 0x5, 0x6];
+	item = [ub];
+
+	writeln(item.info());
+}

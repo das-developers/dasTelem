@@ -189,6 +189,42 @@ private bool _addVarChan(
 	return true;
 }
 
+private T[] _getTableMap(T)(ref Connection pConn, string sTable, ref int offset)
+	if(is(T : double) || is(T : int) || is(T : string))
+{
+
+	QueryParams p;
+
+	static if(is(T: double)){
+		p.sqlCommand = "select from_int,to_real from $1 order by from_int";
+	}
+	static if(is(T: int)){
+		p.sqlCommand = "select from_int,to_int from $1 order by from_int";
+	}
+	static if(is(T: int)){
+		p.sqlCommand = "select from_int,to_string from $1 order by from_int";
+	}
+
+	p.argsVariadic(sTable);
+
+	// Get the answer all at once so that we aren't allocating an array one item
+	// at a time
+	immutable(Answer) mTbl = pConn.execParams(p);
+	
+	T[] pIntMap; 
+	pIntMap.reserve = mTbl.length;
+
+	offset = 0;
+	foreach(i; 0..mTbl.length){
+		pIntMap[i] = mTbl[i][1].as!T;
+		int index = mTbl[i][0].as!int;
+		if(index < offset) offset = index;
+	}
+	
+	return pIntMap;
+}
+
+
 // Given a set of axes, provide a recommended plotting scheme, this is only
 // a hint.  TODO: make this more comprehensive
 private string _recPlotScheme(string[] pAxes){
@@ -605,7 +641,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// Now create either a polynomial or map item for each component
 		int nComps = mCal["ncomp"].as!int;
 
-		// If this is a vector, we're going to need a component dictionary
+		// If this is a vector, we're going to need a component list
 		string[] pComp;
 		if(nComps > 1){
 			infof("Vector cal");
@@ -613,8 +649,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			foreach(i; 0..jvVarComps.array.length)
 				pComp ~= [jvVarComps[i]["name"].str];
 
-			(*pParam)["cals"][sUse]["components"] = parseJson(format!`{%s}`(
-				pComp.map!(s => format!`"%s":{}`(s) ).join(", ")
+			(*pParam)["cals"][sUse]["components"] = parseJson(format!`[%s]`(
+				pComp.map!(s => format!`{"name":"%s"}`(s) ).join(", ")
 			));
 		}
 
@@ -623,7 +659,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			// What to attach it to
 			JsonValue* pCal;
 			if(nComps > 1)
-				pCal = &((*pParam)["cals"][sUse]["components"][pComp[i]]);
+				pCal = &((*pParam)["cals"][sUse]["components"][i]);
 			else
 				pCal = &((*pParam)["cals"][sUse]);
 
@@ -640,18 +676,37 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				break; 
 
 			case "map":   // map cals work for many types of outputs
-
 				switch(sValType){
 					case "real":
-						(*pCal)["map"] = pCalData[i].map!(s => to!double(s)).array;
+						(*pCal)["map"]["values"] = pCalData[i].map!(s => to!double(s)).array;
 						break;
 					case "int":
 					case "unit":
-						(*pCal)["map"] = pCalData[i].map!(s => to!int(s)).array;
+						(*pCal)["map"]["values"] = pCalData[i].map!(s => to!int(s)).array;
 						break;
 					default:
-						(*pCal)["map"] = pCalData[i];
+						(*pCal)["map"]["values"] = pCalData[i];
 				}
+				(*pCal)["map"]["offset"] = 0;
+				break;
+
+			case "map_t": // A mapping too large to fit in a single column
+				int offset;
+				switch(sValType){
+					case "real":
+						(*pCal)["map"]["values"] = 
+							_getTableMap!double(pConn, pCalData[i][0], offset);
+						break;
+					case "int":
+					case "unit":
+						(*pCal)["map"]["values"] = 
+							_getTableMap!int(pConn, pCalData[i][0], offset);
+						break;
+					default:
+						(*pCal)["map"]["values"] =
+							_getTableMap!string(pConn, pCalData[i][0], offset);
+				}
+				(*pCal)["map"]["offset"] = offset;
 				break;
 
 			default:

@@ -22,12 +22,13 @@ import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
-import dastelem.dtypes: jval;
+import dastelem.dtypes: jval, Encoding;
+import dastelem.calib:  VarCalib;
+import dastelem.item:   VAR_ITEM_LEN;
 
 // TODO: Remove these
 enum MAX_SEGMENTS = 16;
 enum MAX_L0IDS    = 32;
-
 
 private alias rep = representation;  // Just a style thing
 alias JsonValue = JSONValue;
@@ -74,7 +75,7 @@ public:
 		foreach(string sDs; jvConf["datasets"].object.byKey()){
 			string sDsPath = format!"%s/%s"(_inst, sDs);
 			_dsCodecs ~= [ 
-				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath) 
+				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath, bCalib) 
 			];
 
 			// Also save off a list of which L0 packet IDs I can parse
@@ -155,7 +156,7 @@ private:
 				// Parse channel data from set of segmented packets
 				bool bRead = false;
 				foreach(ref codec; _dsCodecs){
-					if(codec.read(_segSet[nL0Id][0 .. _packets.front.segno + 1]))
+					if(codec.readPkts(_segSet[nL0Id][0 .. _packets.front.segno + 1]))
 						bRead = true;
 				}
 				if(!bRead){
@@ -168,7 +169,7 @@ private:
 				// by somebody
 				bool bRead = false;
 				foreach(ref codec; _dsCodecs){
-					if(codec.read(_packets.front))
+					if(codec.readPkt(_packets.front))
 						bRead = true;
 				}
 				if(!bRead){
@@ -254,6 +255,7 @@ private:
 	ubyte[] _pHeader;
 	bool    _headerSet;
 	ushort  _pktId;
+	bool    _calib;  // If true output quicklook data
 
 	enum COORD = true;
 	enum DATA  = false;
@@ -261,13 +263,14 @@ private:
 	// Only params with packet data matter after the header is constructed.
 	VarEncoder[] _varEncoders;
 
-	public this(ref JsonValue jvDs, string sConfPath)
+	public this(ref JsonValue jvDs, string sConfPath, bool bCalib)
 	{
 		_name = sConfPath;
 		_headerSet = false;
 		_pktId = to!ushort(jvDs["pktId"].str);
+		_calib = bCalib;
 
-		_mkHeader(jvDs);
+		_mkHeader(jvDs, bCalib);
 
 		// Make codecs for each variable that has packet data 
 		// This needs to be done *in order*
@@ -284,17 +287,63 @@ private:
 			foreach(jv; jvDs["order"].array){
 				string sParam = jv.str;
 				JsonValue jvParam = jvDs["data"][sParam];
+		
+				// LIMITATION NOTE:
+				// The code below assumes that each Usage of a parameter (aka 
+				// each variable) has it's own calibration.   For reference + 
+				// offset pairs calibrated ONLY at the resulting center this is
+				// NOT TRUE.
+				//
+				// An issue could be entered saying that center calibrations of 
+				// ref+offset parameters is not supported.
+				//
+				// 2nd Limitation:  It is assumed that only DATA (not coordinates)
+				// are calibrated.  We know from MAG data that this is not always 
+				// true.
 
-				foreach(sUse; jvParam["vars"].object.byKey())
-					_codecMaybe(jvParam["vars"][sUse], [_name, "data", sParam, sUse], DATA);
+				foreach(sUse; jvParam["vars"].object.byKey()){
+					string[] pPath = [_name, "data", sParam, sUse];
+
+					if(bCalib && ("cals" in jvParam) && (sUse in jvParam["cals"]))
+						_calCodecMaybe(jvParam["vars"][sUse], jvParam["cals"][sUse], pPath);
+					else
+						_codecMaybe(jvParam["vars"][sUse], pPath, DATA);
+				}
 			}
 		}
 	}
 
-	/++ Get just the packet header.  For header-only datasets this
-	+ This is the complete dataset.
-	+/
+	/++ Get just the packet header.  For header-only datasets this is the
+	 + complete dataset.
+	 +/
 	public string header(){return cast(string)_pHeader;}
+
+	private void _calCodecMaybe(
+		ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
+	){
+
+		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
+			return;
+
+		// If I don't have a channel then I can't convert packet data
+		if(!("packet" in jvVar) || !("channels" in jvVar["packet"]))
+			return;
+
+		string sConfPath = pPath.join("/");
+
+		// Tell the var how it should encode itself.  This is stream output
+		// format dependent
+		Encoding tQLEnc = valEncode!SF(calEncode(jvVar, jvCal, pPath));
+
+		// Create the calibrator
+		// NOTE: This is backwards!  Calibrator should wrap a non-calibrated source!
+		// 
+		VarCalib calibrator = VarCalib(jvCal, sConfPath, chanEncode(jvVar, pPath));
+
+		_varEncoders ~= [ 
+			VarEncoder(jvVar, DATA, sConfPath, tQLEnc[0], tQLEnc[1], calibrator) 
+		];
+	}
 
 	private void _codecMaybe(ref JsonValue jvVar, string[] pPath, bool bCoord)
 	{
@@ -309,7 +358,7 @@ private:
 
 		// Tell the var how it should encode itself.  This is stream output
 		// format dependent
-		auto tEnc = valEncode!SF(chanEncode(jvVar, pPath));
+		Encoding tEnc = valEncode!SF(chanEncode(jvVar, pPath));
 
 		_varEncoders ~= [ VarEncoder(jvVar, bCoord, sConfPath, tEnc[0], tEnc[1]) ];
 	}
@@ -328,19 +377,19 @@ private:
 	}
 
 	/++ Read from set of segmented level0 packets +/
-	public bool read(L0PKT[] segSet)
+	public bool readPkts(L0PKT[] segSet)
 	{
 		throw new Exception("Extracting data from segmented packet sets is not yet implemented");
 	}
 
 	/++ Read from a single level 0 packet +/
-	public bool read(ref L0PKT l0Pkt){
+	public bool readPkt(ref L0PKT l0Pkt){
 
 		// Tell all my codecs to ingest a packet.  If any of them said they
 		// read something return true.
 		bool bAny = false;
 		foreach(ref encoder; _varEncoders){
-			if(encoder.read(l0Pkt)) 
+			if(encoder.readPkt(l0Pkt)) 
 				bAny = true;
 		}
 
@@ -425,7 +474,7 @@ static if(SF == StreamFmt.v30){
 	//                        das3 headers                                    //
 	////////////////////////////////////////////////////////////////////////////
 
-	void _mkHeader(ref JsonValue jvDs){
+	void _mkHeader(ref JsonValue jvDs, bool bCalib){
 
 		PktBuf!(USE_HEAP, SF) packet;
 		packet.tag(TagType.Hx, _pktId);
@@ -459,7 +508,8 @@ static if(SF == StreamFmt.v30){
 		if("data" in jvDs){
 			foreach(jv; jvDs["order"].array)
 				_makeParam(
-					DATA, [_name, "data", jv.str], jvDs["data"][jv.str], packet
+					DATA, [_name, "data", jv.str], jvDs["data"][jv.str], packet,
+					bCalib
 				);
 		}
 
@@ -472,9 +522,9 @@ static if(SF == StreamFmt.v30){
 	/* make an indivdual parameter ****************************************** */
 
 	void _makeParam(PK)(
-		bool bCoord, string[] pPath, ref JsonValue jvParam, ref PK packet,
-	)
-	{
+		bool bCoord, string[] pPath, ref JsonValue jvParam, ref PK packet, 
+		bool bCalib = false
+	){
 		string sPhysDim = jvParam["physDim"].str;
 
 		string sParam = pPath[$-1];
@@ -513,20 +563,33 @@ static if(SF == StreamFmt.v30){
 
 		foreach(sUse; jvParam["vars"].object.byKey()){
 			JsonValue jvVar = jvParam["vars"][sUse];
+			JsonValue jvCal;
+
+			// Select things that change based on quicklook, or not quicklook
+			jvCal.object = null;
+			string sUnits = jvVar["units"].str;
+			string sValType = jvVar["valType"].str;
+			if(bCalib){
+				if(("cals" in jvParam)&&(sUse in jvParam["cals"])){
+					jvCal = jvParam["cals"][sUse];
+					sUnits = jvCal["units"].str;
+					sValType = jvCal["valType"].str;
+				}
+			}
 
 			bool bScalar = (jvVar["varType"].str == "scalar");
 			int nComp = 1;
-			
+
 			if(bScalar){
 				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\">\n"(
-					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str
+					sUse, _fixUintType(sValType), _shape(jvVar["shape"]), sUnits
 				);
 			}
 			else{
 				packet.writef!(
 					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s\">\n"
 				)(
-					sUse, _fixUintType(jvVar["valType"]), _shape(jvVar["shape"]), jvVar["units"].str
+					sUse, _fixUintType(sValType), _shape(jvVar["shape"]), sUnits
 				);
 				foreach(jvComp; jvVar["components"].array){
 					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
@@ -560,10 +623,16 @@ static if(SF == StreamFmt.v30){
 			else{
 
 				// Pick a variable encoding based on the channel encoding
-				auto encoding = valEncode!(StreamFmt.v30)( 
-					chanEncode(jvVar, pPath ~ [sUse]) 
-				);
-			
+				Encoding encoding ; 
+				if(!jvCal.isNull){
+					encoding = valEncode!(StreamFmt.v30)(calEncode(
+						jvVar, jvCal, pPath ~[sUse]
+					));
+				}
+				else{
+					encoding = valEncode!(StreamFmt.v30)( chanEncode(jvVar, pPath ~ [sUse]) );
+				}
+
 				string sFill = format!"fill=\"%s\""(fillValue!(StreamFmt.v30)(
 					jvVar, encoding[0], encoding[1]
 				));
@@ -594,7 +663,7 @@ else{
 	//                        das2 headers                                    //
 	////////////////////////////////////////////////////////////////////////////
 	
-	void _mkHeader(ref JsonValue jvDs){
+	void _mkHeader(ref JsonValue jvDs, bool bCalib){
 
 		// The codec definition to das2 logic:
 		//   The codec max dataset rank is 2
@@ -654,12 +723,14 @@ else{
 				if(jvCent["shape"].array[0].integer == 0)
 					continue;
 				
-				auto encCent = valEncode!(StreamFmt.v22)(
-					chanEncode(jvCent, [_name, "coords", "x", sUse])
+				Encoding encCent = valEncode!(StreamFmt.v22)(
+					chanEncode(jvCent, [_name, "coords", sAxis, sUse])
 				);
+				
+				string sUnits = jvCent["units"].str;
 
 				packet.writef!"  <%s name=\"%s\" units=\"%s\" type=\"%s\">\n"(
-					sAxis, jvAx["physDim"].str, legacyUnits(jvCent["units"].str), 
+					sAxis, jvAx["physDim"].str, legacyUnits(sUnits), 
 					legacyEncode(encCent)
 				);
 	
@@ -740,10 +811,26 @@ else{
 				JsonValue jvCent  = jvDs["data"][sParam]["vars"]["center"];
 				long[] pShape = jvCent["shape"].array.map!(jv => jv.integer).array;
 
-				auto encCent = valEncode!(StreamFmt.v22)(
-					chanEncode(jvCent, [_name, "data", sParam, "center"])
-				);
+				// See if there is a calibration for this variable
+				JsonValue jvCal;
+				if(bCalib && ("cals" in jvParam) && ("center" in jvParam["cals"]))
+					jvCal = jvParam["cals"]["center"];
+				else
+					jvCal.object = null;
+
+				Encoding encCent;
+				if(jvCal.isNull())
+					encCent = valEncode!(StreamFmt.v22)(
+						chanEncode(jvCent, [_name, "data", sParam, "center"])
+					);
+				else
+					encCent = valEncode!(StreamFmt.v22)(
+						calEncode(jvCent, jvCal, [_name, "data", sParam, "center"])
+					);
+
 				string sType = legacyEncode(encCent);
+
+				string sUnits = jvCal.isNull ? jvCent["units"].str : jvCal["units"].str;
 
 				// Slide in our automatically determined fill values, these are always
 				// doubles for das2
@@ -756,7 +843,7 @@ else{
 				// We're a yscan, it's the only table type
 				if(pShape.length > 1){
 					packet.writef!"  <yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>"(
-						sParam, sType, jvCent["units"].str, sYScanCoords
+						sParam, sType, sUnits, sYScanCoords
 					);
 
 					if((("properties" in jvParam)&&(jvParam["properties"].array.length > 0))||
@@ -793,8 +880,9 @@ else{
 					// Single "item" per packet, but if vector split into components
 					if("components" in jvCent){
 						foreach(jvComp; jvCent["components"].array){
+							
 							packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\" >\n"(
-								sAxis, jvComp["name"].str, sType, jvCent["units"].str
+								sAxis, jvComp["name"].str, sType, sUnits
 							);
 
 							// I guess just repeat the properties over and over.  Don't know where
@@ -819,7 +907,7 @@ else{
 					}
 					else{
 						packet.writef!"  <%s name=\"%s\" type=\"%s\" units=\"%s\">\n"(
-							sAxis, sParam, sType, jvCent["units"].str
+							sAxis, sParam, sType, sUnits
 						);
 
 						if("properties" in jvParam){
@@ -859,21 +947,20 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
 
 // Little helper, das variable value types aren't unsigned
 // TODO: Remove
-string _fixUintType(ref JsonValue jvValType)
+string _fixUintType(string sValType)
 {
-	string sValType = jvValType.str;
 	return (sValType == "uint") ? "int" : sValType;
 }
 
-/++ Get the channel data encoding for packet data in an variable
+/++ Get the channel data encoding for packet data in a variable
  + 
  + Returns: (encoding, bytes/item )
  +/
-Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
+Encoding chanEncode(ref JsonValue jvVar, string[] pPath){
 
 	// Check all channels have same encoding
 	string sEnc;
-	ushort uByte;
+	short nByte;
 	string sL0Id;
 	int nChans = 0;
 	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
@@ -882,7 +969,7 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 		JsonValue jvChan = jvVar["packet"]["channels"][sChan];
 
 		string sChanEnc = jvChan["enc"].str;
-		ushort uChanByte = to!ushort(jvChan["bytes"].integer);
+		short nChanByte = to!short(jvChan["bytes"].integer);
 
 		// TODO: REMOVE THIS HACK!
 		//
@@ -895,16 +982,16 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 		// resolve this problem, but for now we have... this hack.
 		if("seqbeg" in jvChan){
 			sChanEnc = "LEint";  // <-- assumes machine not BE!
-			uChanByte = 8;
+			nChanByte = 8;
 		}
 
 		if(sEnc.length == 0){
 			sEnc = sChanEnc;
 			sL0Id = sChan;
-			uByte = uChanByte;
+			nByte = nChanByte;
 		}
 		else{
-			if((sEnc != sChanEnc)||(uChanByte != uByte))
+			if((sEnc != sChanEnc)||(nChanByte != nByte))
 				throw new ProdException(StreamExc.Server, format!(
 					"Encoding mismatch between source channel %s and %s for %s"~
 					"/packet/channels"
@@ -918,11 +1005,84 @@ Tuple!(string, ushort) chanEncode(ref JsonValue jvVar, string[] pPath){
 		);
 	}
 
-	return tuple(sEnc, uByte);
+	return tuple(sEnc, nByte);
 }
 
+/++ Get the calibrated data encoding for data in a variable
+ + 
+ + Returns: (encoding, bytes/item )
+ +/
+Encoding calEncode(
+	ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
+){
+
+	// Start with the encoding of the underlying Level 1 data
+	Encoding encL1 = chanEncode(jvVar, pPath);
+	string sL1Enc = encL1[0];
+	ushort uL1Len = encL1[1];
+
+	// HACK ALERT:
+	//
+	//  We are duplicating logic that should be in the VarCalib struct!
+	//
+	//  Reorder the DsCodec constructor so that the VarCalib structs are 
+	//  created BEFORE the header is output
+	
+	if(!("valType" in jvCal))
+		throw new ProdException(StreamExc.Server, format!(
+			"Calibrated data 'valType' missing for '%s' packet data"
+		)(pPath.join("/")));
+
+	// Here we work backwards, given the output type of an expected 
+	// calibrator, pick an useful das3 encoding.  since we (once again)
+	// HAVE not created the calibrator! we don't know how to answer
+	// this question correctly!
+
+	// Furthermore: Calibrators should wrap parameters completely but
+	//              provide the same external interface.
+
+	string sEnc;
+	short nSize;  //<-- This is too short for some string data outputs
+
+	// See quicklook.sql, cal_t.valtype for a list of acceptable values
+	switch(jvCal["valType"].str){
+		case "bool": sEnc = "byte"; nSize = 1; break;
+
+		// Int conversions are almost never going to come up.  Just hard lock
+		// to 4-bytes for now
+		case "int":
+			version(LittleEndian){ sEnc = "LEint"; }
+			version(BigEndian){    sEnc = "BEint"; }
+			nSize = 4;
+			break;
+
+		case "real":
+			// Just use floats unless input is greater then 23 bits, which
+			// is the mantissa of a IEEE single precision floating point value
+			version(LittleEndian){ sEnc = "LEreal"; }
+			version(BigEndian){    sEnc = "BEreal"; }
+			nSize = (uL1Len < 3) ? 4: 8;
+			break;
+		case "string": sEnc = "string"; nSize = VAR_ITEM_LEN; break;  // <-- varible length
+
+		// Use preference for TT2K here.  Could go to solar sys barycenter
+		// ephemeris for planetary missions
+		case "datetime": 
+			version(LittleEndian){ sEnc = "LEint"; }
+			version(BigEndian){    sEnc = "BEint"; }
+			nSize = 8; 
+			break;
+
+		default:
+			assert(0);
+	}
+	
+	return tuple(sEnc, nSize);
+}
+
+
 // Given a channel encoding, decide what value encoding it should output
-Tuple!(string, ushort) valEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
+Encoding valEncode(StreamFmt SF)(Encoding encode)
 {
 
 	static if(SF == StreamFmt.v22){
@@ -933,9 +1093,9 @@ Tuple!(string, ushort) valEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
 			throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
 		
 		if(encode[1] > 4)
-			return tuple("LEreal", cast(ushort)8);
+			return tuple("LEreal", cast(short)8);
 		else
-			return tuple("LEreal", cast(ushort)4);
+			return tuple("LEreal", cast(short)4);
 	}
 	else{
 		// Just pass through anything that's not BE
@@ -949,7 +1109,7 @@ Tuple!(string, ushort) valEncode(StreamFmt SF)(Tuple!(string, ushort) encode)
 // Convert from the new encoding to the old das2 encoding.  Basically
 // everything gets squashed down to floats or doubles and there is 
 // no unsigned.  Strings just can't be transmitted.
-string legacyEncode(Tuple!(string, ushort) encode){
+string legacyEncode(Encoding encode){
 
 	// encode = string type, item bytes
 	if(encode[1] > 4){
@@ -1019,7 +1179,7 @@ string _shape(ref JsonValue jvShape){
 	foreach(i; 0..pShape.length){
 		if(i > 0) sShape ~= ";";
 
-		sShape ~= (pShape[i] == -1) ? 
+		sShape ~= (pShape[i] == VAR_ITEM_LEN) ? 
 			"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) );
 	}
 	sShape ~="\"";

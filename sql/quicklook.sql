@@ -11,10 +11,10 @@ create table cal_t (
 	param varchar(32) not null,
 	use varchar(16) not null default 'center',
 	physdim varchar(32) not null default '',
-	caltype varchar(16) not null check(caltype in ('poly','map')),
+	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t')),
 	caldata text[][] not null,
 	units text not null,
-	valtype varchar(8) not null check (valtype in ('bool','int','unit','real','string','datetime')),
+	valtype varchar(8) not null check (valtype in ('bool','int','real','string','datetime')),
 
 	extsrc text,
 	extdate date,

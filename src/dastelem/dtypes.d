@@ -1,5 +1,4 @@
 /++ Converting various runtime data types to basic D types +/
-
 module dastelem.dtypes;
 
 import std.array:     array;
@@ -8,9 +7,11 @@ import std.bitmanip:  read;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
+import std.json:      JSONValue, parseJSON;
 import std.range:     ElementType;
 import std.system:    Endian;
-import std.json:      JSONValue, parseJSON;
+import std.traits:    isArray;
+import std.typecons:  Tuple;
 
 alias JsonValue = JSONValue;  // Just a style thing, don't like screaming vars
 alias parseJson = parseJSON;
@@ -20,8 +21,17 @@ alias ET = ElementType;
 alias BE = Endian.bigEndian;
 alias LE = Endian.littleEndian;
 
+alias Encoding = Tuple!(string, short);
+
 /* ************************************************************************* */
 /* Runtime Json Values */
+
+/++ Get arrays of boolean types +/
+T jval(T)(JsonValue jv)
+	if(is(ET!T == bool)){
+
+	return jv.array.map!(je => to!(ET!T)(je.boolean)).array;
+}
 
 /++ Get arrays of integer types +/
 T jval(T)(JsonValue jv)
@@ -47,7 +57,7 @@ T jval(T)(JsonValue jv)
 T jval(T)(JsonValue jv)
 	if(is(ET!T == double) || is(ET!T == float)) 
 {
-	return jv.array.map!(je => je.floating).array;
+	return jv.array.map!(je => to!(ET!T)(je.floating)).array;
 }
 
 /++ Return a single floating type +/
@@ -72,9 +82,6 @@ T jval(T)(JsonValue jv)
 }
 
 /* Parsing & Streaming Binary Data **************************************** */
-
-
-/*  Experimental!  All content below subject to revision or retraction */
 
 /++ Flags corresponding to the output types given in:
  +     das-basic-stream-v3.0.xsd  
@@ -115,10 +122,27 @@ EncodingType encodingType(string sEncoding){
 	assert(0);
 }
 
+string toString(EncodingType et){
+	switch(et){
+      case  EncodingType.NONE:    return "none";
+		case  EncodingType.BYTE:    return "byte";
+		case  EncodingType.UBYTE:   return "ubyte";
+		case  EncodingType.UTF8:    return "utf8";
+		case  EncodingType.BE_INT:  return "BEint";
+		case  EncodingType.BE_UINT: return "BEuint";
+		case  EncodingType.BE_REAL: return "BEreal";
+		case  EncodingType.LE_INT:  return "LEint";
+		case  EncodingType.LE_UINT: return "LEuint";
+		case  EncodingType.LE_REAL: return "LEreal";
+		default:
+			assert(0);
+	}
+}
+
 bool encHasEndian(EncodingType et)
 {
-	return ((et == EncodingType.BYTE)||(et == EncodingType.UBYTE)||
-	        (et == EncodingType.UTF8));
+	return ! ((et == EncodingType.BYTE)||(et == EncodingType.UBYTE)||
+	          (et == EncodingType.UTF8)||(et == EncodingType.NONE)    );
 }
 
 bool encSameEndian(EncodingType t1, EncodingType t2)
@@ -230,5 +254,4 @@ OT dval(OT=long)(ubyte[] pBuf, EncodingType enc)
 	);
 	return OT.init; // shutup compiler
 }
-
 
