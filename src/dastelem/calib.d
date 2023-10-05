@@ -110,7 +110,7 @@ private:
 		foreach(iComp; 0..jvPoly.length){
 			size_t u = jvPoly[iComp].array.length;
 
-			if(u < 3){
+			if(u < 2){
 				throw new ProdException(StreamExc.Server, format!(
 					"Config %s, Calibration polynomials must be at least order 1"
 				)(_confPath));	
@@ -275,8 +275,8 @@ public:
 			foreach(iComp; 0..input.components){
 				double dTmp = input.as!double(iComp);
 				
-				foreach(iPower; 0.._order[iComp]+1)
-					aDouble[iComp] += _poly[iPower][iComp] * dTmp^^iPower;
+				foreach(iPower; 0..(_order[iComp]+1))
+					aDouble[iComp] += _poly[iComp][iPower] * dTmp^^iPower;
 			}
 			if(_encLenOut < 5){
 				float[3] aFloat;

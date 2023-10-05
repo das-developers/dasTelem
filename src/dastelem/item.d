@@ -232,7 +232,8 @@ struct Item {
 	/++ Convert the entire object to the desired slice type if possible +/
 	TRet[] as(TRet)(){
 		return values.match!(
-			(a) => to!(TRet[])(a[0..comps]),
+			(TRet[] a) => a[0..comps],
+			(a)        => to!(TRet[])(a[0..comps]),
 			_ => fail!(TRet[])()
 		);
 	}
@@ -259,6 +260,9 @@ unittest{
 	byte[3] stuff = [0x01, 0x02, 0x03];
 	item = stuff;
 	writeln(item.info());
+
+	writeln(format!("Whole item as bytes %s")(item.as!byte()));
+	writeln(format!("Whole item as ulongs %s")(item.as!ulong()));
 
 	byte[3] copyout = item.get!(byte)();
 	writeln(format!"The copy out was %s"(copyout));

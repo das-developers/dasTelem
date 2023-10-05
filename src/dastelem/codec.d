@@ -563,10 +563,10 @@ static if(SF == StreamFmt.v30){
 
 		foreach(sUse; jvParam["vars"].object.byKey()){
 			JsonValue jvVar = jvParam["vars"][sUse];
-			JsonValue jvCal;
+			JsonValue jvCal;  // starts as null DON'T use jvCal = null
+			                  // because that changes the type to .object (tag 0x6)
 
 			// Select things that change based on quicklook, or not quicklook
-			jvCal.object = null;
 			string sUnits = jvVar["units"].str;
 			string sValType = jvVar["valType"].str;
 			if(bCalib){
@@ -815,9 +815,7 @@ else{
 				JsonValue jvCal;
 				if(bCalib && ("cals" in jvParam) && ("center" in jvParam["cals"]))
 					jvCal = jvParam["cals"]["center"];
-				else
-					jvCal.object = null;
-
+				
 				Encoding encCent;
 				if(jvCal.isNull())
 					encCent = valEncode!(StreamFmt.v22)(
