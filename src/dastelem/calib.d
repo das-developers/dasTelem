@@ -9,6 +9,7 @@ import std.conv:      to;
 import std.format:    format;
 import std.json:      JSONValue;
 import std.range:     ElementType;
+import std.stdio:     stderr;
 import std.sumtype:   SumType, match;
 import std.traits:    isArray;
 
@@ -239,7 +240,7 @@ public:
 					pJvCals ~= [jvCal["components"][iComp]["polynomial"] ];
 			}
 			else{
-				pJvCals = [ jvCal["ploynomial"] ];
+				pJvCals = [ jvCal["polynomial"] ];
 			}
 					
 			_setPoly(pJvCals, srcEnc);

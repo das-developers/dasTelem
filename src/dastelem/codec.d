@@ -275,12 +275,12 @@ private:
 		// Make codecs for each variable that has packet data 
 		// This needs to be done *in order*
 		
-		foreach(sParam; aCoOrder){
-			if(!(sParam in jvDs["coords"])) continue;
-			JsonValue jvParam = jvDs["coords"][sParam];
+		foreach(sAxis; aCoOrder){
+			if(!(sAxis in jvDs["coords"])) continue;
+			JsonValue jvParam = jvDs["coords"][sAxis];
 
 			foreach(sUse; jvParam["vars"].object.byKey())
-				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sParam, sUse], COORD);
+				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sAxis, sUse], COORD);
 		}
 
 		if("data" in jvDs){
