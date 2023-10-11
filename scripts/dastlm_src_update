@@ -740,7 +740,7 @@ def getDas2Src(dReplace, bInterval=False):
 			dData = dReplace['data']
 			if 'title' in dData[sVar]: sInfo = dData[sVar]['title']
 			else: sInfo = dData[sVar]['label']
-			lOut.append("    data_%02d=\"%s|%s\""%(i, sVar, sInfo))
+			lOut.append("    item_%02d=\"%s|%s\""%(i, sVar, sInfo))
 			i += 1
 		if i > 0: lOut.append("    ")
 
@@ -755,7 +755,7 @@ def getDas2Src(dReplace, bInterval=False):
 
 	sOut = "\n".join(lOut)
 	sOut += "\n"
-	return "[00]%06d%s"%(len(sOut), sOut)
+	return "[00]%06d%s"%(len(sOut.encode("utf-8")), sOut)
 
 # ########################################################################## #
 

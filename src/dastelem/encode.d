@@ -529,10 +529,11 @@ public:
 				continue;
 			}
 
-			ulong uBeg = i*_srcLen*_comps;
-			ulong uEnd = uBeg + _srcLen*_comps;
+			//ulong uBeg = i*_srcLen*_comps;
+			//ulong uEnd = uBeg + _srcLen*_comps;
 
-			item = _getItem(pSrc[uBeg .. uEnd], _comps, _srcType, _srcLen);
+			//item = _getItem(pSrc[uBeg .. uEnd], _comps, _srcType, _srcLen);
+			item = _getItem(pSrc, _comps, _srcType, _srcLen);
 
 			// Calibrate the vector here if desired...
 			// Converting to a different time standard for das2 is a hard-coded calibration
