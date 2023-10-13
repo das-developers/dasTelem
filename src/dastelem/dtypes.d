@@ -7,7 +7,7 @@ import std.bitmanip:  read;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
-import std.json:      JSONValue, parseJSON;
+import std.json:      JSONType, JSONValue, parseJSON;
 import std.range:     ElementType;
 import std.system:    Endian;
 import std.traits:    isArray;
@@ -15,6 +15,7 @@ import std.typecons:  Tuple;
 
 alias JsonValue = JSONValue;  // Just a style thing, don't like screaming vars
 alias parseJson = parseJSON;
+alias JsonType  = JSONType;
 
 alias ET = ElementType;
 
@@ -78,7 +79,16 @@ T jval(T)(JsonValue jv)
 T jval(T)(JsonValue jv)
 	if(is(T == string)) 
 {
-	return jv.str;
+	switch(jv.type){
+		case JsonType.string: return jv.str;
+		case JsonType.integer: return to!T(jv.integer);
+		case JsonType.uinteger: return to!T(jv.uinteger);
+		case JsonType.float_: return to!T(jv.floating);
+		case JsonType.true_: return "true";
+		case JsonType.false_: return "false";
+		default:
+			return jv.toString();
+	}
 }
 
 /* Parsing & Streaming Binary Data **************************************** */

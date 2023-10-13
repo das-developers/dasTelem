@@ -6,7 +6,7 @@
 
 module dastelem.codec;
 
-import std.algorithm: canFind, map;
+import std.algorithm: canFind, map, sum;
 import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
@@ -616,8 +616,9 @@ static if(SF == StreamFmt.v30){
 				packet.write("      </values>\n".rep);
 			}
 			else if ("sequence" in jvVar){
-				packet.writef!("      <sequence minval=\"%.6e\" interval=\"%.6e\" />\n")(
-					jvVar["sequence"]["minval"].floating, jvVar["sequence"]["interval"].floating
+				packet.writef!("      <sequence minval=\"%s\" interval=\"%s\" />\n")(
+					jvVar["sequence"]["minval"].jval!string, 
+					jvVar["sequence"]["interval"].jval!string
 				);
 			}
 			else{
@@ -782,7 +783,8 @@ else{
 					"nitems=\"%d\" yUnits=\"%s\" yTagMin=\"%s\" yTagInterval=\"%s\""
 				)(
 					jvTags["shape"].array[1].integer, jvTags["units"].str, 
-					jvTags["minval"].str, jvTags["interval"].str
+					jvTags["sequence"]["minval"].jval!string, 
+					jvTags["sequence"]["interval"].jval!string
 				);
 			}
 			else{
@@ -793,12 +795,13 @@ else{
 
 			// This axis properties are going to end up in the yScan
 			if((sAxis == "y")&&("properties" in jvAx)){
-				pYProps = jvAx["properites"].array.map!(jv => Property(jv)).array;
+				pYProps = jvAx["properties"].array.map!(jv => Property(jv)).array;
 			}
 		}
 
-		// If the data has a shape of [-1], it goes in Y (unless we have Y center coords, then
-		// it goes in Z).  If it has a shape of [-1, fixed] it goes in y scan.
+		// If the data has a shape of [-1], it goes in Y (unless we have Y center coords,
+		// that are also shape [-1] then it goes in Z).  
+		// If it has a shape of [0, fixed] it goes in y scan.
 		if("data" in jvDs){
 
 			// Have to output these according to the Dataset ordering parameter
@@ -839,8 +842,10 @@ else{
 				];
 
 				// We're a yscan, it's the only table type
-				if(pShape.length > 1){
-					packet.writef!"  <yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>"(
+				int nDims = pShape.map!(a => a != 0 ? 1 : 0).sum;
+
+				if(nDims > 1){
+					packet.writef!"  <yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>\n"(
 						sParam, sType, sUnits, sYScanCoords
 					);
 
@@ -848,32 +853,36 @@ else{
 						(pYProps.length > 0)){
 						packet.write("    <properties\n".rep);
 						if(pYProps.length > 0){
-							packet.writef!"    %s\n"(
+							packet.writef!"      %s\n"(
 								pYProps
 									.map!(p => _info2Summary(p))
-									.map!(p => p.toXmlStr!(StreamFmt.v22))
-									.map!(s => format!"y%s%s"(s[0..1].toUpper(), s[1..$]))
-									.join("    \n")
+									.map!(p => p.toXmlStr!(StreamFmt.v22)("y"))
+									.join("\n      ")
 							);
 						}
 						if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
-							packet.writef!"    %s\n"(
+							packet.writef!"      %s"(
 								jvParam["properties"]
 									.array
 									.map!(jv => Property(jv))
 									.map!(p => _info2Summary(p))
-									.map!(p => p.toXmlStr!(StreamFmt.v22))
-									.map!(s => format!"z%s%s"(s[0..1].toUpper(), s[1..$]))
-									.join("    \n")
+									.map!(p => p.toXmlStr!(StreamFmt.v22)("z"))
+									.join("\n      ")
 							);
 						}
-						packet.write("    />\n".rep);
+						packet.write("\n    />\n".rep);
 					}
 					
 					packet.write("  </yscan>\n".rep);
 				}
 				else{
-					string sAxis = ("y" in jvDs["coords"]) ? "z" : "y";
+
+					// a VAR_ITEM_LEN (-1) in the 1st shape position means the Y's vary 
+					// with this data item, so the item must be a 'z' axis item.
+					string sAxis = 
+						("y" in jvDs["coords"]) && ("center" in jvDs["coords"]["y"]["vars"]) &&
+						(jvDs["coords"]["y"]["vars"]["center"]["shape"][0].integer == VAR_ITEM_LEN) ? 
+						"z" : "y";
 					
 					// Single "item" per packet, but if vector split into components
 					if("components" in jvCent){
