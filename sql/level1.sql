@@ -406,6 +406,44 @@ properties along with a single center variable that whose values
 are taken from data packets which has no defined units.  This
 is the most common L1 data parameter type.';
 
+
+create or replace procedure param_simple_r2(
+	sInst varchar(5), sDs varchar(16), sParam varchar(32), sPhysDim varchar(32),  
+	aShape int[], sValType varchar(16), bDefOut bool, sLabel text, sInfo text
+) 
+as $do$
+begin
+
+	-- Check that they aren't trying to make coordinates
+	if sParam in ('x','y','z','r','ρ','θ','φ') then
+		raise exception 'param_simple can not be used to create coordinate dimenions';
+	end if;
+
+	insert into param_t (instrument, dataset, pdim, param, defout)
+		values (sInst, sDs, sPhysDim, sParam, bDefOut);
+
+	if sLabel is not null then
+		insert into pprop_t (instrument, dataset, param, pname, pval)
+			values (sInst, sDs, sParam, 'label', sLabel);
+	end if;
+	if sInfo is not null then
+		insert into pprop_t (instrument, dataset, param, pname, pval)
+			values (sInst, sDs, sParam, 'info', sInfo);
+	end if;
+
+	insert into var_t (
+		instrument, dataset, param, use, comps, datasrc, valtype, shape
+	) values (
+		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, aShape
+	);
+end
+$do$ language plpgsql;
+
+comment on procedure param_simple_r2 is 
+'Create a rank 1 or 2 scalar data parameter with a label and info
+properties along with a single center variable that whose values
+are taken from data packets which has no defined units.';
+
 -- The Crossover, how to get L0 values into L1 structures ------------------ --
 --
 -- In application code a channel is merely an object which provides these 
