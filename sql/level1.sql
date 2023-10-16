@@ -554,7 +554,11 @@ create table chan_t (
 
 	foreign key (instrument, dataset, param, use) references 
 		var_t (instrument, dataset, param, use) on delete no action 
-		on update cascade
+		on update cascade,
+
+	-- Check constraint to make sure number of reassembled subcom items fits
+	-- into the number of output bytes.
+	check ((subid is null) or (cardinality(subid)*bits <= bytes*8))
 );
 
 comment on table chan_t is
