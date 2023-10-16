@@ -766,6 +766,8 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 		sType 
 	"""
 
+	#print(json.dumps(dRep, indent="  "))
+	
 	if sObjType == 'HttpStreamSrc':
 		sObjVer = "0.7"
 		sBaseUrl = "%s/source/%s/flex"%(dRep['server'], dRep['lowerId'].lower())
@@ -963,6 +965,7 @@ def getInternalStream(dRep):
 
 	sReadChans = ""
 	if 'data' in dRep:
+		#print(json.dumps(dRep, indent="  "))
 		dVars = dRep['data']
 		lDef = [
 			dVars[sKey]['flag'] for sKey in list(dVars.keys()) 
@@ -971,6 +974,9 @@ def getInternalStream(dRep):
 		sDef = ','.join(lDef)
 		if len(sDef) > 0:
 			sReadChans = "#[read.data#-P @#-P %s]"%sDef
+		elif len(dVars.keys()) > 1:
+			# Allow for an optional selection pattern if there's more then one data item
+			sReadChans = "#[read.data#-P @#] "
 
 	dOut = {
 		"parameters": {
@@ -1446,7 +1452,7 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 
 	dRep['data'] = {}
 	sQuery = "select dataset,param from param_t where instrument = "+\
-		"'%s' and not coord; "%sInst
+		"'%s' and not coord order by seq; "%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llChan = cur.fetchall()
@@ -1649,7 +1655,7 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 				'enabled':lChan[1], 'flag':sChan.lower(), 'label':sLabel
 			}
 			if sChan in dInfo:
-				dRep['data'][sChan.lower()]['title'] = sInfo
+				dRep['data'][sChan.lower()]['title'] = dInfo[sChan]
 
 			if not lChan[1]:
 				# If the channel is not on by default, add a parameter to enable it
