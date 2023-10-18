@@ -17,6 +17,8 @@ int main(string[] argv){
 
 	string nTt2k;
 
+	bool bReverse = false;
+
 	if(argv.length < 2){
 		stderr.writeln("No time value specified, use -h for help.");
 		return 3;
@@ -30,18 +32,36 @@ Multiple arguements are understood.
 
 Usage example with three conversions:
    tt2k_utc 0 699610317716175000 700217826328142000
+
+Reverse usage example with three conversions:
+   tt2k_utc -r 2000-01-01T11:58:55.816 2022-03-03T20:10:48.532174976 2022-03-10T20:55:57.144141952
+
+Since current das2C time handling routes everything through a double
+prescision value, as of 2023, TT2000 times are only accurate when 
+rounded to microseconds.  Nanosecond precision is not yet supported.
+This can be seen by preforming the forward and reverse translation of
+UTC times specified to nanoseconds precision.
 ");
 			return 0;
 		}
+		if(arg.equal("-r")) bReverse = true;
 	}
 
+	size_t iStart = bReverse ? 2 : 1;
 
-	foreach(arg; argv[1..$]){
-		long nTime = to!long(arg);
+	foreach(arg; argv[iStart..$]){
 
-		DasTime dt = UNIT_TT2000.toTime(nTime);
+		if(bReverse){
+			DasTime dt = DasTime(arg);
+			long nTime = to!long(UNIT_TT2000.convert(dt));
+			writeln(format!"%s -> %d"(dt.isoShort(), nTime));
 
-		writeln(format!"%d -> %s"(nTime, dt.isoShort()));
+		}
+		else{
+			long nTime = to!long(arg);
+			DasTime dt = UNIT_TT2000.toTime(nTime);
+			writeln(format!"%d -> %s"(nTime, dt.isoShort()));
+		}
 	}
 	return 0;
 }
