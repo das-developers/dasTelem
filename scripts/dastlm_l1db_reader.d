@@ -30,6 +30,7 @@ import std.conv:      ConvException, to;
 import std.exception: enforce;
 import std.format:    format;
 import std.json:      JSONValue;
+import std.math:      fabs;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, stderr;
@@ -79,6 +80,7 @@ int main(string[] argv){
 	bool bQuicklook = false;
 	bool bAllHdrs = false;
 	bool bPrnConf = false;
+	float rPad = 1.0;
 
 	string DBCONN = "postgresql://tlm_ro@localhost/dastelem";
 	string sDbConn = DBCONN;
@@ -177,6 +179,11 @@ int main(string[] argv){
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
 		for new data within the given range.", &bRealTime,
+
+		"pad|p",
+		"The amount of time to add to each requested time range so that long packet
+		tails show up on plots.  Defaults to " ~ format!"%.2f"(rPad) ~ "seconds.",
+		&rPad,
 
 		"quicklook|q",
 		"Output Quicklook data instead of Level 1 by prefroming simple conversions
@@ -281,8 +288,10 @@ int main(string[] argv){
 		iModel = model[1];
 
 		if(!bPrnConf){
-			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
-			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
+			// Time padding 
+			long nPad = to!long(fabs(rPad)*1e9);
+			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg)) - nPad;
+			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd)) + nPad;
 		}
 	}
 	catch(Exception ex){
