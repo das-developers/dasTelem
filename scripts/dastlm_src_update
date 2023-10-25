@@ -668,7 +668,7 @@ def getInternalMerged(dRep):
 				"label": "das3 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
-					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-a @#] "%dRep,
+					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-A @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				],

@@ -167,7 +167,7 @@ int main(string[] pArgs){
 			// Get the list of AppIDs for the expected stream types, or just read
 			// a specific list.
 			if(sApids.length == 0){
-				pApids = apidsByInst(conn, sInst);
+				pApids = lv0ApidsByInst(conn, sInst);
 				if(pApids.length == 0)
 					throw new Exception(format!(
 						"No APIDS in for stream type(s) %s for instrument %s"

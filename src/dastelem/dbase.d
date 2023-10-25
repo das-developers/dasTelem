@@ -114,9 +114,9 @@ string[] setsByInst(ref Connection conn, string sInst)
 	return pRet;
 }
 
-/++ Ask the database for the AppIDs defined for an instrument 
+/++ Ask the database for the AppID associated with a channel for this instrument
  +/
-ushort[] apidsByInst(ref Connection conn, string sInst, string[] pStreams = [])
+ushort[] lv1ApidsByInst(ref Connection conn, string sInst, string[] pStreams = [])
 {
 	QueryParams p;
 	
@@ -156,6 +156,27 @@ ushort[] apidsByInst(ref Connection conn, string sInst, string[] pStreams = [])
 	return pRet;
 }
 
+/++ Ask the database for the AppID associated with with an instrument, even
+ + if no specific channels are defined
+ +/
+ushort[] lv0ApidsByInst(ref Connection conn, string sInst)
+{
+	QueryParams p;
+	p.sqlCommand = "select apid from apid_t where instrument = $1 order by apid;";	
+	
+	p.argsVariadic(sInst.toUpper());
+	immutable Answer aTbl = conn.execParams(p);
+	if(aTbl.length == 0)
+		return [];
+
+	ushort[] pRet;  // Dynamic array, hence the 'p'ointer mnemonic
+	foreach(row; aTbl.rangify()){
+		pRet ~= row[0].as!ushort;
+	}
+	return pRet;
+}
+
+
 /++ Print APIDs for an instrument in a way that's useful for command line programs +/
 int listApids(ref Connection pConn, string sInst){
 	int nApids = 0;
@@ -189,7 +210,7 @@ int listModels(ref Connection pConn, string sInst)
 	stderr.write(format!"%s Models:\n"(sInst.toUpper()));
 
 	p.sqlCommand = 
-		"select mtoken, model, label, info from model_t "~
+		"select model, mid, label, info from model_t "~
 		"where instrument = $1 "~
 		"order by model";
 	p.argsVariadic(sInst.toUpper());

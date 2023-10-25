@@ -43,7 +43,7 @@ import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
-                       checkModel, isInstrument, apidsByInst, setsByInst;
+                       checkModel, isInstrument, lv1ApidsByInst, setsByInst;
                        
 import dastelem.config: codecConfig;
 import dastelem.codec:  streamCodec;
@@ -271,7 +271,7 @@ int main(string[] argv){
 		// Get the list of AppIDs for the expected stream types, or just read
 		// a specific list.
 		if(sApids.length == 0){
-			pApids = apidsByInst(conn, sInst, pSets);
+			pApids = lv1ApidsByInst(conn, sInst, pSets);
 			if(pApids.length == 0)
 				throw new Exception(format!(
 					"No APIDS in for dataset(s) %s for instrument %s"
