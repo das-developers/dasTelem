@@ -734,8 +734,10 @@ def getDas2Src(dReplace, bInterval=False):
 	if (len(lSci) > 0) or (len(lTech) > 0):
 		lOut.append("    ")
 
+	# To work around an autoplot bug, only provide items if there are less then
+	# about 10 of them...
 	i = 0
-	if 'data' in dReplace:
+	if 'data' in dReplace and len(dReplace['data']) < 10:
 		for sVar in dReplace['data']:
 			dData = dReplace['data']
 			if 'title' in dData[sVar]: sInfo = dData[sVar]['title']
