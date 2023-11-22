@@ -144,6 +144,7 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 
 	dOut = {
 		"label": dRep['label'],   # <-- Fill here
+		"name":  dRep['name'],    # <-- Fill here (a token, not multi-lingual)
 		"title": dRep['description'],  # <-- Fill here
 		"type": sObjType,   # <-- Fill here
 		"version": sObjVer,# <-- Fill here
@@ -236,6 +237,7 @@ def getFlexL0Cover(dRep):
 
 	dOut = {
 		"label": dRep['label'],
+		"name":  dRep['name'],
 		"title": dRep['description'],
 		"type": "HttpStreamSrc",
 		"version":"0.7",
@@ -480,6 +482,7 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 
 	dOut = {
 		"label": dRep['label'],   # <-- Fill here
+		"name":  dRep['name'],    # <-- Fill here
 		"title": dRep['description'],  # <-- Fill here
 		"type": sObjType,   # <-- Fill here
 		"version": sObjVer,# <-- Fill here
@@ -741,8 +744,13 @@ def getDas2Src(dReplace, bInterval=False):
 		for sVar in dReplace['data']:
 			dData = dReplace['data']
 			if 'title' in dData[sVar]: sInfo = dData[sVar]['title']
-			else: sInfo = dData[sVar]['label']
-			lOut.append("    item_%02d=\"%s|%s\""%(i, sVar, sInfo))
+			elif 'label' in dData[sVar]: sInfo = dData[sVar]['label']
+			else: sInfo = None
+
+			if sInfo:
+				lOut.append("    item_%02d=\"%s|%s\""%(i, sVar, sInfo))
+			else:
+				lOut.append("    item_%02d=\"%s\""%(i, sVar))
 			i += 1
 		if i > 0: lOut.append("    ")
 
@@ -786,6 +794,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 
 	dOut = {
 		"label": dRep['label'],   # <-- Fill here
+		"name":  dRep['name'],    # <-- Fill here
 		"title": dRep['description'],  # <-- Fill here
 		"type": sObjType,   # <-- Fill here
 		"version": sObjVer,# <-- Fill here
@@ -805,7 +814,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 				"format.sigdigit": { "required": False,"type": "integer", "range": [2,17]},
 				"format.delim": {"required": False,"type":"string"},
 				"format.serial": {
-					"name": "Serialization","required": False,"type": "enum",
+					"label": "Serialization","required": False,"type": "enum",
 					"enum": ["text","binary"]
 				},
 				"format.version": {"required": False, "type": "string" }
@@ -1283,6 +1292,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	# CDPU, EM-1
 	dRep['description'] = "%s %s: Level 0"%(sInst, dRep['modelLabel'])
 	dRep['label']  = dRep['modelLabel']
+	dRep['name']   = "%s_%s"%(sInst.lower(), sModel.lower())
 
 	# Get the AppID filters
 	sQuery = "select apid,label from apid_t where instrument = '%s';"%sInst
@@ -1366,6 +1376,7 @@ def makeL0Cover(opts, conn, sInst, sModel, lValid):
 	dRep['description'] = "%s %s: Level 0 Time Coverage"%(sInst, dRep['modelLabel'])
 	dRep['streamDesc'] = "Packets per variable time width bins"
 	dRep['label']  = "%s_Coverage"%(dRep['modelLabel'])
+	dRep['name']   = "%s_%s_coverage"%(sInst.lower(), sModel.lower())
 
 	# Information should be ready, write the source set.
 	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
@@ -1444,6 +1455,7 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 		sInst, dRep['modelLabel'], sLongLvl
 	)
 	dRep['label']  = "Merged"
+	dRep['name'] = '%s_%s_merged'%(sInst, sModel)
 
 	# Add extra data filters for this output type (aka reader.data), we have to
 	# get the filters for ALL the different dataset types.  The only reason to do
@@ -1628,6 +1640,7 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 		sInst, dRep['modelLabel'], dRep['streamTitle'], sLongLvl
 	)
 	dRep['label']  = sDataset.replace('_','-')
+	dRep['name']   = "%s_%s_%s"%(sInst, sModel, sDataset)
 	dRep['title']  = dRep['streamTitle']
 
 	# Add extra data filters for this output type (aka reader.data)
