@@ -58,10 +58,6 @@ Using the C99 fixed with types, the specific function in the .so/.dll that will 
    	uint32_t uPropSz, prop_write* putProp, log_write* logMsg, int32_t nLogLevel
    );
 ```
-Where the return value is the number of bytes over-written at `pBuffer`, or
--1 of the packet could not be decompressed.  It is assumed that any log messages
-associated with decompression failure are provided by the plugin via the
-`logMsg` function.
 
 * **uPktId** - The ID of the packet to be decompressed
 
@@ -82,6 +78,13 @@ associated with decompression failure are provided by the plugin via the
   operation. *(See function signature below for details)*
 
 * **nLogLevel** - An interger representing the level of messages that will be logged by the main program.  Plugins can save a few compute cycles by not calling `logMsg` if the logging level is *less than* this value.  *(Values from das2C, log.h repeated below)*
+
+**Return Value:**
+The return value is the number of bytes over-written at `pBuffer`, or
+-1 of the packet could not be decompressed.  It is assumed that any log messages
+associated with decompression failure are provided by the plugin via the
+`logMsg` function.
+
 
 The property call-back function is defined as:
 ```c
@@ -129,14 +132,28 @@ Log level integers an corresponding strings are
 The function is expected to:
 
 1. Return the number of bytes in the new packet, or -1 on an error.
-2. Overwrite the input packet data with the new packet data
+2. Overwrite the input packet buffer data with the new packet data
 3. Optionally, write property structs containing processing metadata such as compression ratios
 4. Optionally, write any error/info/debug statements via the logger
 
-For this particular interface, the plugin may make use of the D garbage collector, because libphobos2 
-  is linked by the main program.  This works so long as the plugin and
-  dastlm_l0db_reader are compiled against the save version of libphobos2.
+The overall plugin is expected to:
 
-### cc64-sp-ow-drt-v0.1 interface limitiations:
+1. If using the D runtime, be compiled against libphobos2.so. Static
+   compilation will result in two (or more) garbage collectors running
+   at the same time attempting to change the same internal globals.
+   (this would be bad)
 
-The atomic unit of operation is a single packet.  This means segmented sets must be un-segmented before they can be sent to the plugin function, unless decompression is preformed segment by segment.
+### cc64-sp-ow-drt-v0.1 interface limitiations and implications:
+
+Since the call inteface provides the size of the working buffer, but not
+the size of the input packet, the plugin must understand packet parsing 
+rules sufficently to determine the number of valid input bytes on it's own.
+Since the plugin must understand compressed packet structures in general 
+this is not a burdonsome requirement.
+
+The atomic unit of operation is a single packet.  This means segmented sets
+must be un-segmented before they can be sent to the plugin function, unless
+decompression is preformed segment by segment.
+
+For this particular interface the plugin may make use of the D garbage
+collector.  This works because libphobos2 is linked by the main program.
