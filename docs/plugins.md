@@ -69,7 +69,16 @@ Using the C99 fixed with types, the specific function in the .so/.dll that will 
 * **uBufSz** - The number of bytes in the input packet
 
 * **pProps** - A pointer to an array of `Property` structures providing extra data
-  to the pluging, may be NULL.
+  to the pluging, may be NULL.  Property structures have the following definition:
+  ```c
+  typedef struct property_t{
+     const char* name;
+     const char* type;
+     const char* value;
+  } Property;
+  ```
+  where acceptable values of `type` and `value` are the same as the `prop_write()`
+  function definition below.
 
 * **uPropSz** - The number of properties provided via pProps
 
