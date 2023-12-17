@@ -55,7 +55,7 @@ Taking them one at a time:
 Using the C99 fixed with types, the specific function in the .so/.dll that will called has the signature:
 
 ```c
-   extern(C) int32_t dcompPacket(
+   extern(C) int32_t decompPacket(
    	uint16_t uPktID, uint8_t* pBuffer, uint32_t uBufSz, const Property* pProps,
    	uint32_t uPropSz, prop_write* putProp, log_write* logMsg, int32_t nLogLevel
    );
