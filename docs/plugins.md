@@ -1,6 +1,6 @@
 # Decompression Plugin Interface List
 
-Since compression schemes are as varied as missions, *das* Telem does not
+Since compression schemes are as varied as missions, dastelem does not
 attempt to hold parsing rules for decompressing packets.  Instead it provides
 a 1-N plug-in interfaces for sending level 0 packets through an external
 decompressor.  The supported interfaces are listed below.
