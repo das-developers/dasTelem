@@ -1,9 +1,17 @@
 # Decompression Plugin Interface List
 
 Since compression schemes are as varied as missions, dastelem does not
-attempt to hold parsing rules for decompressing packets.  Instead it provides
-a 1-N plug-in interfaces for sending level 0 packets through an external
-decompressor.  The supported interfaces are listed below.
+attempt to define general parsing rules for decompressing packets.  Instead 
+it uses binary plugins to hand decompression, with the plugin binary path
+listed in the database instead.  The following decompression plugin interfaces
+are supported.  In the flow-through processing sequence, decompression occurs
+an the following location in the packet processing sequence:
+
+1. Packet selection from the DB
+2. \>>> *Decompression* <<<
+3. Un-segmentation
+4. Level 0 channel data parsing to Level 1 variable data
+5. Level 1 variable data calibration to quicklook data
 
 ## Plugin Interface cc64-sp-ow-drt-v0.1
 
