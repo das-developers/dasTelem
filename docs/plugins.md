@@ -1,20 +1,23 @@
-# Decompression plugin interface list
+# Decompression Plugin Interface List
 
 Since compression schemes are as varied as missions, *das* Telem does not
 attempt to hold parsing rules for decompressing packets.  Instead it provides
 a 1-N plug-in interfaces for sending level 0 packets through an external
 decompressor.  The supported interfaces are listed below.
 
-## Interface cc64-sp-ow-drt-v0.1
+## Plugin Interface cc64-sp-ow-drt-v0.1
 
-**Interface Identifier:** `cc64-sp-ow-drt-v0.1`
+The value entered in in `packet_t.dcmp_iface` for this interface is:
+```
+  cc64-sp-ow-drt-v0.1
+```
 
 Subsections of the interface identifier have the following meaning:
 
 * **cc64** - C Function Call, 64-bit architecture
-* **drt** - D Runtime available
 * **sp**  - Single Packet
 * **ow**  - Overwite
+* **drt** - D Runtime available
 * **v0.1** - Version 0.1
 
 Taking them one at a time:
@@ -35,10 +38,11 @@ Taking them one at a time:
   using the D function (Runtime.loadLibrary).  Note if dastlm_l1db_reader 
   is not linked against libphobos.so *this interface is not supported*.
 
+* **v0.1** - Function call definition set `0.1`.  Other versions of this interface definition may have different function names or different expectations on function behavior.
+
 ### cc64-sp-ow-drt-v0.1 function interface:
 
-Using the C99 fixed with types, the specific function in the .so/.dll that
-will called by dastelem has the signature:
+Using the C99 fixed with types, the specific function in the .so/.dll that will called has the signature:
 
 ```c
    extern(C) int32_t dcompPacket(
@@ -48,8 +52,8 @@ will called by dastelem has the signature:
 ```
 Where the return value is the number of bytes over-written at `pBuffer`, or
 -1 of the packet could not be decompressed.  It is assumed that any log messages
-associated with the decompression failure are provided by the plugin vai the
-`logMsg` function.  The arguments to dcompPkt are:
+associated with decompression failure are provided by the plugin via the
+`logMsg` function.
 
 * **uPktId** - The ID of the packet to be decompressed
 
@@ -76,7 +80,8 @@ The property call-back function is defined as:
 typedef int32_t prop_write(const char* name, const char* type, const char* value);
 ```
 All string pointers are null (`\0`) terminated.
-In `prop_write` the understood strings for `type` and the corresponding `value` strings are:
+In `prop_write` the understood strings for `type` and the corresponding `value` strings are defined below.  These definitions were selected to match the `PropType` attribute from the XML schema, "das-basic-stream-v3.0.xsd":
+
 |type|value format|
 |----|------------|
 |"bool"|One of the ASCII Strings `"true"`, `"false"`, `"1"` or `"0"`|
@@ -92,8 +97,13 @@ The logger call-back function is defined as:
 ```c
 typedef int32_t log_write(int32_t level, const char* srcfile, int32_t line, const char* msg);
 ```
-The values of each entity are listed below.
-|type|
+The parameters of the logging callback are listed below:
+|Parameter|Purpose|
+|---------|-------|
+|level|The logging level for the given message *(see definiton table below)* |
+|srcfile| The source file from which the log message was generated.  This is typically provided via the compiler macro __FILE__ in C and other languages |
+|line|The line of the source file from which the log message was generated.  Typically provided via the compiler macro __LINE__ in C and other languages |
+|msg|A UTF-8 encoded, null terminated, (aka `"\0"`) character string providing a message from the plugin |
 
 Log level integers an corresponding strings are
 |Log Level|Common Meaning|
