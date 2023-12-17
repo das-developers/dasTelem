@@ -4,16 +4,18 @@ Flight software data compression schemes are as varied as missions.  Thus,
 dastelem does not attempt to define general parsing rules for decompressing
 packets.  Instead  it uses binary plugins to hand decompression, with the plugin
 binary path listed in the database instead.  The following decompression plugin
-interfaces are supported.  In the flow-through processing sequence, decompression
-occurs at the following stage of the packet processing sequence:
+interfaces are supported.
+
+## Plugin Interface cc64-sp-ow-drt-v0.1
+
+For this interface, decompression occurs at the following stage of the
+packet processing sequence:
 
 1. Packet selection from the DB
 2. \>>> *Decompression* <<<
 3. Un-segmentation
 4. Level 0 channel data parsing to Level 1 variable data
 5. Level 1 variable data calibration to quicklook data
-
-## Plugin Interface cc64-sp-ow-drt-v0.1
 
 The value entered in in `packet_t.dcmp_iface` for this interface is:
 ```
