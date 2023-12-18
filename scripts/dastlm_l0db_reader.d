@@ -26,6 +26,8 @@ import das2.producer:  getCmdOpts;
 
 import dastelem.packet;
 import dastelem.dbase;
+import dastelem.decomp: plugDecomp;
+import dastelem.config: decompConfig;
 
 /* ************************************************************************ */
 
@@ -36,6 +38,7 @@ int main(string[] pArgs){
 	string sL0Ids;
 	bool bRealTime = false;
 	bool bListModels = false;
+	bool bDcmp = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
@@ -68,6 +71,11 @@ int main(string[] pArgs){
 		"Author: Chris Piker <chris-piker@uiowa.edu>", // footer
 		
 		// getopt args
+		"config",
+		"A debug option.  Don't actually output any data, just print the decompression
+		configuration that would have been used for packet translation.",
+		&bPrnConf,
+
 		"level|l",
 		"The console logging level, one of debug, info, warning, error.  Defaults
 		to info.", &sLevel,
@@ -82,6 +90,10 @@ int main(string[] pArgs){
 		but all values will be interpreted as hexidecimal numbers even without
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
 		To print a list of AppIDs by instrument use the -L option.", &sL0Ids,
+
+		"decomp|D",
+		"If a compressed packet is encountered and a decompression plugin
+		is provided for it, attempt to decompress the packet.", &bDcmp,
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
@@ -200,10 +212,19 @@ int main(string[] pArgs){
 		enum ALL_PKTS = false;
 
 		try{
-			lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
-				.tee!(_ => uPktsIn++)
-				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
-				.copy(stdout.lockingBinaryWriter());
+			if(bDcmp){
+				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					.tee!(_ => uPktsIn++)
+					.plugDecomp(conf)
+					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+					.copy(stdout.lockingBinaryWriter());
+			}
+			else{
+				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					.tee!(_ => uPktsIn++)
+					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+					.copy(stdout.lockingBinaryWriter());
+			}
 		}
 		catch(Exception ex){
 			errorf(ex.toString());

@@ -46,8 +46,9 @@ import das2.units:    UNIT_TT2000;
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
                        checkModel, isInstrument, lv1ToLv0ByInst, setsByInst;
                        
-import dastelem.config: codecConfig;
+import dastelem.config: decompConfig, codecConfig;
 import dastelem.codec:  streamCodec;
+import dastelme.decomp: plugDecomp;
 
 alias JsonValue = JSONValue;
 
@@ -133,9 +134,10 @@ int main(string[] argv){
 		types, AppIDs and Channels from the telemetery database for the given
 		instrument to stderr.",  &bListInfo,
 
-		"codec",
-		"A debug option.  Don't actually output any data, just print the codec
-		configuration that would have been used for packet translation.",
+		"config",
+		"A debug option.  Don't actually output any data, just print the 
+		decompression and codec configurations that would have been used for
+		packet translation.",
 		&bPrnConf,
 
 		"headers",
@@ -324,11 +326,11 @@ int main(string[] argv){
 	// Build a codec definition using the database as an input source
 	// (Though not applicable here, simpiler codecs might be defined from 
 	//  static JSON configs)
-	JsonValue conf = codecConfig(
+	JsonValue jvChanConf = codecConfig(
 		conn, sInst, cast(string)(aModel[]), pL0Ids, pSets, pParams, bQuicklook
 	);
 
-	if(conf.isNull){
+	if(jvChanConf.isNull){
 		if(bPrnConf)
 			infof("No datasets match your selection criteria.");
 		else{
@@ -342,7 +344,7 @@ int main(string[] argv){
 	conf["properties"].array ~= JsonValue(["name":"title","value": sTitle]);
 
 	if(bPrnConf){
-		stdout.write(conf.toPrettyString());
+		stdout.write(jvChanConf.toPrettyString());
 		return 0;
 	}
 
@@ -350,7 +352,8 @@ int main(string[] argv){
 	ubyte[] data; // del-me once codec compiles
 	try{
 		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-			.streamCodec!(DASVER)(conf, bQuicklook, bAllHdrs)
+			.plugDecomp(jvDcmpConf)
+			.streamCodec!(DASVER)(jvChanConf, bQuicklook, bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)
 			.flushBinWriter();
