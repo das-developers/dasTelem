@@ -33,7 +33,7 @@ int main(string[] pArgs){
 	const string name = "tis_l0db_ccsds";
 	string sLevel = "info";
 	string sStreams;
-	string sApids;
+	string sL0Ids;
 	bool bRealTime = false;
 	bool bListModels = false;
 
@@ -76,12 +76,12 @@ int main(string[] pArgs){
 		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 		
-		"apids|a",
-		"A comma separated list of *hexidecimal* CCSDS Application Identifiers 
-		(AppIDs) to output.  AppIDS may be prefixed with 'x' or '0x' if desired,
+		"ids|I",
+		"A comma separated list of *hexidecimal* Level 0 Packet Identifiers 
+		(APIDs in CCSDS) to output.  IDs may be prefixed with 'x' or '0x' if desired,
 		but all values will be interpreted as hexidecimal numbers even without
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
-		To print a list of AppIDs by instrument use the -L option.", &sApids,
+		To print a list of AppIDs by instrument use the -L option.", &sPktIds,
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
@@ -144,7 +144,7 @@ int main(string[] pArgs){
 	long     ttBeg, ttEnd;
 
 	string[] pStreams;
-	ushort[] pApids;
+	ushort[] pPktIds;
 	size_t uPktsIn = 0;
 	int nRet = 0;
 	
@@ -156,7 +156,7 @@ int main(string[] pArgs){
 		// The -L option takes us down a whole different path, we're not even a das
 		// reader at that point
 		if(bListModels){
-			if((nRet = listApids(conn, sInst)) !=0) return nRet;
+			if((nRet = listL0Ids(conn, sInst)) !=0) return nRet;
 			return listModels(conn, sInst);
 		}
 	
@@ -166,17 +166,17 @@ int main(string[] pArgs){
 	
 			// Get the list of AppIDs for the expected stream types, or just read
 			// a specific list.
-			if(sApids.length == 0){
-				pApids = lv0ApidsByInst(conn, sInst);
-				if(pApids.length == 0)
+			if(sL0Ids.length == 0){
+				pL0Ids = lv0IdsByInst(conn, sInst);
+				if(pPktIds.length == 0)
 					throw new Exception(format!(
-						"No APIDS in for stream type(s) %s for instrument %s"
+						"No L0 Pkts in for stream type(s) %s for instrument %s"
 					)(sStreams, sInst));
 			}
 			else{
-				pApids = _parseApids(sApids);
-				if(pApids.length == 0)
-					throw new Exception(format!"Could not parse AppIDs in argument %s"(sApids));
+				pPktIds = _parsePktIds(sPktIds);
+				if(pPktIds.length == 0)
+					throw new Exception(format!"Could not parse AppIDs in argument %s"(sPktIds));
 			}
 	
 			if(sModel.length != 3){
@@ -200,7 +200,7 @@ int main(string[] pArgs){
 		enum ALL_PKTS = false;
 
 		try{
-			lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+			lv0DbReader(conn, aModel, pPktIds, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 				.tee!(_ => uPktsIn++)
 				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 				.copy(stdout.lockingBinaryWriter());
@@ -223,9 +223,9 @@ int main(string[] pArgs){
 
 /* ************************************************************************ */
 
-ushort[] _parseApids(string sApid){
+ushort[] _parsePktIds(string sL0Id){
 	ushort[] a;
-	foreach(s; sApid.split(",").map!(s => s.strip())){
+	foreach(s; sL0Id.split(",").map!(s => s.strip())){
 		switch(s.startsWith("x","X","0x","0X")){
 		case 1: s = s[1..$]; break;
 		case 2: s = s[1..$]; break;

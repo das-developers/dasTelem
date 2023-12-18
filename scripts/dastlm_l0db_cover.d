@@ -172,8 +172,8 @@ int main(string[] pArgs){
 	// to get to the beginning of a even minute for nice bin boundaries
 	immutable long nEvenMinute = 9184000000L;  
 
-	// Construct the query over all APIDs
-	string[] pCols; // The apid columns to select. 
+	// Construct the query over all Level 0 Packet IDs
+	string[] pCols; // The packet_t columns to select. 
 	string   sColJoin = ", ";
 	string[] pSum;  // The sum column, 
 	string   sSumJoin = " + ";
@@ -185,11 +185,11 @@ int main(string[] pArgs){
 	string[] pInfo;
 
 	QueryParams p;
-	p.sqlCommand = "select apid,label from apid_t where instrument = $1 order by apid";
+	p.sqlCommand = "select l0id,label from packet_t where instrument = $1 order by l0id";
 	p.argsVariadic(sInst);
-	immutable Answer mApid = pConn.execParams(p);
-	foreach(row; mApid.rangify()){
-		short nPktId = row["apid"].as!short;  // database doesn't have unsigned types :-(
+	immutable Answer mIds = pConn.execParams(p);
+	foreach(row; mIds.rangify()){
+		short nPktId = row["l0id"].as!short;  // database doesn't have unsigned types :-(
 		string sL0Tbl = getL0Table(pConn, nPktId, aModel);
 
 		if(sL0Tbl.length == 0) continue;

@@ -6,8 +6,9 @@
 	dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
    subConfiguration "das2" "spice"
-   subConfiguration "dpq2" "static"	
-
+   subConfiguration "dpq2" "static"
+   dflags `-defaultlib=libphobos2.so`
+   
 	configuration "das3" {
 		targetName "dastlm_l1db_reader"
 		targetType "executable"
@@ -43,7 +44,7 @@ import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
-                       checkModel, isInstrument, lv1ApidsByInst, setsByInst;
+                       checkModel, isInstrument, lv1ToLv0ByInst, setsByInst;
                        
 import dastelem.config: codecConfig;
 import dastelem.codec:  streamCodec;
@@ -71,7 +72,7 @@ int main(string[] argv){
 
 	string sLevel = "info";
 	string sSets;
-	string sApids;
+	string sL0Ids;
 	string sParams;
 	string streamStd = "3.0";
 	bool bRealTime = false;
@@ -158,12 +159,12 @@ int main(string[] argv){
 		heterogeneous stream. To list an instrument's datasets use the -L option.",
 		&sSets,
 
-		"apids|A",
-		"A comma separated list of *hexidecimal* CCSDS Application Identifiers 
+		"id|I",
+		"A comma separated list of *hexidecimal* Level 0 packet Identifiers 
 		(AppIDs) to output.  AppIDS may be prefixed with 'x' or '0x' if desired,
 		but all values will be interpreted as hexidecimal numbers even without
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
-		To print a list of AppIDs by instrument use the -L option.", &sApids,
+		To print a list of AppIDs by instrument use the -L option.", &sL0Ids,
 
 		"params|P",
 		"Select the parameters (variables) that should be output. The parameters
@@ -238,16 +239,15 @@ int main(string[] argv){
 	}
 
 	// Covert the human readable options to query values
-	//aApids;
 	char[3]  aModel;
 	ubyte    iModel;
 	long     ttBeg, ttEnd;
 	string[] pSets;
-	ushort[] pApids;
+	ushort[] pL0Ids;
 
 	// ' characters allow escaping out of formatting later on, freak out if
 	// any are present in the following args
-	foreach(sArg; [sSets, sApids, sParams, sBeg, sEnd]){
+	foreach(sArg; [sSets, sL0Ids, sParams, sBeg, sEnd]){
 		if(sArg.canFind("'")){
 			errorf("Command line arguments with ' marks are not allowed.");
 			return 7;
@@ -270,17 +270,17 @@ int main(string[] argv){
 
 		// Get the list of AppIDs for the expected stream types, or just read
 		// a specific list.
-		if(sApids.length == 0){
-			pApids = lv1ApidsByInst(conn, sInst, pSets);
-			if(pApids.length == 0)
+		if(sL0Ids.length == 0){
+			pL0Ids = lv1ToLv0ByInst(conn, sInst, pSets);
+			if(pL0Ids.length == 0)
 				throw new Exception(format!(
-					"No APIDS in for dataset(s) %s for instrument %s"
+					"No Packet IDS (APIDs in CCSDS) in for dataset(s) %s for instrument %s"
 				)(sSets, sInst));
 		}
 		else{
-			pApids = _parseApids(sApids);
-			if(pApids.length == 0)
-				throw new Exception(format!"Could not parse AppIDs in argument %s"(sApids));
+			pL0Ids = _parseL0Ids(sL0Ids);
+			if(pL0Ids.length == 0)
+				throw new Exception(format!"Could not parse AppIDs in argument %s"(sL0Ids));
 		}
 
 		auto model = checkModel(conn, sInst, sModel);
@@ -303,8 +303,8 @@ int main(string[] argv){
 	try{
 		//sCal  = raw ? "Level 0" : "Level 1";
 		string sSuffix;
-		if(pApids.length)
-			sSuffix = format!"(APID %s)"( pApids.map!(n => format!"x%X"(n)).join(", "));
+		if(pL0Ids.length)
+			sSuffix = format!"(ID %s)"( pL0Ids.map!(n => format!"x%X"(n)).join(", "));
 		else
 			sSuffix = "";
 		
@@ -325,7 +325,7 @@ int main(string[] argv){
 	// (Though not applicable here, simpiler codecs might be defined from 
 	//  static JSON configs)
 	JsonValue conf = codecConfig(
-		conn, sInst, cast(string)(aModel[]), pApids, pSets, pParams, bQuicklook
+		conn, sInst, cast(string)(aModel[]), pL0Ids, pSets, pParams, bQuicklook
 	);
 
 	if(conf.isNull){
@@ -349,7 +349,7 @@ int main(string[] argv){
 	// Any troubles that appear at this point should be sever errors
 	ubyte[] data; // del-me once codec compiles
 	try{
-		lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, !bAllPkts)
+		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.streamCodec!(DASVER)(conf, bQuicklook, bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)
@@ -376,12 +376,12 @@ int main(string[] argv){
 }
 
 /* ***************************************************************************
- * Given a list of strings, produce a list of numeric APIDs
+ * Given a list of strings, produce a list of numeric l0 packet ids
  */
-ushort[] _parseApids(string sApid)
+ushort[] _parseL0Ids(string sPktId)
 {
 	ushort[] a;
-	foreach(s; sApid.split(",").map!(s => s.strip())){
+	foreach(s; sPktId.split(",").map!(s => s.strip())){
 		switch(s.startsWith("x","X","0x","0X")){
 		case 1: s = s[1..$]; break;
 		case 2: s = s[1..$]; break;
@@ -423,7 +423,7 @@ string[] _getDatasets(ref Connection conn, string sInst, string sSets = [])
 }
 
 /* *************************************************************************** 
- * Get models, stream types, apids, etc. for an instrument from the DB
+ * Get models, stream types, packet ids, etc. for an instrument from the DB
  */
 
 int _listInstrumentInfo(string sInst, string sDbConn)
@@ -451,11 +451,11 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	}
 
 	p.sqlCommand = "select "~
-	"distinct dataset, 'x'||to_hex(apid::int) as apid "~
+	"distinct dataset, 'x'||to_hex(l0id::int) as l0id "~
 	"from "~
-	"apid_t join ( "~
+	"packet_t join ( "~
 	  "chan_t join dataset_t using (dataset) "~
-	") using(apid) where apid_t.instrument = $1 order by dataset;";
+	") using(l0id) where packet_t.instrument = $1 order by dataset;";
 
 	int i = 0;
 	string sLastDs = "";
@@ -463,15 +463,15 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 
 	foreach(row; conn.execParams(p).rangify()){
 		string sDs = row["dataset"].as!string;
-		string sApid = row["apid"].as!string;
+		string sPktId = row["l0id"].as!string;
 		if(i == 0){
 			stderr.write(format!"\n%s Datasets:"(sInst.toUpper()));
 		}
 		
 		if(sDs != sLastDs)
-			stderr.write(format!"\n   %s  source: %s"(sDs, sApid));
+			stderr.write(format!"\n   %s  source: %s"(sDs, sPktId));
 		else
-			stderr.write(format!", %s"(sApid));
+			stderr.write(format!", %s"(sPktId));
 		
 		sLastDs = sDs;
 		++i;

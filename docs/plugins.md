@@ -50,52 +50,36 @@ Taking them one at a time:
 
 * **v0.1** - Function call definition set `0.1`.  Other versions of this interface definition may have different function names or different expectations on function behavior.
 
-### cc64-sp-ow-drt-v0.1 function interface:
+The plugin for this interface must support two functions:
 
-Using the C99 fixed with types, the specific function in the .so/.dll that will called has the signature:
+* **pluginProps** - Returns general properties about the plugin, such as 
+  it's version number, or build date 
 
+* **decompPacket** - Called once for each packet to decompress.
+
+### pluginProps()
+
+The general properties function in the plugin is typically called once soon
+after the plugin is loaded.  Ihas the following declairation, defined below
+using C99 fixed with types:
 ```c
-   extern(C) int32_t decompPacket(
-   	uint16_t uPktID, uint8_t* pBuffer, uint32_t uBufSz, const Property* pProps,
-   	uint32_t uPropSz, prop_write* putProp, log_write* logMsg, int32_t nLogLevel
-   );
+  int8_t pluginProps(uint32_t* nLevel, log_write* logMsg, prop_write* putProp);
 ```
+where:
+* **putProp** - Is a function for writing back properties of the overall
+  plugin.  *(See function signature below for details)*
 
-* **uPktId** - The ID of the packet to be decompressed
+* **logMsg** - A function for writing back log message about the 
+  plugin *(See function signature below for details)*
 
-* **pBuffer** - A pointer to an array of bytes containing the compressed
-  version of the packet.
+* **nLevel** - An interger representing the level of messages that will
+  be logged by the main program.  Plugins can save a few compute cycles
+  by not calling `logMsg` if the logging level is *less than* this value.  
+  *(Values from das2C, log.h repeated below)*
 
-* **uBufSz** - The number of bytes in the input packet
-
-* **pProps** - A pointer to an array of `Property` structures providing extra data
-  to the pluging, may be NULL.  Property structures have the following definition:
-  ```c
-  typedef struct property_t{
-     const char* name;
-     const char* type;
-     const char* value;
-  } Property;
-  ```
-  where acceptable values of `type` and `value` are the same as the `prop_write()`
-  function definition below.
-
-* **uPropSz** - The number of properties provided via pProps
-
-* **putProp** - A function for writing back properties of the decompressed packet.
-  *(See function signature below for details)*
-
-* **logMsg** - A function for writing back log message about the decompression
-  operation. *(See function signature below for details)*
-
-* **nLogLevel** - An interger representing the level of messages that will be logged by the main program.  Plugins can save a few compute cycles by not calling `logMsg` if the logging level is *less than* this value.  *(Values from das2C, log.h repeated below)*
-
-**Return Value:**
-The return value is the number of bytes over-written at `pBuffer`, or
--1 of the packet could not be decompressed.  It is assumed that any log messages
-associated with decompression failure are provided by the plugin via the
-`logMsg` function.
-
+* The **return** value is treated as a boolean.  It should be > 0 if
+  the plugin is ready to  decompress at least one packet type, and 
+  = 0 otherwise.
 
 The property call-back function is defined as:
 ```c
@@ -127,7 +111,8 @@ The parameters of the logging callback are listed below:
 |line|The line of the source file from which the log message was generated.  Typically provided via the compiler macro __LINE__ in C and other languages |
 |msg|A UTF-8 encoded, null terminated, (aka `"\0"`) character string providing a message from the plugin |
 
-Log level integers an corresponding strings are
+Log level integers and corresponding strings are
+
 |Log Level|Common Meaning|
 |---------|--------------|
 | >=255   |No Logging at all|
@@ -138,33 +123,77 @@ Log level integers an corresponding strings are
 | >=20    |**Debug** - More verbose informational messages |
 | >=0     |**Trace** - Rediculously verbose logging, possibly every function call, expected to fill up log files quickly|
 
-### cc64-sp-ow-drt-v0.1 plugin expectations:
+### decompPacket() 
 
-The function is expected to:
+The packet decompressor in the.so/.dll has the following declairation,
+again defined using C99 fixed with types:
+
+```c
+int32_t decompPacket(
+   uint16_t uPktID, uint8_t* pBuffer, uint32_t uBufSz, const Property* pProps,
+   uint32_t uPropSz, prop_write* putProp, int32_t nLevel, log_write* logMsg
+);
+```
+
+* **uPktId** - The ID of the packet to be decompressed
+
+* **pBuffer** - A pointer to an array of bytes containing the compressed
+  version of the packet.
+
+* **uBufSz** - The number of bytes in the input packet
+
+* **pProps** - A pointer to an array of `Property` structures providing extra data
+  to the pluging, may be NULL.  Property structures have the following definition:
+  ```c
+  typedef struct property_t{
+     const char* name;
+     const char* type;
+     const char* value;
+  } Property;
+  ```
+  where acceptable values of `type` and `value` are the same as the `prop_write()`
+  function definition below.
+
+* **uPropSz** - The number of properties provided via pProps
+
+* **putProp** - A function for writing back properties of the decompressed
+  packet, defined above.
+
+* **logMsg** - A function for writing back log message about the decompression
+  operation, defined above.
+
+* **nLevel** - An integer representing the level of messages that will be
+  logged by the main program, as defined in pluginProps() above.
+
+**Return Value:**
+The return value is the number of bytes over-written at `pBuffer`, or
+-1 of the packet could not be decompressed.  It is assumed that any log messages
+associated with decompression failure are provided by the plugin via the
+`logMsg` function.
+
+The decompression function is expected to:
 
 1. Return the number of bytes in the new packet, or -1 on an error.
 2. Overwrite the input packet buffer data with the new packet data
 3. Optionally, write property structs containing processing metadata such as compression ratios
 4. Optionally, write any error/info/debug statements via the logger
 
-The overall plugin is expected to:
+Since the call inteface provides the size of the working buffer, but not the
+size of the input packet, the plugin must understand packet parsing rules
+sufficently to determine the number of valid input bytes on it's own. Since
+the plugin must understand compressed packet structures in general this is not
+a burdonsome requirement.
 
-1. If using the D runtime, be compiled against libphobos2.so. Static
-   compilation will result in two (or more) garbage collectors running
-   at the same time attempting to change the same internal globals.
-   (this would be bad)
+### cc64-sp-ow-drt-v0.1 plugin general expectations:
 
-### cc64-sp-ow-drt-v0.1 interface limitiations and implications:
-
-Since the call inteface provides the size of the working buffer, but not
-the size of the input packet, the plugin must understand packet parsing 
-rules sufficently to determine the number of valid input bytes on it's own.
-Since the plugin must understand compressed packet structures in general 
-this is not a burdonsome requirement.
+For this particular interface the plugin may make use of the D garbage
+collector.  This works because libphobos2.so/.dll/.dynlib is linked by the
+main program. If using the D runtime, the plugin should also be compiled a
+shared version of libphobos2, *not* libphobos2.a. Static linkage will result
+in two (or more) garbage collectors running at the same time attempting to
+change the same internal globals, which is a bad thing.
 
 The atomic unit of operation is a single packet.  This means segmented sets
 must be un-segmented before they can be sent to the plugin function, unless
 decompression is preformed segment by segment.
 
-For this particular interface the plugin may make use of the D garbage
-collector.  This works because libphobos2 is linked by the main program.

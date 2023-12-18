@@ -118,7 +118,7 @@ struct PktInfo(R)
 			_info = format!(
 				"%7d %s| %s %-9s x%03X SQ:%05d %s SCLK:%10d:%06d SCET:%s Sz:%04d %s\n"
 			)( 
-				_count, sSource, gse.pkt.platName, sInst, gse.pkt.apid,
+				_count, sSource, gse.pkt.platName, sInst, gse.pkt.id,
 				gse.pkt.sequence, sGroup, gse.pkt.unixTime, gse.pkt.microSec,
 				gse.utc(), gse.pkt.valid, sCrc
 			);
@@ -138,7 +138,7 @@ struct PktInfo(R)
 			_info = format!(
 			"%7d %s| %s %-rs x%03X SQ:%05d %s SCLK:%10d:%06d SCET:%s SZ:%04d %s| PL: %s...\n"
 			)( 
-				_count, sSource, gse.pkt.platName, sInst, gse.pkt.apid,
+				_count, sSource, gse.pkt.platName, sInst, gse.pkt.id,
 				gse.pkt.sequence, sGroup, gse.pkt.unixTime, gse.pkt.microSec,
 				gse.utc(), gse.pkt.valid, sCrc, _hex[0..uPrnBytes*3]
 			);
@@ -162,7 +162,9 @@ enum int GSEOS_OFFSET = 1262304000;
 
 enum ubyte[4] ITF_SYNC = [0xc8, 0x30, 0xfa, 0xfe];
 
-/+ This is a keep alive apid, just drop it when your read it +/
+/+ This is a keep alive pkt id, just drop it when your read it 
+ + TODO: generalize this with an ID drop list in the DB
+ +/
 enum ushort KEEP_ALIVE_APID = 0x180;
 
 /+ Something is wrong with the packet data +/
@@ -341,7 +343,7 @@ struct CcsdsPkt {
 		return ret;
 	}
 	
-	@property ushort apid(){
+	@property ushort id(){
 		ushort us = data[0..2].readAs!(ushort, BE);
 		return us & 0x7FF;
 	};
@@ -436,7 +438,7 @@ struct L0Pkt{
 	CcsdsPkt pkt;       // The bytes you came here for
 
 	// Get the ID
-	@property int id(){ return pkt.apid;}
+	@property int id(){ return pkt.id;}
 
 	// Get bulk bytes
 	@property ubyte[] bytes(){ return pkt.bytes(); }

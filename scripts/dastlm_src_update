@@ -371,7 +371,7 @@ def getInternalL0(dRep):
 				"label": "ccsds reader", "title": "Raw upstream data reader",
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
-					"%(invoke)s dastlm_l0db_reader #[read.apid#-a @#] "%dRep,
+					"%(invoke)s dastlm_l0db_reader #[read.apid#-I @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
@@ -671,7 +671,7 @@ def getInternalMerged(dRep):
 				"label": "das3 reader", "title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
-					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-A @#] "%dRep,
+					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-I @#] "%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				],
@@ -1019,7 +1019,7 @@ def getInternalStream(dRep):
 				"order": 1, "output": {"type": "das", "version": "2"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader2 %(_quicklook)s %(_datasetOpt)s "%dRep,
-					"#[read.apid#-A @#] ",
+					"#[read.apid#-I @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -1035,7 +1035,7 @@ def getInternalStream(dRep):
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader %(_quicklook)s %(_datasetOpt)s "%dRep,
-					"#[read.apid#-A @#] ",
+					"#[read.apid#-I @#] ",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -1533,7 +1533,7 @@ def xformToDatasets(conn, dRngByApid):
 		return dDatasets
 
 	sSet  = ','.join( ["%d"%n for n in list(dRngByApid.keys()) ] )
-	sQuery = "select distinct apid, dataset from chan_t where apid in (%s);"%sSet
+	sQuery = "select distinct l0id, dataset from chan_t where l0id in (%s);"%sSet
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 
@@ -1680,8 +1680,8 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 
 	# Get the AppID filters for dasfex sources, das2 doesn't have this opiton
 	# since the one params item is devoted to the channel selection
-	sQuery = "select distinct chan_t.apid,apid_t.label "+\
-	         "from chan_t join apid_t using(apid) "+\
+	sQuery = "select distinct chan_t.l0id,packet_t.label "+\
+	         "from chan_t join packet_t using(l0id) "+\
 	         "where chan_t.instrument = '%s' and dataset ilike '%s';"%(
 		sInst, sDataset
 	)

@@ -117,7 +117,7 @@ private:
 	void _setFront(){
 		_outBuf.clear();
 
-		// Loop looking for APIDs we're supposed to process
+		// Loop looking for L0 Pkt IDs we're supposed to process
 		OUTER: while(true){
 			if(_packets.empty) return;
 

@@ -471,7 +471,7 @@ are taken from data packets which has no defined units.';
 --  the the stream packet is dropped internally and not sent to the client.
 
 create table subcom_t (
-	apid smallint not null,
+	l0id smallint not null,
 	subcom varchar(32) not null,
 	idstart int check (idstart >= 0),
 	idbits smallint not null check (idbits > 0),
@@ -479,10 +479,10 @@ create table subcom_t (
 	idpad int not null default 0,    -- pad between fields
 	idenc varchar(6) not null default 'ubyte',
 	
-	foreign key (apid) references apid_t (apid) on delete no action
+	foreign key (l0id) references packet_t (l0id) on delete no action
 		on update cascade,
 
-	unique(apid, subcom)
+	unique(l0id, subcom)
 );
 
 comment on table subcom_t is
@@ -491,8 +491,9 @@ meaning of the sub-region is identified via a
 numeric ID, typically read as a big-endian unsigned
 integer.';
 
-comment on column subcom_t.apid is 
-'The APID of the L0 packet containing this subpkt.';
+comment on column subcom_t.l0id is 
+'The packet id (APID in CCSDS terms) of the L0 packet containing
+this subpkt.';
 
 comment on column subcom_t.subcom is 
 'A name for this subcom field within the overall packet';
@@ -519,7 +520,7 @@ create table chan_t (
 	use varchar(16) not null default 'center',
 
 	-- Data Source
-	apid smallint not null,
+	l0id smallint not null,
 	subcom varchar(32),
 	subid int[],         -- If this is non-empty, hasNulls is true
 
@@ -547,9 +548,9 @@ create table chan_t (
                   --    'pkttime' - use CCSDS packet time for beg value
    seqinc text[], -- Must be of interval units of type
 	
-	unique(apid,instrument,dataset,param,use),
+	unique(l0id,instrument,dataset,param,use),
 
-	foreign key (apid) references apid_t (apid) on delete no action
+	foreign key (l0id) references packet_t (l0id) on delete no action
 		on update cascade,
 
 	foreign key (instrument, dataset, param, use) references 
@@ -562,11 +563,11 @@ create table chan_t (
 );
 
 comment on table chan_t is
-'Each logical data param may be found in more than
-one APID.  In addition, the number of values for a 
-param varies from APID to APID. This table provides
+'Each logical data param may be found in more than one 
+L0 packet ID.  In addition, the number of values for a 
+param varies from packet ID to packet ID. This table provides
 rules for extracting a given logical param from a
-given APID. It assumes that each non-segmented CCSDS
+given L0 packet ID. It assumes that each non-segmented CCSDS
 packet corresponds to 1-N output packets, thus one 
 dataset packets is *not* spread across multiple CCSDS
 packets.';
@@ -603,8 +604,8 @@ comment on column chan_t.enc is
 'Each channel presents byte-aligned data on its
 output.  This is the encoding for each item.';
 
-comment on column chan_t.apid is
-'The APID in which the channel is defined';
+comment on column chan_t.l0id is
+'The packet id in which the channel is defined';
 
 comment on column chan_t.subcom is
 'An option sub-packet region with the CCSDS packet in
@@ -633,12 +634,12 @@ sequence increments for each item from the
 channel';
 
 
--- Check apid, instrument consistency for extraction table
+-- Check packet id, instrument consistency for extraction table
 create or replace function trig_chan() returns trigger
 as $do$
 declare
-	sInstApid varchar(5);
-	nCommApid smallint;
+	sInstPktId varchar(5);
+	nCommPktId smallint;
 	nNumIds int;
 	nNewSubIds int;
 	nBits smallint;
@@ -647,15 +648,15 @@ declare
 begin
 	-- Should be handled automatically by foreign key triggers, but we may run
 	-- before other consistency checks
-	select instrument into sInstApid from apid_t where apid_t.apid = NEW.apid;
+	select instrument into sInstPktId from packet_t where packet_t.l0id = NEW.l0id;
 	if not found then
-		raise exception 'apid % not present in apid_t', NEW.apid;
+		raise exception 'l0id % not present in packet_t', NEW.l0id;
 	end if;
 
 	-- And now... the check that matters
-	if sInstApid <> NEW.instrument then
-		raise exception 'Cannot associate apid % with param %, the instrument names do not match',
-			NEW.apid, NEW.param;
+	if sInstPktId <> NEW.instrument then
+		raise exception 'Cannot associate L0 Pkt % with param %, the instrument names do not match',
+			NEW.pktid, NEW.param;
 	end if;
 
 	-- Check that our start array has the same number of componets as
@@ -671,8 +672,8 @@ begin
 	nNewComp = array_length(NEW.start, 1);
 	if nComp <> nNewComp then
 		raise exception 
-		'For channel in APID % (%) start position array outer size is not equal to %',
-		NEW.apid, NEW.param, nComp;
+		'For channel in L0 Pkt % (%) start position array outer size is not equal to %',
+		NEW.l0id, NEW.param, nComp;
 	end if;
 
 	-- Also check the pad and padevery array's if they are not null
@@ -680,8 +681,8 @@ begin
 		nNewComp = array_length(NEW.pad, 1);
 		if nComp <> nNewComp then
 			raise exception 
-			'For channel in APID % (%:%) byte pad array outer size is not equal to %',
-			NEW.apid, NEW.param, NEW.use, nComp;
+			'For channel in L0 Pkt % (%:%) byte pad array outer size is not equal to %',
+			NEW.l0id, NEW.param, NEW.use, nComp;
 		end if;
 	end if;
 
@@ -689,17 +690,17 @@ begin
 		nNewComp = array_length(NEW.padevery, 1);
 		if nComp <> nNewComp then
 			raise exception 
-			'For channel in APID % (%:%) byte padevery array outer size is not equal to %',
-			NEW.apid, NEW.param, NEW.use, nComp;
+			'For channel in L0 Pkt % (%:%) byte padevery array outer size is not equal to %',
+			NEW.l0id, NEW.param, NEW.use, nComp;
 		end if;
 	end if;
 
 	-- Check sub-commutation values if appropriate
 	if NEW.subcom is not null then
 		select numids into nNumIds from subcom_t where 
-			subcom_t.apid = NEW.apid and subcom_t.subcom = NEW.subcom;
+			subcom_t.l0id = NEW.l0id and subcom_t.subcom = NEW.subcom;
 		if not found then
-			raise exception 'Subpacket region % does not exist for apid %', NEW.subcom, NEW.apid;
+			raise exception 'Subpacket region % does not exist for L0 Pkt %', NEW.subcom, NEW.l0id;
 		end if;
 
 		if NEW.subid is null then
@@ -710,8 +711,8 @@ begin
 		-- subcom_t field has numids >= the number of subid's
 		nNewSubIds = array_length(NEW.subid, 1);
 		if (nNumIds is null) or (nNewSubIds > nNumIds) then
-			raise exception 'APID %, subcom field % occurs less then % but channel joins subcom fields',
-			NEW.apid, NEW.subcom, nNewSubIds;
+			raise exception 'L0 Pkt %, subcom field % occurs less then % but channel joins subcom fields',
+			NEW.l0id, NEW.subcom, nNewSubIds;
 		end if;
 	end if;
 
@@ -722,25 +723,30 @@ $do$ language plpgsql;
 create trigger trig_chan before insert or update on chan_t
 	for each row execute function trig_chan();
 
-create or replace procedure chan_time(
-	xApid bit(12), sInst varchar(5), sDs varchar(16), sParam varchar(32),
+drop procedure chan_time(
+	bit(12), varchar(5), varchar(16), varchar(32),
+	int, varchar(16), int, varchar(6)
+);
+
+create procedure chan_time(
+	xPktId bit(12), sInst varchar(5), sDs varchar(16), sParam varchar(32),
 	nItems int, sIncrement varchar(16), nBytes int, sEnc varchar(6)
 ) as $do$
 declare
-	nApid int;
+	nPktId int;
 begin
-	nApid = xApid::int;
+	nPktId = xPktId::int;
 	if sIncrement is null then 
 		insert into chan_t (
-			apid, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
+			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
 		) values (
-			nApid, sInst, sDs, sParam, nItems, true, array['pkttime'], null, nBytes, sEnc
+			nPktId, sInst, sDs, sParam, nItems, true, array['pkttime'], null, nBytes, sEnc
 		);
 	else
 		insert into chan_t (
-			apid, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
+			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
 		) values (
-			nApid, sInst, sDs, sParam, nItems, true, array['pkttime'], array[sIncrement],
+			nPktId, sInst, sDs, sParam, nItems, true, array['pkttime'], array[sIncrement],
 			nBytes, sEnc
 		);
 	end if;	
@@ -748,5 +754,4 @@ end
 $do$ language plpgsql;
 
 comment on procedure chan_time is 
-'Create a time sequence channel N items long
-for a given apid.';
+'Create a time sequence channel N items long for a given L0 Packet.';
