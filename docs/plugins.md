@@ -57,31 +57,52 @@ The plugin for this interface must support two functions:
 
 * **decompPacket** - Called once for each packet to decompress.
 
-### pluginProps()
+### configure()
 
-The general properties function in the plugin is typically called once soon
-after the plugin is loaded.  Ihas the following declairation, defined below
+This function is typically called once the plugin is loaded, but before
+any packets are decompressed. It has the following declairation, defined below
 using C99 fixed with types:
 ```c
-  int8_t pluginProps(uint32_t* nLevel, log_write* logMsg, prop_write* putProp);
+  int8_t configure(
+    const Property* pProps,    /* Provides Config & Info to the plugin */
+    uint32_t nProps,           /* Number of configuration properties */
+    uint32_t* nLevel,          /* Caller's current log level */
+    prop_write* propFunc,      /* Write back stream properties */
+    log_write* logFunc         /* Write back log messages */
+  );
 ```
-where:
-* **putProp** - Is a function for writing back properties of the overall
-  plugin.  *(See function signature below for details)*
+Where:
 
-* **logMsg** - A function for writing back log message about the 
-  plugin *(See function signature below for details)*
+* **pProps** - A pointer to an array of `Property` structures providing extra data
+  to the pluging, may be NULL.  Property structures have the following definition:
+  ```c
+  typedef struct property_t{
+     const char* name;
+     const char* type;
+     const char* value;
+  } Property;
+  ```
+  where acceptable values of `type` and `value` are the same as the `prop_write()`
+  function definition below.
+
+* **nProps** - The number of properties provided via pProps
 
 * **nLevel** - An interger representing the level of messages that will
   be logged by the main program.  Plugins can save a few compute cycles
   by not calling `logMsg` if the logging level is *less than* this value.  
   *(Values from das2C, log.h repeated below)*
 
+* **propFunc** - Is a function for writing back properties of the overall
+  plugin.  *(See function signature below for details)*
+
+* **logFunc** - A function for writing back log message about the 
+  plugin *(See function signature below for details)*
+
 * The **return** value is treated as a boolean.  It should be > 0 if
   the plugin is ready to  decompress at least one packet type, and 
   = 0 otherwise.
 
-The property call-back function is defined as:
+The property writeback function is defined as:
 ```c
 typedef int32_t prop_write(const char* name, const char* type, const char* value);
 ```
@@ -123,15 +144,18 @@ Log level integers and corresponding strings are
 | >=20    |**Debug** - More verbose informational messages |
 | >=0     |**Trace** - Rediculously verbose logging, possibly every function call, expected to fill up log files quickly|
 
-### decompPacket() 
+### decompress() 
 
-The packet decompressor in the.so/.dll has the following declairation,
+The packet decompressor in the.so/.dll has the following declaration,
 again defined using C99 fixed with types:
 
 ```c
-int32_t decompPacket(
-   uint16_t uPktID, uint8_t* pBuffer, uint32_t uBufSz, const Property* pProps,
-   uint32_t uPropSz, prop_write* putProp, int32_t nLevel, log_write* logMsg
+int32_t decompress(
+   uint16_t uPktID,   // The PacketID as determined by the caller
+   uint8_t* pBuffer,  // The buffer with the compressed bytes
+   uint32_t uBufSz,   // Size of pBuffer
+   int32_t  nLevel,   // Current caller logging leve
+   log_write* logFunc // write-back log message function
 );
 ```
 
@@ -140,36 +164,22 @@ int32_t decompPacket(
 * **pBuffer** - A pointer to an array of bytes containing the compressed
   version of the packet.
 
-* **uBufSz** - The number of bytes in the input packet
+* **uBufSz** - The number of bytes in the packet buffer.  This should be large
+  enough to handle the worst possible decompression ratio of the data.
 
-* **pProps** - A pointer to an array of `Property` structures providing extra data
-  to the pluging, may be NULL.  Property structures have the following definition:
-  ```c
-  typedef struct property_t{
-     const char* name;
-     const char* type;
-     const char* value;
-  } Property;
-  ```
-  where acceptable values of `type` and `value` are the same as the `prop_write()`
-  function definition below.
-
-* **uPropSz** - The number of properties provided via pProps
-
-* **putProp** - A function for writing back properties of the decompressed
-  packet, defined above.
-
-* **logMsg** - A function for writing back log message about the decompression
+* **logFunc** - A function for writing back log message about the decompression
   operation, defined above.
 
 * **nLevel** - An integer representing the level of messages that will be
-  logged by the main program, as defined in pluginProps() above.
+  logged by the main program, as defined in pluginProps() above.  Since 
+  this is called in a tight loop, plugins can save time by not calling 
+  logFunc for message below the current logging level.
 
 **Return Value:**
 The return value is the number of bytes over-written at `pBuffer`, or
 -1 of the packet could not be decompressed.  It is assumed that any log messages
 associated with decompression failure are provided by the plugin via the
-`logMsg` function.
+`logFunc` function.
 
 The decompression function is expected to:
 
