@@ -521,7 +521,7 @@ struct Lv0DbReader
 		_ttLimit   = ttEnd;     
 
 		for(int i = 0; i < pIds.length; ++i){ 
-			_aIds[i] = pIds[i];
+			_aId[i] = pIds[i];
 			if(i == 15) break;
 		}
 

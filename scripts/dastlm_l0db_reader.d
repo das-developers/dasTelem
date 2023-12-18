@@ -81,7 +81,7 @@ int main(string[] pArgs){
 		(APIDs in CCSDS) to output.  IDs may be prefixed with 'x' or '0x' if desired,
 		but all values will be interpreted as hexidecimal numbers even without
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
-		To print a list of AppIDs by instrument use the -L option.", &sPktIds,
+		To print a list of AppIDs by instrument use the -L option.", &sL0Ids,
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
@@ -144,7 +144,7 @@ int main(string[] pArgs){
 	long     ttBeg, ttEnd;
 
 	string[] pStreams;
-	ushort[] pPktIds;
+	ushort[] pL0Ids;
 	size_t uPktsIn = 0;
 	int nRet = 0;
 	
@@ -168,15 +168,15 @@ int main(string[] pArgs){
 			// a specific list.
 			if(sL0Ids.length == 0){
 				pL0Ids = lv0IdsByInst(conn, sInst);
-				if(pPktIds.length == 0)
+				if(pL0Ids.length == 0)
 					throw new Exception(format!(
 						"No L0 Pkts in for stream type(s) %s for instrument %s"
 					)(sStreams, sInst));
 			}
 			else{
-				pPktIds = _parsePktIds(sPktIds);
-				if(pPktIds.length == 0)
-					throw new Exception(format!"Could not parse AppIDs in argument %s"(sPktIds));
+				pL0Ids = _parsePktIds(sL0Ids);
+				if(pL0Ids.length == 0)
+					throw new Exception(format!"Could not parse AppIDs in argument %s"(sL0Ids));
 			}
 	
 			if(sModel.length != 3){
@@ -200,7 +200,7 @@ int main(string[] pArgs){
 		enum ALL_PKTS = false;
 
 		try{
-			lv0DbReader(conn, aModel, pPktIds, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+			lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 				.tee!(_ => uPktsIn++)
 				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 				.copy(stdout.lockingBinaryWriter());
