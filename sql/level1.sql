@@ -29,6 +29,7 @@ drop table if exists dprop_t;
 drop table if exists dataset_t;
 drop table if exists iprop_t;
 drop table if exists mprop_t;
+drop table if exists aprop_t;
 drop table if exists prop_t;
 
 -- Paramaters ("variables" in CDF) within a dataset 
@@ -98,6 +99,20 @@ create table prop_t (
 
 comment on table prop_t is 
 'Properties to attach to all streams for the mission project';
+
+create table aprop_t (
+	host varchar(12) not null,
+	ttbeg bigint not null,
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+	pval text not null,
+	punits text not null default '',
+	unique(host, ttbeg, pname)
+);
+
+comment on table aprop_t is 
+'Properties to attache to all streams for a given instrument host/assembly';
 
 
 create table iprop_t (

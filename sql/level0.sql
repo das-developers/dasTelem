@@ -187,6 +187,9 @@ comment on table model_t is
 --
 -- The most important assemblies are Tracers-A and Tracers-B, but we won't
 -- know those until mission simulation.
+--
+-- TODO: Change this to a many-to-many map to inst_t and remove the 
+--       TRACERS specific columns
 create table assembly_t (
 	host varchar(12) not null,
 	ttbeg  bigint not null,
