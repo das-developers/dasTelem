@@ -52,10 +52,10 @@ Taking them one at a time:
 
 The plugin for this interface must support two functions:
 
-* **pluginProps** - Returns general properties about the plugin, such as 
+* **configure** - Returns general properties about the plugin, such as 
   it's version number, or build date 
 
-* **decompPacket** - Called once for each packet to decompress.
+* **decompress** - Called once for each packet to decompress.
 
 ### configure()
 
