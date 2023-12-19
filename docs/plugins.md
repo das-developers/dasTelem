@@ -2,7 +2,7 @@
 
 Flight software data compression schemes are as varied as missions.  Thus, 
 dastelem does not attempt to define general parsing rules for decompressing
-packets.  Instead  it uses binary plugins to hand decompression, with the plugin
+packets.  Instead  it uses binary plugins to handle decompression, with the plugin
 binary path listed in the database instead.  The following decompression plugin
 interfaces are supported.
 
