@@ -185,8 +185,7 @@ The decompression function is expected to:
 
 1. Return the number of bytes in the new packet, or -1 on an error.
 2. Overwrite the input packet buffer data with the new packet data
-3. Optionally, write property structs containing processing metadata such as compression ratios
-4. Optionally, write any error/info/debug statements via the logger
+3. Optionally, write any error/info/debug statements via the logger
 
 Since the call inteface provides the size of the working buffer, but not the
 size of the input packet, the plugin must understand packet parsing rules
