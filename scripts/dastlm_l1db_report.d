@@ -29,7 +29,7 @@ import dastelem.dbase: as, rangify, Answer, Connection, isInstrument,
 int main(string[] pArgs){
 	const string name = "dastlm_l1db_skel";
 	string sLevel = "info";
-	string sL0Ids;
+	string sPktId;
 	bool bQuicklook = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
@@ -39,7 +39,7 @@ int main(string[] pArgs){
 	if(! getCmdOpts(pArgs,
 		name, // name
 		"Read Level 1 DB tables and report on export data structures", 
-		name ~ " [options] ASSEMBLY AFTER INSTRUMENT DATASET1 [DATASET2 ...]", // usage
+		name ~ " [options] ASSEMBLY AFTER INSTRUMENT DATASET", // usage
 		//description
 		name ~ " opens a connection to the database and reads level 1 parsing
 		rules and then writes data structures that would result from running
@@ -49,8 +49,7 @@ int main(string[] pArgs){
 		\fASSEMBLY   - The name of the instrument assembly\v
 		\fAFTER      - A datetime before which the assembly exists\v
 		\fINSTRUMENT - An instrument name\v
-		\fDATASET1   - The first dataset to report on\v
-		\fDATASET2   - The second, etc. (optional)",
+		\fDATASET    - The dataset to report on",
 
 		"Author: Chris Piker <chris-piker@uiowa.edu>", // footer
 
@@ -63,12 +62,11 @@ int main(string[] pArgs){
 		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 		
-		"ids|I",
-		"Only read parsing rules associated with these packet IDs.  The value is
-		a comma separated list of *hexidecimal* Level 0 Packet Identifiers 
-		(APIDs in CCSDS) to output.  IDs may be prefixed with 'x' or '0x' if desired,
-		but all values will be interpreted as hexidecimal numbers even without
-		a prefix.", &sL0Ids,
+		"ids|i",
+		"Read parsing rules associated with this packet ID.  The value is
+		a *hexidecimal* Level 0 Packet Identifier (APIDs in CCSDS) to output.
+		The IDs may be prefixed with 'x' or '0x' if desired, but the value will
+		be interpreted as hexidecimal even without a prefix.", &sPktId,
 
 		"quicklook|q",
 		"Also read quicklook data conversions and apply these parsing rules after
@@ -76,6 +74,8 @@ int main(string[] pArgs){
 
 	)) return 13;
 
+
+	loglevel(sLevel);
 
 	if(pArgs.length < 5){
 		errorf("Instrument and dataset list were not supplied, use -h for help.");
@@ -90,8 +90,8 @@ int main(string[] pArgs){
 	string sHost  = pArgs[1].toLower();
 	string sAfter = pArgs[2];
 	string sInst  = pArgs[3].toUpper();
-	ushort[] pL0Ids;
-	string[] pSets;
+	string sSet   = pArgs[4];
+	ushort uPktId;
 	long   nAfter; 
 
 	infof("Connecting to %s", sDbConn);
@@ -102,12 +102,10 @@ int main(string[] pArgs){
 		if(!isInstrument(conn, sInst))
 			throw new Exception(format!"Invalid instrument name %s"(sInst));
 
-		if(sL0Ids.length != 0){
-			pL0Ids = _parsePktIds(sL0Ids);
-			if(pL0Ids.length == 0)
-				throw new Exception(format!"Could not parse AppIDs in argument %s"(sL0Ids));
-		}
-		pSets = _getDatasets(conn, sInst, pArgs[4..$]);
+		if(sPktId.length > 0)
+			uPktId = _parsePktId(sPktId);
+
+		//pSets = _getDatasets(conn, sInst, pArgs[4..$]);
 
 		nAfter = cast(long) UNIT_TT2000.convert(DasTime(sAfter));
 	}
@@ -120,6 +118,35 @@ int main(string[] pArgs){
 	QueryParams p;
 	p.sqlCommand = "select utc_0 from time_seg_t order by tt2k_0 desc limit 1;";
 	string sLastLeap = conn.execParams(p)[0][0].as!string;
+
+	// Get auto APID or check the given one
+	p.sqlCommand = "select distinct 'x'||to_hex(apid::int) as apid from chan_t "~
+		"where dataset = $1 and instrument = $2 order by apid";
+	p.argsVariadic(sSet, sInst);
+	immutable Answer mApid = conn.execParams(p);
+	if(uPktId == 0){
+		// No packet ID supplied, just get a unique one
+		if(mApid.length > 1){
+			string sList = mApid.rangify().map!(row => row[0].as!string).join(", ");
+			errorf(format!(
+				"The dataset %s may be found in more then one apid (%s), select "~
+				"one to represent the CDF structure using `-i`."
+			)(sSet, sList));
+			return 13;
+		}
+		else{
+			uPktId = to!ushort( (mApid[0][0].as!string)[1..$], 16);
+		}
+	}
+	else{
+		// packet id supplied, see if we have this one for this dataset
+		if(! mApid.rangify()
+				.map!(row => to!ushort( (row[0].as!string)[1..$], 16) )
+				.canFind(uPktId)){
+			errorf(format!"Packet ID x%x is not applicable to datasets %s"(uPktId, sSet));
+			return 13;
+		}
+	}
 
 	// Get mission, assembly and instrument props
 	
@@ -147,79 +174,51 @@ int main(string[] pArgs){
 	p.argsVariadic(sInst.toUpper());
 	immutable Answer mIProps = conn.execParams(p);
 
-	CdfVar[][string] mVars;
+	p.sqlCommand = "select pname, ptype, pval, punits from dprop_t where "~
+		"instrument = $1 and dataset = $2;";
+	p.argsVariadic(sInst.toUpper(), sSet);
+	immutable Answer mDProps = conn.execParams(p);	
 
-	foreach(sSet; pSets){
+	CdfVar[] pVars;
 
-		mVars[sSet] = [];
+	string sQuery = format!(
+		"select \n"~
+		"  instrument, 'x'||to_hex(apid::int) as apid, dataset, param, pdim,\n"~
+		"  coord, use, comps, cnames, datasrc, valtype, vardata, units, shape, items,\n"~
+		"  bytes, enc, isseq, seqinc\n"~
+		"from\n"~
+		"  param_t\n"~
+		"  join var_t using (instrument, dataset, param)\n"~
+		"  left join chan_t using (instrument, dataset, param, use)\n"~
+		"where\n"~
+		"  instrument = '%s' and dataset = '%s' and (apid is null or apid = %d)\n"~
+		"order by\n"~
+		"  instrument, apid, dataset, param, use;"
+	)(sInst, sSet, uPktId);
 
-		p.sqlCommand = "select pname, ptype, pval, punits from dprop_t where "~
-			"instrument = $1 and dataset = $2;";
-		p.argsVariadic(sInst.toUpper(), sSet);
-		immutable Answer mDProps = conn.execParams(p);
+	debugf(sQuery);
 
-		string sApidList;
-		if(pL0Ids.length > 0){
-			sApidList = format!" or apid in (%s)"(pL0Ids.map!(n => to!string(n)));
-		}
+	p.sqlCommand = sQuery;
+	foreach(row; conn.execParams(p).rangify()){
 
-		string sQuery = format!(
-			"select \n"~
-			"  instrument, 'x'||to_hex(apid::int) as apid, dataset, param, pdim,\n"~
-			"  coord, use, comps, cnames, datasrc, valtype, units, shape, items,\n"~
-			"  bytes, enc, isseq, seqinc\n"~
-			"from\n"~
-			"  param_t\n"~
-			"  join var_t using (instrument, dataset, param)\n"~
-			"  left join chan_t using (instrument, dataset, param, use)\n"~
-			"where\n"~
-			"  instrument = '%s' and dataset = '%s' and (apid is null%s)\n"~
-			"order by\n"~
-			"  instrument, apid, dataset, param, use;"
-		)(sInst, sSet, sApidList);
+		string sParam = row["param"].as!string;
 
-		CdfVar[] pVars = mVars[sSet];
+		p.sqlCommand = "select pname, ptype, pval, punits from pprop_t where "~
+		"instrument = $1 and dataset = $2 and param = $3;";
+		p.argsVariadic(sInst.toUpper(), sSet, sParam);
+		immutable Answer mPProps = conn.execParams(p);
 
-		p.sqlCommand = sQuery;
-		foreach(row; conn.execParams(p).rangify()){
-
-			string sParam = row["param"].as!string;
-
-			p.sqlCommand = "select pname, ptype, pval, punits from pprop_t where "~
-			"instrument = $1 and dataset = $2 and param = $3;";
-			p.argsVariadic(sInst.toUpper(), sSet, sParam);
-			immutable Answer mPProps = conn.execParams(p);
-
-			pVars ~= [makeVar(mDProps, mPProps, row)];
-		}
+		pVars ~= [CdfVar(mDProps, mPProps, row)];
 	}
+	
 
 	writeGlobalSkel(
-		sLastLeap, mProps, sHost.toUpper(), mAProps, sInst, mIProps, mVars
+		sLastLeap, mProps, sHost.toUpper(), mAProps, sInst, mIProps, 
+		sSet, mDProps, pVars, uPktId
 	);
-	writeVarsSkel(mVars);
+	writeVarsSkel(pVars);
 
 	return 0;
-}
-
-/* ************************************************************************* */
-
-struct Attrib{
-	string sName;
-	string sType;
-	string sValue;
-}
-
-struct CdfVar {
-	string sName;
-	string sType;
-	int    nElements;
-	int    nDims;
-	int[]  pSizes;
-	bool   bRecVary;
-	bool   bDimVary;
-	Attrib[] pAttribs;
-	double[] pNrvVals;
 }
 
 /* Das to CDF datatypes *************************************************** */
@@ -238,12 +237,14 @@ string cdfType(string sDasType)
 string cdfProp(string sDasProp)
 {
 	switch(sDasProp){
-		case "label": return "FIELDNAM";
 		case "info":  return "CATDESC";
-		case "pdim":  return "LABLAXIS";
+		case "label": return "LABLAXIS";
+		//case "pdim":  return "LABLAXIS";
 		case "units": return "UNITS";
+		case "validMin": return "VALIDMIN";
+		case "validMax": return "VALIDMAX";
 		default:
-			return "";  // needs conversion
+			return sDasProp;  // needs conversion
 	}
 }
 
@@ -263,13 +264,18 @@ void writeGlobalSkel(
 	string sLastLeap, ref immutable Answer mProps, // All properties
 	string sAssem, ref immutable Answer mAProps, // Assembly properties
 	string sInstrument, ref immutable Answer mIProps, // Instrument properties
-	ref CdfVar[][string] mVars   // The variables
+	string sDataset,    ref immutable Answer mDProps,  // dataset properties
+	ref CdfVar[] pVars,   // The variables
+	ushort uPktId
 ){
 
 	string sMission = _getProp(mProps, "Mission_group", "UNKNOWN");
 
-	writeln(format!"! Skeleton table for Mission %s, Platform %s, Instrument %s, Datasets: %s."(
-		sMission, sAssem, sInstrument, mVars.keys().join(", ")
+	writeln(format!(
+		"! Skeleton table for Mission %s, Platform %s, Instrument %s, "~
+		"Dataset %s via ID x%x."
+	)(
+		sMission, sAssem, sInstrument, sDataset, uPktId
 	));
 	DasTime dt = DasTime("now");
 	writeln(format!"! Generated %s"( dt.isoc(0) ));
@@ -281,9 +287,6 @@ void writeGlobalSkel(
 	writeln(format!"%32s: %s\n"("FORMAT","SINGLE"));
 
 	// Output a variable summary here
-	int nVars = 0;
-	foreach(pVars; mVars.byValue) nVars += pVars.length;
-
 	ulong uGAttribs = mProps.length + mAProps.length + mIProps.length;
 
 	// Everything should have info, label, lablaxis, units, var_type
@@ -295,7 +298,7 @@ void writeGlobalSkel(
 ! ---------  ------------  ------------  -------  ----  -----"
 );
 	writeln(format!"     0/%d          %d            %d         0/z      0"(
-		nVars, uGAttribs, nVAttribs
+		pVars.length, uGAttribs, nVAttribs
 	));
 
 	writeln(format!"! CDF_LEAPSECONDLASTUPDATED: %s%s%s\n"(
@@ -308,53 +311,193 @@ void writeGlobalSkel(
 ! ---------         ------      ----       -----
 ");
 
-	foreach(m; [mProps, mAProps, mIProps]){
+	foreach(m; [mProps, mAProps, mIProps, mDProps]){
 		foreach(row; m.rangify()){
 		
+			//All the CDF descriptors start with a capital letter
+			string sName = row["pname"].as!string;
+			if(sName[0..1] != sName[0..1].toUpper())
+				continue;
+
 			writeln(format!"%-20s   1:   %s   {\"%s\"} ."(
-				format!"\"%s\""(row["pname"].as!string), cdfType(row["ptype"].as!string), 
+				format!"\"%s\""(sName), cdfType(row["ptype"].as!string), 
 				row["pval"].as!string
 			));
 		}
 	}
-
-	writeln("#VARIABLEattributes\n");
-
-	foreach(s; ["label","info","pdim","units",""])
-		writeln(format!"  \"%s\""(cdfProp(s)));
 }
 
 /* ************************************************************************* */
 
-void writeVarsSkel(ref CdfVar[][string] mDsVars)
-{
-	foreach(sSet; mDsVars.keys()){
-		foreach(ref var; mDsVars[sSet]){
-			writeln(var.sName);
+struct Attrib{  // Attributes saved in CDF lingo
+	string sName;
+	string sType;
+	string sValue;
+
+	this(string sName, string sType, string sValue){
+		this.sName = sName; 
+		this.sType = sType;
+		this.sValue = sValue;
+	}
+}
+
+struct CdfVar {
+	string sName;
+	string sType;
+	int    nElements = 1;
+	int    nDims = 0;
+	int[]  pSizes;
+	bool   bRecVary = false;
+	Attrib[] pAttribs;
+	double[] pNrvVals;
+
+	this(M, R)(M mDProps, M mPProps, R row)
+	{
+		string sSet  = row["dataset"].as!string;
+		string sPdim = row["pdim"].as!string;
+		string sUse  = row["use"].as!string;
+
+		// Give it a name
+		if((sUse == "center")||(sUse == "reference")){
+			this.sName = (sPdim == "time") ? "Epoch" : format!"%s_%s"(sSet, sPdim);
+		}
+		else{
+			this.sName = (sPdim == "time") ? 
+				format!"%s%s%s"(sPdim, sUse[0..1].toUpper(), sUse[1..$])
+			:
+				format!"%s_%s%s%s"(sSet, sPdim, sUse[0..1].toUpper(), sUse[1..$]);
+		}
+
+		this.sType = _getType(row);      // Get a it a datatype
+
+		// Set the record variance, dims, sizes and dimension variances
+		_setShape(row);
+
+		// Now set attributes, the following are required:
+		// catdesc, display_type, fieldnam, fillval, (lblaxis or lbl_ptr_1),
+		// format, units, validmin, validmax, var_type
+		foreach(prow; mPProps.rangify() ) {
+			string sName = cdfProp(prow["pname"].as!string);
+			string sType = cdfType(prow["ptype"].as!string);
+			string sRV   = prow["pval"].as!string;
+			string sVal  = (sType == "CDF_CHAR") ? format!"\"%s\""(sRV) : sRV; 
+			this.pAttribs ~= [ Attrib(sName, sType, sVal) ];
+		}
+
+		this.pAttribs ~= [Attrib()];
+	}
+
+private:
+	string _getType(R)(R row){
+		string sDataSrc = row["datasrc"].as!string;
+
+		if(row["enc"].isNull()||(row["enc"].as!string == "none")){
+			if(!(row["units"].isNull()) && (row["units"].as!string == "TT2000"))
+				return "CDF_TIME_TT2000";
+
+			if((sDataSrc == "vals")||(sDataSrc == "seq")){
+				if(row["valtype"].as!string == "int")
+					return "CDF_INT4";
+				else
+					return "CDF_REAL4";
+			}
+		}
+		else{
+			string sEnc = row["enc"].as!string;
+			short nBytes =  row["bytes"].as!short;
+
+			switch(sEnc){
+			case "byte":   return "CDF_INT1";
+			case "ubyte":  return "CDF_UINT1";
+			case "BEint":
+			case "LEint":  return format!"CDF_INT%d"(nBytes);
+			case "BEuint":
+			case "LEuint": return format!"CDF_UINT%d"(nBytes);
+			case "BEreal":
+			case "LEreal": return format!"CDF_REAL%d"(nBytes);
+			case "utf8":   return "CDF_UCHAR";
+			default: break;
+			}
+
+		}
+		enforce(false, format!"Can't determine data type for %s"(this.sName));
+		return "";
+	}
+
+	void _setShape(R)(R row){
+		int[] pShape = row["shape"].as!(int[]);
+
+		enforce(pShape.length > 0, format!"Invalid variable shape for %s"(this.sName));
+
+		if((pShape.length > 0)&&(pShape[0] == -1)) this.bRecVary = true;
+		else this.bRecVary = false;
+
+		this.nDims = to!int(pShape.length) - 1;
+
+		if(pShape.length > 1){
+
+			foreach(n; pShape[1..$]){
+				if(n > 0)
+					this.pSizes ~= [n];
+			}
 		}
 	}
 }
 
-CdfVar makeVar(M, R)(M mDProps, M mPProps, R row)
+
+/* ************************************************************************* */
+
+void writeVarsSkel(ref CdfVar[] pVars)
 {
-	CdfVar var;
 
-	string sPdim = row["pdim"].as!string;
-	string sUse = row["use"].as!string;
-	if(sUse == "center"){
-		var.sName = sPdim;
-	}
-	else{
-		var.sName = format!"%s%s%s"(sPdim, sUse[0..1].toUpper(), sUse[1..$]);
-	}
+	writeln("\n#VARIABLEattributes\n");
 
-	return var;
+	// Loop through all properties in all the variables 
+
+	foreach(s; ["label","info","pdim","units",""])
+		writeln(format!"  \"%s\""(cdfProp(s)));
+
+	writeln("
+#variables
+
+! No rVariables.
+
+#zVariables");
+
+	foreach(ref var; pVars){
+
+		writeln("
+! Variable         Data             Number                    Record    Dimension
+! Name             Type             Elements  Dims  Sizes     Variance  Variances
+! --------------   --------------   --------  ----  --------  --------  ---------");
+
+		writeln(format!("  %-16s %-16s %-9s %-5s %-9s %-9s %-6s")(
+			format!"\"%s\""(var.sName), var.sType, var.nElements, 
+			var.pSizes.length, 
+			(var.pSizes.length > 0) ? var.pSizes.map!(n=>to!string(n)).join(" ") : "", 
+			var.bRecVary ? "T":"F", 
+			(var.pSizes.length > 0) ? var.pSizes.map!(n=> (n > 0) ? "T" : "F").join(" ")	: "", 
+		));
+
+		writeln("
+  ! Attribute      Data
+  ! Name           Type             Value
+  ! ------------   --------------   ---------------------");
+
+		foreach(attr; var.pAttribs){
+			writeln(format!"    %-13s %-16s { %s }"(
+				format!"\"%s\""(attr.sName), attr.sType, attr.sValue
+			));
+		}
+		writeln();
+	}
 }
 
 /* *************************************************************************** 
  * Check the given categories with the database, also if the cats string is
  * empty, just return everything (lower cased)
  */
+/*
 string[] _getDatasets(ref Connection conn, string sInst, string[] pSelSets)
 {
 	string[] pAllSets = setsByInst(conn, sInst.toUpper());
@@ -377,22 +520,20 @@ string[] _getDatasets(ref Connection conn, string sInst, string[] pSelSets)
 
 	return pSelSets;
 }
+*/
 
 /* ************************************************************************ */
 
-ushort[] _parsePktIds(string sL0Id)
+ushort _parsePktId(string sL0Id)
 {
 	ushort[] a;
-	foreach(s; sL0Id.split(",").map!(s => s.strip())){
-		switch(s.startsWith("x","X","0x","0X")){
-		case 1: s = s[1..$]; break;
-		case 2: s = s[1..$]; break;
-		case 3: s = s[2..$]; break;
-		case 4: s = s[2..$]; break;
+	switch(sL0Id.startsWith("x","X","0x","0X")){
+		case 1: sL0Id = sL0Id[1..$]; break;
+		case 2: sL0Id = sL0Id[1..$]; break;
+		case 3: sL0Id = sL0Id[2..$]; break;
+		case 4: sL0Id = sL0Id[2..$]; break;
 		default: break;
-		}
-		a ~= to!ushort(s, 16); // convert as hex
 	}
-	return a;
+	return to!ushort(sL0Id, 16);
 }
 
