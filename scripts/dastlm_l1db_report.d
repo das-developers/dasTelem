@@ -8,19 +8,29 @@
    subConfiguration "dpq2" "static"
 +/
 
+import std.algorithm: canFind, map;
+import std.conv:      to;
+import std.exception: enforce;
+import std.format:    format;
+import std.process:   environment;
+import std.stdio:     writeln;
+import std.string:    join, split, startsWith, strip, toLower, toUpper;
 
 import das2.log:      loglevel, debugf, infof, errorf;
+import das2.producer: getCmdOpts;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
-import dastelem.dbase: as, rangify, Answer, Connection, isInstrument, setsByInst;
+import dastelem.dbase: as, rangify, Answer, Connection, isInstrument, 
+                       QueryParams, setsByInst;
 
 /* ************************************************************************ */
 
 int main(string[] pArgs){
 	const string name = "dastlm_l1db_skel";
 	string sLevel = "info";
-	
+	string sL0Ids;
+	bool bQuicklook = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
@@ -67,14 +77,19 @@ int main(string[] pArgs){
 	)) return 13;
 
 
-	if(argv.length < 5){
+	if(pArgs.length < 5){
 		errorf("Instrument and dataset list were not supplied, use -h for help.");
 		return 13;
 	}
 
-	string sHost  = argv[1].toLower();
-	string sAfter = argv[2];
-	string sInst  = argv[3].toUpper();
+	if(bQuicklook){
+		errorf("Quicklook output structures not yet implemented.");
+		return 13;
+	}
+
+	string sHost  = pArgs[1].toLower();
+	string sAfter = pArgs[2];
+	string sInst  = pArgs[3].toUpper();
 	ushort[] pL0Ids;
 	string[] pSets;
 	long   nAfter; 
@@ -88,11 +103,11 @@ int main(string[] pArgs){
 			throw new Exception(format!"Invalid instrument name %s"(sInst));
 
 		if(sL0Ids.length != 0){
-			pL0Ids = _parseL0Ids(sL0Ids);
+			pL0Ids = _parsePktIds(sL0Ids);
 			if(pL0Ids.length == 0)
 				throw new Exception(format!"Could not parse AppIDs in argument %s"(sL0Ids));
 		}
-		pSets = _getDatasets(conn, sInst, argv[4..$]);
+		pSets = _getDatasets(conn, sInst, pArgs[4..$]);
 
 		nAfter = cast(long) UNIT_TT2000.convert(DasTime(sAfter));
 	}
@@ -101,13 +116,18 @@ int main(string[] pArgs){
 		return 13;
 	}
 
-	// Get mission, assembly and instrument props
+	// Get the last leap second
 	QueryParams p;
+	p.sqlCommand = "select utc_0 from time_seg_t order by tt2k_0 desc limit 1;";
+	string sLastLeap = conn.execParams(p)[0][0].as!string;
+
+	// Get mission, assembly and instrument props
+	
 	p.sqlCommand = "select * from prop_t;";
 	immutable Answer mProps = conn.execParams(p);
 
 	p.sqlCommand = "select host,ttbeg from assembly_t where host = $1 and "~
-		"ttbeg < to_tt2k($2) order by ttbeg limit 1;";
+		"ttbeg < to_tt2k($2::timestamp without time zone) order by ttbeg limit 1;";
 
 	p.argsVariadic(sHost, sAfter);
 	immutable Answer mAssembly = conn.execParams(p);
@@ -118,7 +138,7 @@ int main(string[] pArgs){
 
 	p.sqlCommand = "select pname, ptype, pval, punits from aprop_t where "~
 		"host = $1 and ttbeg = $2";
-	p.argsVariadic(mAssembly[0]["host"], mAssembly[0]["ttbeg"]);
+	p.argsVariadic(mAssembly[0]["host"].as!string, mAssembly[0]["ttbeg"].as!long);
 
 	immutable Answer mAProps = conn.execParams(p);
 
@@ -131,12 +151,14 @@ int main(string[] pArgs){
 
 	foreach(sSet; pSets){
 
+		mVars[sSet] = [];
+
 		p.sqlCommand = "select pname, ptype, pval, punits from dprop_t where "~
-			"insturment = $1 and dataset = $2;";
+			"instrument = $1 and dataset = $2;";
 		p.argsVariadic(sInst.toUpper(), sSet);
 		immutable Answer mDProps = conn.execParams(p);
 
-		sApidList;
+		string sApidList;
 		if(pL0Ids.length > 0){
 			sApidList = format!" or apid in (%s)"(pL0Ids.map!(n => to!string(n)));
 		}
@@ -154,7 +176,7 @@ int main(string[] pArgs){
 			"  instrument = '%s' and dataset = '%s' and (apid is null%s)\n"~
 			"order by\n"~
 			"  instrument, apid, dataset, param, use;"
-		)(sApidList);
+		)(sInst, sSet, sApidList);
 
 		CdfVar[] pVars = mVars[sSet];
 
@@ -164,7 +186,7 @@ int main(string[] pArgs){
 			string sParam = row["param"].as!string;
 
 			p.sqlCommand = "select pname, ptype, pval, punits from pprop_t where "~
-			"insturment = $1 and dataset = $2 and param = $3;";
+			"instrument = $1 and dataset = $2 and param = $3;";
 			p.argsVariadic(sInst.toUpper(), sSet, sParam);
 			immutable Answer mPProps = conn.execParams(p);
 
@@ -172,8 +194,10 @@ int main(string[] pArgs){
 		}
 	}
 
-	writeGlobal(mProps, mAProps, mIProps, mVars);
-	writeVars(mVars);
+	writeGlobalSkel(
+		sLastLeap, mProps, sHost.toUpper(), mAProps, sInst, mIProps, mVars
+	);
+	writeVarsSkel(mVars);
 
 	return 0;
 }
@@ -198,22 +222,133 @@ struct CdfVar {
 	double[] pNrvVals;
 }
 
-/* ************************************************************************* */
-void writeGlobal(M, R)(M mProps, M mAProps, M mIProps, R row)
-{
+/* Das to CDF datatypes *************************************************** */
 
+string cdfType(string sDasType)
+{
+	switch(sDasType){
+		case "s": return "CDF_CHAR";
+		default:
+			enforce(false, format!"No conversion to CDF types defined for '%s'"(sDasType));
+	}
+	return "";
+}
+
+/* Das to CDF Properties *************************************************** */
+string cdfProp(string sDasProp)
+{
+	switch(sDasProp){
+		case "label": return "FIELDNAM";
+		case "info":  return "CATDESC";
+		case "pdim":  return "LABLAXIS";
+		case "units": return "UNITS";
+		default:
+			return "";  // needs conversion
+	}
 }
 
 /* ************************************************************************* */
 
-void writeVars(CdfVar[] pVars)
+string _getProp(ref immutable Answer mProps, string sKey, string sDefault)
 {
+	foreach(row; mProps.rangify()){
+		if(row["pname"].as!string == sKey){
+			return row["pval"].as!string;
+		}
+	}
+	return sDefault;
+}
 
+void writeGlobalSkel(
+	string sLastLeap, ref immutable Answer mProps, // All properties
+	string sAssem, ref immutable Answer mAProps, // Assembly properties
+	string sInstrument, ref immutable Answer mIProps, // Instrument properties
+	ref CdfVar[][string] mVars   // The variables
+){
+
+	string sMission = _getProp(mProps, "Mission_group", "UNKNOWN");
+
+	writeln(format!"! Skeleton table for Mission %s, Platform %s, Instrument %s, Datasets: %s."(
+		sMission, sAssem, sInstrument, mVars.keys().join(", ")
+	));
+	DasTime dt = DasTime("now");
+	writeln(format!"! Generated %s"( dt.isoc(0) ));
+	writeln("! Skeleton table created by dastlm_l1db_report\n");
+
+	writeln("#header");
+	writeln(format!"%32s: %s"("DATA ENCODING", "IBMPC"));
+	writeln(format!"%32s: %s"("MAJORITY","ROW"));
+	writeln(format!"%32s: %s\n"("FORMAT","SINGLE"));
+
+	// Output a variable summary here
+	int nVars = 0;
+	foreach(pVars; mVars.byValue) nVars += pVars.length;
+
+	ulong uGAttribs = mProps.length + mAProps.length + mIProps.length;
+
+	// Everything should have info, label, lablaxis, units, var_type
+	// and fillval, so set to 6 for now.
+	int nVAttribs = 6;
+	
+	writeln("
+! Variables  G.Attributes  V.Attributes  Records  Dims  Sizes
+! ---------  ------------  ------------  -------  ----  -----"
+);
+	writeln(format!"     0/%d          %d            %d         0/z      0"(
+		nVars, uGAttribs, nVAttribs
+	));
+
+	writeln(format!"! CDF_LEAPSECONDLASTUPDATED: %s%s%s\n"(
+		sLastLeap[0..4], sLastLeap[5..7], sLastLeap[8..10]
+	));
+
+	writeln("#GLOBALattributes\n
+! Attribute         Entry       Data
+! Name              Number      Type       Value
+! ---------         ------      ----       -----
+");
+
+	foreach(m; [mProps, mAProps, mIProps]){
+		foreach(row; m.rangify()){
+		
+			writeln(format!"%-20s   1:   %s   {\"%s\"} ."(
+				format!"\"%s\""(row["pname"].as!string), cdfType(row["ptype"].as!string), 
+				row["pval"].as!string
+			));
+		}
+	}
+
+	writeln("#VARIABLEattributes\n");
+
+	foreach(s; ["label","info","pdim","units",""])
+		writeln(format!"  \"%s\""(cdfProp(s)));
+}
+
+/* ************************************************************************* */
+
+void writeVarsSkel(ref CdfVar[][string] mDsVars)
+{
+	foreach(sSet; mDsVars.keys()){
+		foreach(ref var; mDsVars[sSet]){
+			writeln(var.sName);
+		}
+	}
 }
 
 CdfVar makeVar(M, R)(M mDProps, M mPProps, R row)
 {
+	CdfVar var;
 
+	string sPdim = row["pdim"].as!string;
+	string sUse = row["use"].as!string;
+	if(sUse == "center"){
+		var.sName = sPdim;
+	}
+	else{
+		var.sName = format!"%s%s%s"(sPdim, sUse[0..1].toUpper(), sUse[1..$]);
+	}
+
+	return var;
 }
 
 /* *************************************************************************** 
@@ -222,22 +357,21 @@ CdfVar makeVar(M, R)(M mDProps, M mPProps, R row)
  */
 string[] _getDatasets(ref Connection conn, string sInst, string[] pSelSets)
 {
-	string[] pAllDs = setsByInst(conn, sInst.toUpper());
+	string[] pAllSets = setsByInst(conn, sInst.toUpper());
 
-	if(pAllDs.length == 0)
+	if(pAllSets.length == 0)
 		throw new Exception(format!("Instrument '%s' is unknown.")(sInst));
 
-	if(sSets.length == 0)
-		return pAllStreams;
-	
-	string[] pSelSets = sSets.split(",");
+	if(pSelSets.length == 0)
+		return pAllSets;
 
 	foreach(sSet; pSelSets){
 		if(! pAllSets.canFind(sSet)){
-			throw new ProdException(StreamExc.Query, format!(
+			errorf(format!(
 				"'%s' is not a valid dataset for %s, expected one or "~
 				"more of %s")(sSet, sInst.toUpper(), pSelSets.join(","))
 			);
+			enforce(false);
 		}
 	}
 
@@ -246,7 +380,8 @@ string[] _getDatasets(ref Connection conn, string sInst, string[] pSelSets)
 
 /* ************************************************************************ */
 
-ushort[] _parsePktIds(string sL0Id){
+ushort[] _parsePktIds(string sL0Id)
+{
 	ushort[] a;
 	foreach(s; sL0Id.split(",").map!(s => s.strip())){
 		switch(s.startsWith("x","X","0x","0X")){
