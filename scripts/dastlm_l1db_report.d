@@ -241,8 +241,10 @@ int main(string[] pArgs){
 			);
 
 			bool[] pMatch; pMatch.length = pData.pShape.length;
-			for(int i = 0; i < pMatch.length; ++i)
-				pMatch[i] = (pData.pShape[i] == pCoord.pShape[i]);
+			for(int i = 0; i < pMatch.length; ++i){
+				// Don't match 0's
+				pMatch[i] = (pData.pShape[i] == pCoord.pShape[i]) && pData.pShape[i];
+			}
 				
 			// Take the last match incase we have coord with a depend
 			for(long i = pMatch.length-1; i >= 0; --i){
@@ -255,7 +257,7 @@ int main(string[] pArgs){
 			}
 
 			if(!pMatch.any){
-				warnf(format!"Coordinate %s does not match any part of the %s shape"(
+				infof(format!"Coordinate %s does not match any part of the %s shape"(
 					pCoord.sName, pData.sName
 				));
 			}
