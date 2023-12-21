@@ -8,21 +8,30 @@
    subConfiguration "dpq2" "static"
 +/
 
-import std.algorithm: canFind, map;
+import std.algorithm: any, canFind, map;
+import std.array:     array;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
+import std.math:      log10, fabs;
 import std.process:   environment;
 import std.stdio:     writeln;
 import std.string:    join, split, startsWith, strip, toLower, toUpper;
 
-import das2.log:      loglevel, debugf, infof, errorf;
+import das2.log:      loglevel, debugf, infof, warnf, errorf;
 import das2.producer: getCmdOpts;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
 import dastelem.dbase: as, rangify, Answer, Connection, isInstrument, 
                        QueryParams, setsByInst;
+
+/* Properties we never output in CDFs */
+
+string[] g_pSkipProps = [
+	"CDF_varfmt"
+];
+
 
 /* ************************************************************************ */
 
@@ -210,7 +219,48 @@ int main(string[] pArgs){
 
 		pVars ~= [CdfVar(mDProps, mPProps, row)];
 	}
+
+	// Dependency generation loop, since this looks at multiple variables at
+	// once, it has to be separate
+	CdfVar*[] ppCoords;
+	CdfVar*[] ppData;
+	foreach(ref var; pVars){
+		if(var.bCoord) ppCoords ~= [&var];
+		else ppData ~= [&var];
+	}
 	
+	foreach(CdfVar* pData; ppData){
+	
+		// For each dimension in my shape, find a coordinate that varies as I do
+		// in that shape.
+		foreach(CdfVar* pCoord; ppCoords){
+			enforce(pData.pShape.length == pCoord.pShape.length, 
+				format!"Shape mismatch between %s %s and %s %s"(
+					pData.sName, pData.pShape, pCoord.sName, pCoord.pShape
+				)
+			);
+
+			bool[] pMatch; pMatch.length = pData.pShape.length;
+			for(int i = 0; i < pMatch.length; ++i)
+				pMatch[i] = (pData.pShape[i] == pCoord.pShape[i]);
+				
+			// Take the last match incase we have coord with a depend
+			for(long i = pMatch.length-1; i >= 0; --i){
+				if(pMatch[i]){
+					pData.pAttribs ~= [Attrib(
+						format!"DEPEND_%d"(i), "CDF_CHAR", "\""~pCoord.sName~"\""
+					)];
+					break;
+				}
+			}
+
+			if(!pMatch.any){
+				warnf(format!"Coordinate %s does not match any part of the %s shape"(
+					pCoord.sName, pData.sName
+				));
+			}
+		}
+	}
 
 	writeGlobalSkel(
 		sLastLeap, mProps, sHost.toUpper(), mAProps, sInst, mIProps, 
@@ -319,7 +369,7 @@ void writeGlobalSkel(
 			if(sName[0..1] != sName[0..1].toUpper())
 				continue;
 
-			writeln(format!"%-20s   1:   %s   {\"%s\"} ."(
+			writeln(format!"%-20s   1:   %s   { \"%s\" } ."(
 				format!"\"%s\""(sName), cdfType(row["ptype"].as!string), 
 				row["pval"].as!string
 			));
@@ -347,26 +397,38 @@ struct CdfVar {
 	int    nElements = 1;
 	int    nDims = 0;
 	int[]  pSizes;
+	int[]  pShape;
 	bool   bRecVary = false;
 	Attrib[] pAttribs;
 	double[] pNrvVals;
+	bool   bCoord;
 
 	this(M, R)(M mDProps, M mPProps, R row)
 	{
 		string sSet  = row["dataset"].as!string;
 		string sPdim = row["pdim"].as!string;
+		string sParam = row["param"].as!string;
 		string sUse  = row["use"].as!string;
+		string sUnits = "";
 
 		// Give it a name
-		if((sUse == "center")||(sUse == "reference")){
-			this.sName = (sPdim == "time") ? "Epoch" : format!"%s_%s"(sSet, sPdim);
+		this.bCoord = row["coord"].as!bool;
+
+		this.pShape = row["shape"].as!(int[]);
+
+		if(this.bCoord){
+			if((sUse == "center")||(sUse == "reference"))
+				this.sName = (sPdim == "time") ? "Epoch" : sPdim;
+			else
+				this.sName = format!"%s%s%s"(sPdim, sUse[0..1].toUpper(), sUse[1..$]);
+			
+			if(! row["units"].isNull() ) sUnits = row["units"].as!string;
+			if(sUnits == "TT2000") sUnits = "ns";
 		}
 		else{
-			this.sName = (sPdim == "time") ? 
-				format!"%s%s%s"(sPdim, sUse[0..1].toUpper(), sUse[1..$])
-			:
-				format!"%s_%s%s%s"(sSet, sPdim, sUse[0..1].toUpper(), sUse[1..$]);
+			this.sName = sParam;
 		}
+		this.pAttribs ~= [ Attrib( "UNITS", "CDF_CHAR", "\""~sUnits~"\"")];
 
 		this.sType = _getType(row);      // Get a it a datatype
 
@@ -378,13 +440,46 @@ struct CdfVar {
 		// format, units, validmin, validmax, var_type
 		foreach(prow; mPProps.rangify() ) {
 			string sName = cdfProp(prow["pname"].as!string);
+
+			// If the property does not have a capitol first letter it's not
+			// ment for CDFs
+			if(sName.length == 0) continue;
+			if(sName[0..1] != sName[0..1].toUpper()) continue;
+
+			if(g_pSkipProps.canFind(sName)) continue;
+
 			string sType = cdfType(prow["ptype"].as!string);
 			string sRV   = prow["pval"].as!string;
 			string sVal  = (sType == "CDF_CHAR") ? format!"\"%s\""(sRV) : sRV; 
 			this.pAttribs ~= [ Attrib(sName, sType, sVal) ];
 		}
 
-		this.pAttribs ~= [Attrib()];
+		// Now get ones that come from other sources
+		this.pAttribs ~= [ Attrib("FIELDNAM","CDF_CHAR",format!"\"%s\""(this.sName)) ];
+
+		this.pAttribs ~= [ Attrib(
+			"VAR_TYPE", "CDF_CHAR", this.bCoord ? "\"support_data\"" : "\"data\""
+		) ];
+
+		// Get the non-record varying values, currently only works for 
+		// CDF style where 1 coord = 1 array index
+		if(this.bCoord && !this.bRecVary && (this.pSizes.length > 0)){
+			string sDataSrc = row["datasrc"].as!string;
+			double[] pVals = row["vardata"].as!(string[]).map!(s => to!double(s)).array;
+
+			if(sDataSrc == "vals"){
+				this.pNrvVals = pVals;
+			}
+			else{
+				double rBeg = pVals[0];
+				double rStep = pVals[1];
+				this.pNrvVals.length = this.pSizes[0];
+				
+				for(int i; i < this.pSizes[0]; ++i){
+					this.pNrvVals[i] = rBeg + i*rStep;
+				}
+			}
+		}
 	}
 
 private:
@@ -453,8 +548,17 @@ void writeVarsSkel(ref CdfVar[] pVars)
 	writeln("\n#VARIABLEattributes\n");
 
 	// Loop through all properties in all the variables 
+	string[] pVarAttribs;
+	foreach(ref var; pVars){
+		foreach(ref attrib; var.pAttribs){
+			if(attrib.sName.length == 0) 
+				continue;
+			if(!pVarAttribs.canFind(attrib.sName))
+				pVarAttribs ~= [attrib.sName];
+		}
+	}
 
-	foreach(s; ["label","info","pdim","units",""])
+	foreach(s; pVarAttribs)
 		writeln(format!"  \"%s\""(cdfProp(s)));
 
 	writeln("
@@ -490,6 +594,23 @@ void writeVarsSkel(ref CdfVar[] pVars)
 			));
 		}
 		writeln();
+
+		if(!var.bRecVary && var.pNrvVals.length > 0){
+			writeln("  ! NRV values follow...\n");
+
+			for(int i = 0; i < var.pNrvVals.length; ++i){
+				if(var.pNrvVals[i] == 0.0){
+					writeln(format!"  [%d] = 0.0"(i+1));
+				}
+				else{
+					double rExp = log10(fabs(var.pNrvVals[i]));
+					if((rExp < 3.0)&&(rExp > -3.0))
+						writeln(format!"  [%d] = %.4f"(i+1, var.pNrvVals[i]));
+					else
+						writeln(format!"  [%d] = %.6e"(i+1, var.pNrvVals[i]));
+				}
+			}
+		}
 	}
 }
 
