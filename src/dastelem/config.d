@@ -14,7 +14,7 @@ import std.string:    join, toUpper;
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
 
-import das2.log:  debugf, infof, errorf;
+import das2.log:  debugf, infof, warnf, errorf;
 
 private alias JsonValue = JSONValue;  // Just a style thing
 private alias parseJson = parseJSON; 
@@ -720,3 +720,43 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 // Other builds for other codecs or for DasCodecs from other input data go here...
 
+/* Plugin Decompression Config ******************************************** */
+
+/++ Get configuration data for plugin decompression +/
+JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id) 
+{
+	if(pL0Id.length == 0)
+		return JsonValue();
+
+	string sQuery = "select l0id, dcmp_iface, dcmp_plugin, dcmp_extra from packet_t"~
+		"where compressed and l0id in ("~ pL0Id.map!(n => to!string(n)).join(", ") ~")";
+
+	debugf("Query: %s\n", sQuery);
+	JsonValue jvConf = parseJson(`{}`);
+	foreach(mRow; pConn.exec(sQuery).rangify()){
+		string sPktId = format!"x%03x"(mRow["l0id"].as!int);
+		jvConf[sPktId] = parseJson(`{}`);
+
+		jvConf[sPktId]["interface"] = mRow["dcmp_iface"].isNull() ? 
+			null : mRow["dcmp_iface"].as!string;
+
+		jvConf[sPktId]["plugin"] = mRow["dcmp_plugin"].isNull() ? 
+			null : mRow["dcmp_plugin"].as!string;
+
+		// The extra items are stored as a sub dictionary, but strings are
+		// assumed for the values
+		if(!mRow["dcmp_extra"].isNull){
+			jvConf[sPktId]["extra"] = parseJson(`{}`);
+
+			foreach(i, pPair; mRow["dcmp_extra"].as!(string[][]))
+			{
+				if(pPair.length != 2){
+					warnf("Decomp Schema Error for PktID: %s", sPktId);
+					continue;
+				}
+				jvConf[sPktId]["extra"][pPair[0]] = pPair[1];
+			}
+		}
+	}
+	return jvConf;
+}

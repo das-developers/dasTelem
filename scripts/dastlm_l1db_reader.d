@@ -330,6 +330,9 @@ int main(string[] argv){
 		conn, sInst, cast(string)(aModel[]), pL0Ids, pSets, pParams, bQuicklook
 	);
 
+	// Also get a the L0+ configuration mostly for decompression
+	JsonValue jvDcmpConf = decompConfig(conn, pL0Ids);
+
 	if(jvChanConf.isNull){
 		if(bPrnConf)
 			infof("No datasets match your selection criteria.");

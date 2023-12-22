@@ -435,6 +435,7 @@ struct L0Pkt{
 	char[3]  mtok;      // Taken from the table name
 	ubyte    mid;       // Model ID to write into packet on copy out *if* desired
 	int      crc;       // -1 if no CRC, positive or zero otherwise
+	int      origBytes; // If the packet has been decompress
 	CcsdsPkt pkt;       // The bytes you came here for
 
 	// Get the ID

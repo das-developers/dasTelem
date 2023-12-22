@@ -74,7 +74,7 @@ using C99 fixed with types:
 Where:
 
 * **pProps** - A pointer to an array of `Property` structures providing extra data
-  to the pluging, may be NULL.  Property structures have the following definition:
+  to the plugin, may be NULL.  Property structures have the following definition:
   ```c
   typedef struct property_t{
      const char* name;
@@ -120,7 +120,7 @@ In `prop_write` the understood strings for `type` and the corresponding `value` 
 |"realRange"|A pair of ASCII floating point values in the range above separated by the string `" to "` |
 |"string"|A generic UTF-8 encoded string, no particular interpretation is suggested.|
 
-The logger call-back function is defined as:
+The logger write-back function is defined as:
 ```c
 typedef int32_t log_write(int32_t level, const char* srcfile, int32_t line, const char* msg);
 ```
@@ -137,12 +137,12 @@ Log level integers and corresponding strings are
 |Log Level|Common Meaning|
 |---------|--------------|
 | >=255   |No Logging at all|
-| >=100   |**Critical** - probably last message before program exits abrutly|
-| >=80    |**Error** - indicates a normal error and program will likely exit |
-| >=60    |**Warning** - A problem that an operator should know about |
-| >=40    |**Info** - routine, but sparse, messages |
-| >=20    |**Debug** - More verbose informational messages |
-| >=0     |**Trace** - Rediculously verbose logging, possibly every function call, expected to fill up log files quickly|
+| >=100   |**Critical** - Probably last message before program exits abrutly|
+| >=80    |**Error**    - Indicates a normal error and program will likely exit |
+| >=60    |**Warning**  - A problem that an operator should know about |
+| >=40    |**Info**     - Routine, but sparse, messages |
+| >=20    |**Debug**    - More verbose informational messages |
+| >=0     |**Trace**    - Rediculously verbose logging, possibly every function call, expected to fill up log files quickly |
 
 ### decompress() 
 

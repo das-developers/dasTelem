@@ -14,6 +14,7 @@ import std.algorithm: canFind, copy, map;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
+import std.json:      JSONValue;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout;
@@ -29,16 +30,19 @@ import dastelem.dbase;
 import dastelem.decomp: plugDecomp;
 import dastelem.config: decompConfig;
 
+private alias JsonValue = JSONValue;  // Just a style thing
+
 /* ************************************************************************ */
 
 int main(string[] pArgs){
-	const string name = "tis_l0db_ccsds";
+	const string name = "dastlm_l0db_reader";
 	string sLevel = "info";
 	string sStreams;
 	string sL0Ids;
 	bool bRealTime = false;
 	bool bListModels = false;
 	bool bDcmp = false;
+	bool bPrnConf = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
@@ -161,6 +165,7 @@ int main(string[] pArgs){
 	int nRet = 0;
 	
 	infof("Connecting to %s", sDbConn);
+	JsonValue jvDcmpConf;
 	try{
 		Connection conn = new Connection(sDbConn);
 		scope(exit) destroy(conn);
@@ -201,6 +206,8 @@ int main(string[] pArgs){
 	
 			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
 			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
+
+			jvDcmpConf = decompConfig(conn, pL0Ids);
 		}
 		catch(Exception ex){
 			errorf(ex.toString());
@@ -215,7 +222,7 @@ int main(string[] pArgs){
 			if(bDcmp){
 				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 					.tee!(_ => uPktsIn++)
-					.plugDecomp(conf)
+					.plugDecomp(jvDcmpConf)
 					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 					.copy(stdout.lockingBinaryWriter());
 			}
