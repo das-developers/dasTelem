@@ -748,13 +748,15 @@ JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id)
 		if(!mRow["dcmp_extra"].isNull){
 			jvConf[sPktId]["extra"] = parseJson(`{}`);
 
-			foreach(i, pPair; mRow["dcmp_extra"].as!(string[][]))
+			foreach(i, pSet; mRow["dcmp_extra"].as!(string[][]))
 			{
-				if(pPair.length != 2){
+				if(pSet.length != 3){
 					warnf("Decomp Schema Error for PktID: %s", sPktId);
 					continue;
 				}
-				jvConf[sPktId]["extra"][pPair[0]] = pPair[1];
+				jvConf[sPktId]["extra"][pSet[0]] = parseJson(
+					format!(`{"type":"%s", "value":"%s"}`)(pPair[1], pSet[3])
+				);
 			}
 		}
 	}

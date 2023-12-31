@@ -102,7 +102,10 @@ Where:
   the plugin is ready to  decompress at least one packet type, and 
   = 0 otherwise.
 
-The property writeback function is defined as:
+#### Property Writeback
+Plugins can write properties back to the caller using the **propFunc** pointer above.
+This points to a function with the declairation:
+
 ```c
 typedef int32_t prop_write(const char* name, const char* type, const char* value);
 ```
@@ -119,6 +122,11 @@ In `prop_write` the understood strings for `type` and the corresponding `value` 
 |"real"|An ASCII floating point value in the range ±0.000000000000001×10^−308 to ±1.797693134862315×10^308,<p> exponential format is not required, nor is a decimal point for whole numbers, nor is a sign for positive numbers|
 |"realRange"|A pair of ASCII floating point values in the range above separated by the string `" to "` |
 |"string"|A generic UTF-8 encoded string, no particular interpretation is suggested.|
+
+The return value for **propFunc** should be 0 if the property was not not
+handled by the main program.  On success any non zero value may be returned.
+
+#### Logging
 
 The logger write-back function is defined as:
 ```c
@@ -143,6 +151,11 @@ Log level integers and corresponding strings are
 | >=40    |**Info**     - Routine, but sparse, messages |
 | >=20    |**Debug**    - More verbose informational messages |
 | >=0     |**Trace**    - Rediculously verbose logging, possibly every function call, expected to fill up log files quickly |
+
+The return value of a log_write() function should be the current logging level.  Thus if
+the return value is less then or equal to the given message level, a plugin can assume the
+log message was handled in some fashion.  If the return value is greater then the message
+level plugins can assume the message was dropped.
 
 ### decompress() 
 
@@ -205,4 +218,13 @@ change the same internal globals, which is a bad thing.
 The atomic unit of operation is a single packet.  This means segmented sets
 must be un-segmented before they can be sent to the plugin function, unless
 decompression is preformed segment by segment.
+
+The `prop_write()` function interface carries no state data. For example there
+is no "caller data" pointer passed back to the main program that could be used
+to store property values at inside a particular data structure in the calling
+program.  Thus property data writes from a plugin back to the caller are unlikely
+to be multi-thread safe.  It is up to the caller of the plugin to handle any
+mutex-locks or other syncronization methods necessary to route property writes
+to the desired location when a plugin calls `prop_write()`.
+
 

@@ -23,14 +23,34 @@ import std.string:    join, split, startsWith, strip, toLower, toUpper;
 import das2.log:      loglevel, infof, errorf;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
-import das2.producer:  getCmdOpts;
+import das2.producer:  getCmdOpts, Property;
 
 import dastelem.packet;
 import dastelem.dbase;
-import dastelem.decomp: plugDecomp;
+import dastelem.decomp: plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc,
+                        RawProp;
 import dastelem.config: decompConfig;
 
 private alias JsonValue = JSONValue;  // Just a style thing
+
+/* Thread local storage for property writes from plugins ****************** */
+
+Property[] g_pProps;
+
+extern(C) int prop_write(const char* name, const char* type, const char* value)
+{
+	g_pProps ~= [ Property(name.fromStringz(), type.fromStringz(), value.fromStringz()) ];
+	return cast(int)(g_pProps.length);
+}
+
+extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
+{
+	int nCurLevel = loglevel();
+	if(nLevel > nCurLevel){
+		daslog(nLevel, file.toStringz(), line, format(args).toStringz());	
+	}
+	return nCurLevel;
+}
 
 /* ************************************************************************ */
 
@@ -218,11 +238,20 @@ int main(string[] pArgs){
 		
 		enum ALL_PKTS = false;
 
+		Plugin[] plugins; 
+		if(bDcmp)
+			plugins = loadPlugins(jvDcmpConf, [], prop_write, log_write);
+		
+		// Could print properties here if desired
+		foreach(ref prop; g_pProps){
+			writeln(prop.toString!StreamFmt.v30);
+		}
+
 		try{
 			if(bDcmp){
 				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 					.tee!(_ => uPktsIn++)
-					.plugDecomp(jvDcmpConf)
+					.plugDecomp(plugins, log_write)
 					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 					.copy(stdout.lockingBinaryWriter());
 			}
@@ -265,3 +294,5 @@ ushort[] _parsePktIds(string sL0Id){
 	}
 	return a;
 }
+
+

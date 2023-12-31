@@ -325,10 +325,10 @@ struct CcsdsPkt {
 	/+ Change the valid length of the packet.  Be VERY careful with this one +/
 	@property void valid(size_t uNew)
 	{
-		enforce(uNew <= MAX_PKT_SZ, format!"MAX Tracers Packet length is %d, received %d"(
+		enforce(uNew <= MAX_PKT_SZ, format!"MAX Packet length is %d, received %d"(
 			MAX_PKT_SZ, uNew
 		));
-		enforce(uNew > 15, format!"MAX Tracers Packet length is 15 bytes, received %d"(
+		enforce(uNew > 15, format!"MAX Packet length is 15 bytes, received %d"(
 			uNew
 		));
 
@@ -435,7 +435,7 @@ struct L0Pkt{
 	char[3]  mtok;      // Taken from the table name
 	ubyte    mid;       // Model ID to write into packet on copy out *if* desired
 	int      crc;       // -1 if no CRC, positive or zero otherwise
-	int      origBytes; // If the packet has been decompress
+	int      origBytes; // If the packet has been decompressed
 	CcsdsPkt pkt;       // The bytes you came here for
 
 	// Get the ID

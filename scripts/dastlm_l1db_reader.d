@@ -374,7 +374,9 @@ int main(string[] argv){
 	// recording the high-water mark.
 
 	if(uPktsOut == 0)
-		writeException!DASVER(StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd));
+		writeException!DASVER(
+			StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd)
+		);
 	else
 		infof("%u packets output for range %s to %s", uPktsOut, sBeg, sEnd);
 

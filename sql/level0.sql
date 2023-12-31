@@ -163,7 +163,7 @@ create table packet_t(
 	compressed bool default false,
 	dcmp_iface  varchar(32),-- A short exact string denoting the interface standard
 	dcmp_plugin text,       -- The plugin decompressor lib for this packet 
-	dcmp_extra  text[][2]   -- optional keyword-value pairs containing extra
+	dcmp_extra  text[][3]   -- optional keyword-type-value triplets containing extra
 	                        -- information depending on the value in dcmp_iface
 );
 
