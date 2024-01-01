@@ -6,6 +6,7 @@
    dependency "dastelem" version="*" path="../"
    subConfiguration "das2" "spice"
    subConfiguration "dpq2" "static"
+   dflags `-defaultlib=libphobos2.so`   
 +/
 
 import core.stdc.stdlib: exit;
@@ -14,28 +15,60 @@ import std.algorithm: canFind, copy, map;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
+import std.json:      JSONValue;
 import std.process:   environment;
 import std.range:     tee;
-import std.stdio:     stdout;
-import std.string:    join, split, startsWith, strip, toLower, toUpper;
+import std.stdio:     stdout, writeln;
+import std.string:    join, split, startsWith, strip, toLower, toUpper,
+                      toStringz, fromStringz;
 
 import das2.log:      loglevel, infof, errorf;
+import das2c.log:     daslog;
 import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
-import das2.producer:  getCmdOpts;
+import das2.units:    UNIT_TT2000, UNIT_DIMENSIONLESS;
+import das2.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
 
 import dastelem.packet;
 import dastelem.dbase;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc;
+import dastelem.config: decompConfig;
+
+private alias JsonValue = JSONValue;  // Just a style thing
+
+/* Thread local storage for property writes from plugins ****************** */
+
+Property[] g_pProps;
+
+extern(C) int prop_write(const char* name, const char* type, const char* value)
+{
+	string sName = cast(string) name.fromStringz();
+	PropType ptype = propType(cast(string) type.fromStringz());
+	string sValue = cast(string) value.fromStringz();
+	g_pProps ~= [ Property(sName, ptype, sValue, UNIT_DIMENSIONLESS) ];
+
+	return cast(int)(g_pProps.length);
+}
+
+extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
+{
+	int nCurLevel = loglevel();
+	if(nLevel > nCurLevel)
+		daslog(nLevel, srcfile, line, msg);	
+	
+	return nCurLevel;
+}
 
 /* ************************************************************************ */
 
 int main(string[] pArgs){
-	const string name = "tis_l0db_ccsds";
+	const string name = "dastlm_l0db_reader";
 	string sLevel = "info";
 	string sStreams;
-	string sApids;
+	string sL0Ids;
 	bool bRealTime = false;
 	bool bListModels = false;
+	bool bDcmp = false;
+	bool bPrnConf = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
@@ -68,6 +101,11 @@ int main(string[] pArgs){
 		"Author: Chris Piker <chris-piker@uiowa.edu>", // footer
 		
 		// getopt args
+		"config",
+		"A debug option.  Don't actually output any data, just print the decompression
+		configuration that would have been used for packet translation.",
+		&bPrnConf,
+
 		"level|l",
 		"The console logging level, one of debug, info, warning, error.  Defaults
 		to info.", &sLevel,
@@ -76,12 +114,16 @@ int main(string[] pArgs){
 		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 		
-		"apids|a",
-		"A comma separated list of *hexidecimal* CCSDS Application Identifiers 
-		(AppIDs) to output.  AppIDS may be prefixed with 'x' or '0x' if desired,
+		"ids|I",
+		"A comma separated list of *hexidecimal* Level 0 Packet Identifiers 
+		(APIDs in CCSDS) to output.  IDs may be prefixed with 'x' or '0x' if desired,
 		but all values will be interpreted as hexidecimal numbers even without
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
-		To print a list of AppIDs by instrument use the -L option.", &sApids,
+		To print a list of AppIDs by instrument use the -L option.", &sL0Ids,
+
+		"expand|E",
+		"If a compressed packet is encountered and a decompression plugin
+		is provided for it, attempt to decompress the packet.", &bDcmp,
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
@@ -144,11 +186,12 @@ int main(string[] pArgs){
 	long     ttBeg, ttEnd;
 
 	string[] pStreams;
-	ushort[] pApids;
+	ushort[] pL0Ids;
 	size_t uPktsIn = 0;
 	int nRet = 0;
 	
 	infof("Connecting to %s", sDbConn);
+	JsonValue jvDcmpConf;
 	try{
 		Connection conn = new Connection(sDbConn);
 		scope(exit) destroy(conn);
@@ -156,7 +199,7 @@ int main(string[] pArgs){
 		// The -L option takes us down a whole different path, we're not even a das
 		// reader at that point
 		if(bListModels){
-			if((nRet = listApids(conn, sInst)) !=0) return nRet;
+			if((nRet = listL0Ids(conn, sInst)) !=0) return nRet;
 			return listModels(conn, sInst);
 		}
 	
@@ -166,17 +209,17 @@ int main(string[] pArgs){
 	
 			// Get the list of AppIDs for the expected stream types, or just read
 			// a specific list.
-			if(sApids.length == 0){
-				pApids = lv0ApidsByInst(conn, sInst);
-				if(pApids.length == 0)
+			if(sL0Ids.length == 0){
+				pL0Ids = lv0IdsByInst(conn, sInst);
+				if(pL0Ids.length == 0)
 					throw new Exception(format!(
-						"No APIDS in for stream type(s) %s for instrument %s"
+						"No L0 Pkts in for stream type(s) %s for instrument %s"
 					)(sStreams, sInst));
 			}
 			else{
-				pApids = _parseApids(sApids);
-				if(pApids.length == 0)
-					throw new Exception(format!"Could not parse AppIDs in argument %s"(sApids));
+				pL0Ids = _parsePktIds(sL0Ids);
+				if(pL0Ids.length == 0)
+					throw new Exception(format!"Could not parse AppIDs in argument %s"(sL0Ids));
 			}
 	
 			if(sModel.length != 3){
@@ -189,21 +232,53 @@ int main(string[] pArgs){
 	
 			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg));
 			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
+
+			jvDcmpConf = decompConfig(conn, pL0Ids);
 		}
 		catch(Exception ex){
 			errorf(ex.toString());
 			return 13;
+		}
+
+		// Just print config and bail
+		if(bPrnConf){
+			if(jvDcmpConf.isNull)
+				infof(format!"Decompression not needed for packet IDs: %s"(
+					pL0Ids.map!(n => format!"x%03x"(n)).join(", ")
+				));
+			else
+				stdout.write(jvDcmpConf.toPrettyString());
+			
+			return 0;
 		}
 	
 		ubyte[] data;  // Need a place to store the lvalue during iteration
 		
 		enum ALL_PKTS = false;
 
+		Plugin[] plugins; 
+		if(bDcmp)
+			plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
+		
+		// Could print properties here if desired
+		//foreach(ref prop; g_pProps){
+		//	writeln(prop.toString!(StreamFmt.v30)());
+		//}
+
 		try{
-			lv0DbReader(conn, aModel, pApids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
-				.tee!(_ => uPktsIn++)
-				.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
-				.copy(stdout.lockingBinaryWriter());
+			if(bDcmp){
+				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					.tee!(_ => uPktsIn++)
+					.plugDecomp(plugins, &log_write)
+					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+					.copy(stdout.lockingBinaryWriter());
+			}
+			else{
+				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					.tee!(_ => uPktsIn++)
+					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+					.copy(stdout.lockingBinaryWriter());
+			}
 		}
 		catch(Exception ex){
 			errorf(ex.toString());
@@ -223,9 +298,9 @@ int main(string[] pArgs){
 
 /* ************************************************************************ */
 
-ushort[] _parseApids(string sApid){
+ushort[] _parsePktIds(string sL0Id){
 	ushort[] a;
-	foreach(s; sApid.split(",").map!(s => s.strip())){
+	foreach(s; sL0Id.split(",").map!(s => s.strip())){
 		switch(s.startsWith("x","X","0x","0X")){
 		case 1: s = s[1..$]; break;
 		case 2: s = s[1..$]; break;
@@ -237,3 +312,5 @@ ushort[] _parseApids(string sApid){
 	}
 	return a;
 }
+
+

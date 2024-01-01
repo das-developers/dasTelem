@@ -33,7 +33,7 @@ class DBContentException : Exception
 	this(string msg, string file = __FILE__, size_t line = __LINE__) pure @safe
 	{
 		super(msg, file, line);
-	}
+	}	
 }
 
 /* ************************************************************************ */
@@ -107,16 +107,16 @@ Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sMo
 string[] setsByInst(ref Connection conn, string sInst)
 {
 	QueryParams p;
-	p.sqlCommand = "select distinct apid, dataset from chan_t where instrument = $1 order by apid;";
+	p.sqlCommand = "select distinct l0id, dataset from chan_t where instrument = $1 order by l0id;";
 	p.argsVariadic(sInst.toUpper());
 
 	string[] pRet = conn.execParams(p).rangify().map!(row => row[1].as!string).array;
 	return pRet;
 }
 
-/++ Ask the database for the AppID associated with a channel for this instrument
+/++ Ask the database for the Level 0 Pkt ID associated with a channel for this instrument
  +/
-ushort[] lv1ApidsByInst(ref Connection conn, string sInst, string[] pStreams = [])
+ushort[] lv1ToLv0ByInst(ref Connection conn, string sInst, string[] pStreams = [])
 {
 	QueryParams p;
 	
@@ -129,10 +129,10 @@ ushort[] lv1ApidsByInst(ref Connection conn, string sInst, string[] pStreams = [
 	}
 
 	if(pStreams.length == 0){
-		p.sqlCommand = "select distinct apid from chan_t where instrument = $1;";	
+		p.sqlCommand = "select distinct l0id from chan_t where instrument = $1;";	
 	}
 	else{
-		string sQuery = "select distinct apid from chan_t where instrument = $1 "~
+		string sQuery = "select distinct l0id from chan_t where instrument = $1 "~
 		                "and ( dataset ~~* ";
 		for(int i = 0; i < pStreams.length; ++i){
 			if(i > 0)
@@ -159,10 +159,10 @@ ushort[] lv1ApidsByInst(ref Connection conn, string sInst, string[] pStreams = [
 /++ Ask the database for the AppID associated with with an instrument, even
  + if no specific channels are defined
  +/
-ushort[] lv0ApidsByInst(ref Connection conn, string sInst)
+ushort[] lv0IdsByInst(ref Connection conn, string sInst)
 {
 	QueryParams p;
-	p.sqlCommand = "select apid from apid_t where instrument = $1 order by apid;";	
+	p.sqlCommand = "select l0id from packet_t where instrument = $1 order by l0id;";	
 	
 	p.argsVariadic(sInst.toUpper());
 	immutable Answer aTbl = conn.execParams(p);
@@ -177,22 +177,22 @@ ushort[] lv0ApidsByInst(ref Connection conn, string sInst)
 }
 
 
-/++ Print APIDs for an instrument in a way that's useful for command line programs +/
-int listApids(ref Connection pConn, string sInst){
-	int nApids = 0;
+/++ Print Packet IDs for an instrument in a way that's useful for command line programs +/
+int listL0Ids(ref Connection pConn, string sInst){
+	int nIds = 0;
 	QueryParams p;
 
 	stderr.write( format!("%s Packet IDs:\n")(sInst.toUpper()) );	
 
-	p.sqlCommand = "select 'x'||to_hex(apid::int) as apid,label from apid_t where instrument = $1;";
+	p.sqlCommand = "select 'x'||to_hex(l0id::int) as l0id,label from packet_t where instrument = $1;";
 	p.argsVariadic(sInst.toUpper());
 
 	foreach(row; pConn.execParams(p).rangify()){
 		stderr.write(format!("   %s: %s\n")(row[0].as!string, row[1].as!string));
-		++nApids;
+		++nIds;
 	}
 
-	if(nApids == 0){
+	if(nIds == 0){
 		errorf(format!"%s has no listed level 0 packet IDs."(sInst.toUpper()));
 		return 6;
 	}
@@ -293,12 +293,12 @@ int listAssemblies(ref Connection pConn /* var name is nuts */)
 /* Database Input */
 
 
-/+ Get the table for a given instrument, model and APID, if it exits 
+/+ Get the table for a given instrument, model and packet ID, if it exits 
  +
  + Params:
  +   conn  = A postgresql connection
  +
- +   apid  = A Tracers CCSDS APlication IDentifier
+ +   l0id  = A packet identifier (called APID CCSDS land)
  +
  +   model = A model ID, where 0 = determine by craft, 7 = sim and other values
  +           vary by instrument
@@ -308,12 +308,12 @@ int listAssemblies(ref Connection pConn /* var name is nuts */)
  +   
  +   ttAfter = A TT2000 time for which the platform configuration is known
  +/
-string getL0Table(ref Connection conn, ushort uAppId, char[3] aModel){
+string getL0Table(ref Connection conn, ushort uPktId, char[3] aModel){
 	QueryParams p;
 
 	// Convert the model name to an ID in the range of 1-15
 	p.sqlCommand = "select getl0table($1, $2);";
-	p.argsVariadic(cast(int)uAppId, cast(string)aModel[]);
+	p.argsVariadic(cast(int)uPktId, cast(string)aModel[]);
 
 	try{
 		immutable Answer tbl = conn.execParams(p); // If a table exists, if so return it...
@@ -321,8 +321,8 @@ string getL0Table(ref Connection conn, ushort uAppId, char[3] aModel){
 		return tbl[0][0].as!string;
 	}
 	catch(ResponseException){                     // if not return empty string
-		stderr.writeln(format!"ERROR: No DB table exists for apid=x%X, model=%s"(
-			uAppId, cast(string) aModel[]
+		stderr.writeln(format!"ERROR: No DB table exists for l0id=x%X, model=%s"(
+			uPktId, cast(string) aModel[]
 		));
 		return [];
 	}
@@ -358,21 +358,21 @@ struct Lv0DbReader
 	bool   _monotonic;  // Skip packets that aren't increasing in time
 	long   _ttHighest;  // The highest time that has been returned
 	long   _ttLimit;    // The highest time to return, stop querying if get this
-	ushort[16] _aApid;
-	ushort _validApid;
+	ushort[16] _aId;
+	ushort _validId;
 	
 	// Side effects: Can set empty
 	void _issueQuery(long ttBeg, long ttEnd)
 	{
-		// For each inst, model and apid get the proper table
+		// For each inst, model and L0 Pkt ID get the proper table
 		string[ushort] mTbl;
 		
-		for(ushort i = 0; i < _validApid; ++i){
-			ushort apid = _aApid[i];
+		for(ushort i = 0; i < _validId; ++i){
+			ushort l0id = _aId[i];
 
-			string sTbl = 	getL0Table(_cConn, apid, _row.mtok);
+			string sTbl = 	getL0Table(_cConn, l0id, _row.mtok);
 			if(sTbl.length > 0) 
-				mTbl[apid] = sTbl;
+				mTbl[l0id] = sTbl;
 		}
 
 		// If there are no tables for the given request, just set empty
@@ -386,11 +386,11 @@ struct Lv0DbReader
 		// this only runs every great now and then
 
 		string[] aSubQueries;
-		foreach(apid; mTbl.byKey()){
+		foreach(l0id; mTbl.byKey()){
 
 			aSubQueries ~= format!
 "(select tt2k, segno, crc, packet from \"%s\" where tt2k >= %d and tt2k <= %d)"
-			(mTbl[apid], ttBeg, ttEnd);
+			(mTbl[l0id], ttBeg, ttEnd);
 		}
 
 		string sQuery = aSubQueries.join("\nunion all\n");
@@ -410,15 +410,15 @@ struct Lv0DbReader
 	// Side effects: Can set empty
 	void _setNotifications(){
 
-		// For each inst, model and apid get the proper table
+		// For each inst, model and L0 pkt ID get the proper table
 		string[ushort] mTbl;
-		ushort apid;
-		for(ushort i = 0; i < _validApid; ++i){
-			apid = _aApid[i];
+		ushort id;
+		for(ushort i = 0; i < _validId; ++i){
+			id = _aId[i];
 
 			// TODO: Add platform lookup by date 
 
-			string sTbl = 	getL0Table(_cConn, apid, _row.mtok);
+			string sTbl = 	getL0Table(_cConn, id, _row.mtok);
 			if(sTbl.length > 0){
 				_cConn.exec(format!"listen %s;"(sTbl));
 			}
@@ -483,8 +483,8 @@ struct Lv0DbReader
 
 			auto src = aTbl[0][3].as!PGbytea;
 			src.copy(_row.pkt.data[]);
-			//ushort apid = _row.pkt.apid;
-			//_log.infof("Read apid 0x%03X", apid);
+			//ushort id = _row.pkt.id;
+			//_log.infof("Read ID 0x%03X", id);
 
 		}
 
@@ -510,7 +510,7 @@ struct Lv0DbReader
 	}
 
 	this(
-		Connection cConn, char[3] aModel, const(ushort[]) pApid, 
+		Connection cConn, char[3] aModel, const(ushort[]) pIds, 
 		long ttBeg, long ttEnd, bool bRealTime = false, 
 		bool bMonotonic = true
 	){
@@ -520,12 +520,12 @@ struct Lv0DbReader
 		_ttHighest = -946727959814622001L;  // 1970-01-01
 		_ttLimit   = ttEnd;     
 
-		for(int i = 0; i < pApid.length; ++i){ 
-			_aApid[i] = pApid[i];
+		for(int i = 0; i < pIds.length; ++i){ 
+			_aId[i] = pIds[i];
 			if(i == 15) break;
 		}
 
-		_validApid = to!ushort(pApid.length);
+		_validId = to!ushort(pIds.length);
 		_row.mtok = aModel;
 		_empty = false;
 
@@ -546,8 +546,8 @@ struct Lv0DbReader
 /+ Return binary rows from one of the L0 tables +/
 
 Lv0DbReader lv0DbReader(
-	Connection conn, char[3] aModel, const(ushort[]) pApid, 
+	Connection conn, char[3] aModel, const(ushort[]) pL0Ids, 
 	long ttBeg, long ttEnd, bool bRealTime, bool bMonotonic = true
 ){
-	return Lv0DbReader(conn, aModel, pApid, ttBeg, ttEnd, bRealTime, bMonotonic);
+	return Lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, bMonotonic);
 }

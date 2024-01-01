@@ -7,3 +7,4 @@ temp.*
 test*.py
 scripts/.dub
 test/root
+test/*.so

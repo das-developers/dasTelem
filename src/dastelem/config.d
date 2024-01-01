@@ -9,12 +9,12 @@ import std.exception: enforce;
 import std.datetime:  Date;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
-import std.string:    join, toUpper;
+import std.string:    join, toUpper, replace;
 
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
 
-import das2.log:  debugf, infof, errorf;
+import das2.log:  debugf, infof, warnf, errorf;
 
 private alias JsonValue = JSONValue;  // Just a style thing
 private alias parseJson = parseJSON; 
@@ -251,7 +251,7 @@ private string _recPlotScheme(string[] pAxes){
  +    pConn - A postgresql connection object.
  +    sInst - The instrument for which data are desired.
  +    sModel - The model name of the instrument for which data are desired.
- +    pApid - If non-empty, drop any input packets that don't match this list of IDs.
+ +    pL0Id - If non-empty, drop any input packets that don't match this list of IDs.
  +    pSets - If non-empty, only stream data for the given datasets.
  +    pParams - If non-empty, only output parameters in this set.
  +    bCalib - If true, apply quicklook calibrations to the data on output.
@@ -261,21 +261,21 @@ private string _recPlotScheme(string[] pAxes){
  +    data output, the isNull property of the returned structure will be true.
  +/
 JsonValue codecConfig(ref Connection pConn, string sInst, string sModel, 
-	const(ushort[]) pApid, string[] pSets, string[] pParams, bool bCalib, 
+	const(ushort[]) pL0Id, string[] pSets, string[] pParams, bool bCalib, 
 ){
 
 	string sINST = sInst.toUpper();
 
-	// The inputs can be overly specified. Filtering by APID can automatically
+	// The inputs can be overly specified. Filtering by L0 Pkt ID can automatically
 	// eliminate some datasets, and filtering by properies can eliminate 
 	// others.  Get the list of datasets left after all filters are applied
 	string sQuery = "select distinct chan_t.dataset, dataset_t.seq from chan_t"~
 	" left join dataset_t using (instrument, dataset)";
 
 	string[] pWhere = [format!"chan_t.instrument = '%s'"(sINST)];
-	if(pApid.length > 0) 
-		pWhere ~= format!"chan_t.apid in (%s)"(
-			pApid.map!(n => to!string(n)).join(", ")
+	if(pL0Id.length > 0) 
+		pWhere ~= format!"chan_t.l0id in (%s)"(
+			pL0Id.map!(n => to!string(n)).join(", ")
 		);
 
 	// Here we only care about data params
@@ -494,13 +494,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest
 	
 	sQuery = format!("select \n"~
-		"   instrument, dataset, param, coord, use, chan_t.apid,\n"~
+		"   instrument, dataset, param, coord, use, chan_t.l0id,\n"~
 		"   items, bytes, enc, isseq, start, bits, pad, padevery,\n"~ 
 		"   seqbeg::text[] as seqbeg, seqinc::text[] as seqinc, subcom,\n"~ 
 		"   subid, idstart, idbits, numids, idpad, idenc\n"~
 		"from \n"~
 		"   chan_t join param_t using (instrument, dataset, param)\n"~
-		"      left join subcom_t using (subcom, apid)\n"~
+		"      left join subcom_t using (subcom, l0id)\n"~
 		"where\n"~
 		"   instrument = '%s' and dataset in ('%s')\n"
 	)(sINST, pDs.join("', '"));
@@ -508,19 +508,19 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(pParams.length > 0)
 		sQuery ~= format!"   and (param in ('%s') or coord)\n"(pParams.join("', '"));
 
-	if(pApid.length > 0)
-		sQuery ~= format!"   and chan_t.apid in (%s)\n"(
-			pApid.map!(n => format!"x'%03X'::int"(n)).join(", ")
+	if(pL0Id.length > 0)
+		sQuery ~= format!"   and chan_t.l0id in (%s)\n"(
+			pL0Id.map!(n => format!"x'%03X'::int"(n)).join(", ")
 		);
 
-	sQuery ~= "order by\n   dataset, param, chan_t.apid;";
+	sQuery ~= "order by\n   dataset, param, chan_t.l0id;";
 	QueryParams qpGetChans;
 	qpGetChans.sqlCommand = sQuery;
 
 	debugf("Query: %s\n", sQuery);
 	foreach(mChan; pConn.execParams(qpGetChans).rangify()){
 
-		string sL0PktId = to!string(mChan["apid"].as!short);
+		string sL0PktId = to!string(mChan["l0id"].as!short);
 		string sDs = mChan["dataset"].as!string;
 
 		// Do the things that are the same for all channel types
@@ -720,3 +720,50 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 // Other builds for other codecs or for DasCodecs from other input data go here...
 
+/* Plugin Decompression Config ******************************************** */
+
+/++ Get configuration data for plugin decompression +/
+JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id) 
+{
+	if(pL0Id.length == 0)
+		return JsonValue();
+
+	string sQuery = "select l0id, dcmp_iface, dcmp_plugin, dcmp_extra from packet_t "~
+		"where compressed and l0id in ("~ pL0Id.map!(n => to!string(n)).join(", ") ~")";
+
+	QueryParams p;
+	p.sqlCommand = sQuery;
+
+	debugf("Query: %s\n", sQuery);
+	JsonValue jvConf = parseJson(`{}`);
+	foreach(mRow; pConn.execParams(p).rangify()){
+		string sPktId = format!"x%03x"(mRow["l0id"].as!short);
+		jvConf[sPktId] = parseJson(`{}`);
+
+		jvConf[sPktId]["interface"] = mRow["dcmp_iface"].isNull() ? 
+			null : mRow["dcmp_iface"].as!string;
+
+		jvConf[sPktId]["plugin"] = mRow["dcmp_plugin"].isNull() ? 
+			null : mRow["dcmp_plugin"].as!(string).replace("\\/","/");
+
+		// The extra items are stored as a sub dictionary, but strings are
+		// assumed for the values
+		if(!mRow["dcmp_extra"].isNull){
+			jvConf[sPktId]["extra"] = parseJson(`{}`);
+
+			foreach(i, pSet; mRow["dcmp_extra"].as!(string[][]))
+			{
+				if(pSet.length != 3){
+					warnf("Decomp Schema Error for PktID: %s", sPktId);
+					continue;
+				}
+				jvConf[sPktId]["extra"][pSet[0]] = parseJson(
+					format!(`{"type":"%s", "value":"%s"}`)(
+						pSet[1], pSet[2].replace("\\/", "/")
+					)
+				);
+			}
+		}
+	}
+	return jvConf;
+}
