@@ -14,9 +14,9 @@
 --
 -- The -1 is important as it makes the load a single transaction
 --
--- This file provides basic user roles, time and model number handling, and
--- a listing of CCSDS APIDs.  The companion file, level1.sql, provides higher
--- level concepts such as data streams and channels.
+-- This file provides basic user roles, time and model number handling, and a
+-- listing of Level 0 packet IDs (called APIDS in CCSDS). The companion file,
+-- level1.sql, provides higher level concepts such as data streams and channels.
 
 -- Drop any software operations tables that exist but *DO NOT* drop any 
 -- telemetry data tables!!
@@ -34,8 +34,9 @@ drop table if exists time_seg_t;
 drop table if exists assembly_t;
 drop table if exists mprop_t;
 drop table if exists model_t;
-drop table if exists apid_t;
+drop table if exists packet_t;
 drop table if exists iprop_t;
+drop table if exists apid_t;
 drop table if exists inst_t;
 drop table if exists prop_t;
 
@@ -145,22 +146,49 @@ create table inst_t(
 	instrument varchar(16) not null primary key,
 	label text not null,
 	institution text,
-	tech_name text,
-	tech_email text,
-	sci_name text,
-	sci_email text
+	tech_name text,   -- All these
+	tech_email text,  -- should be
+	sci_name text,    -- in a property
+	sci_email text    -- instead
 );
 
 
--- CCSDS AppIDs ----------------------------------------------------------- --
+-- Telemetry Packets ------------------------------------------------------ --
 
-create table apid_t(
-	apid smallint not null primary key,
+create table packet_t(
+	l0id smallint not null primary key,
 	instrument varchar(16) not null references inst_t (instrument) on update cascade,
-	label text -- Title for this data
+	label text,  -- Title for this data (should be in a property)
+
+	compressed bool default false,
+	dcmp_iface  varchar(32),-- A short exact string denoting the interface standard
+	dcmp_plugin text,       -- The plugin decompressor lib for this packet 
+	dcmp_extra  text[][3]   -- optional keyword-type-value triplets containing extra
+	                        -- information depending on the value in dcmp_iface
 );
 
-comment on table apid_t is 'Listing the defined CCSDS App IDs with descriptions';
+comment on table packet_t is 
+'This table lists the defined CCSDS App IDs with descriptions along with
+decompression handling instructions, if required.
+';
+
+comment on column packet_t.l0id is 
+'The Level-0 packet ID for this packet type';
+
+comment on column packet_t.compressed is 
+'If true, this packet type must be run through a decompression stage before its
+channels are parsable by rules in table chan_t.';
+
+comment on column packet_t.dcmp_plugin is 
+'The filesystem path to a plugin that handles decompression for this packet type.';
+
+comment on column packet_t.dcmp_iface is 
+'The inteface standard used by the plugin, right now only "dastelem-v0.1"
+is supported.  This standard is defined in docs/decomp_plugins.md';
+
+comment on column packet_t.dcmp_extra is
+'Extra keyword value pairs.  The meaning of these depends on the value in
+dcmp_iface';
 
 -- Packet tables ---------------------------------------------------------- --
 
@@ -275,16 +303,18 @@ create trigger trig_assembly before insert or update on assembly_t
 -- This version expects an explicit model token, the other version can determine
 -- the model token from the model id.
 
-create or replace function l0table(nApid int, sModel text) 
+drop function if exists l0table(int, text);
+
+create function l0table(nL0Id int, sModel text) 
 	returns text 
 as $do$
 declare
 	sInst  text;
 	nModel smallint;
 begin
-	select instrument into sInst from apid_t where apid_t.apid = nApid;
+	select instrument into sInst from packet_t where packet_t.l0id = nL0Id;
 	if not found then 
-		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
+		raise exception 'Packet ID 0x% not found in packet_t', to_hex(nL0Id);
 	end if;
 
 	select mid into nModel from model_t where 
@@ -293,7 +323,7 @@ begin
 		raise exception 'Model % is not defined for instrument % ', sModel, sInst;
 	end if;
 
-	return 'l0'||lower(sInst)||'_'||lower(sModel)||'_x'||to_hex(nApid)||'_t';
+	return 'l0'||lower(sInst)||'_'||lower(sModel)||'_x'||to_hex(nL0Id)||'_t';
 end;
 $do$ language plpgsql;
 
@@ -305,7 +335,9 @@ grant execute on function l0table(int, text) to tlm_read;
 -- locked to the platform ID.  Get the table name for that model.  Also tell me
 -- How long this table is good for.
 
-create or replace function l0table(nApid int, nModel int)
+drop function if exists l0table(int, int);
+
+create function l0table(nL0Id int, nModel int)
 	returns text
 as $do$
 declare
@@ -313,9 +345,9 @@ declare
 	sModel text;
 	sTable text;
 begin
-	select instrument into sInst from apid_t where apid_t.apid = nApid;
+	select instrument into sInst from packet_t where packet_t.l0id = nL0Id;
 	if not found then 
-		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
+		raise exception 'Packet ID 0x% not found in packet_t', to_hex(nL0Id);
 	end if;
 
 	select model into sModel from model_t where
@@ -324,7 +356,7 @@ begin
 		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
 	end if;
 
-	return 'l0'||lower(sInst)||'_'||lower(sModel)||'_x'||to_hex(nApid)||'_t';
+	return 'l0'||lower(sInst)||'_'||lower(sModel)||'_x'||to_hex(nL0Id)||'_t';
 end;
 $do$ language plpgsql;
 
@@ -334,14 +366,16 @@ grant execute on function l0table(int, int) to tlm_read;
 --
 -- These are identical to l0table but returns null if table does not exist
 --
-create or replace function getl0table(nApid int, sModel text)
+drop function if exists getl0table(int, text);
+
+create function getl0table(nL0Id int, sModel text)
 	returns text
 as $do$
 declare
 	sTable text;
 	nCount int;
 begin
-	select into sTable l0table(nApid, sModel);
+	select into sTable l0table(nL0Id, sModel);
 	select into nCount count(*) from information_schema.tables 
 	   where table_schema = 'public' and table_name = sTable;
 
@@ -360,7 +394,10 @@ grant execute on function getl0table(int, text) to tlm_read;
 -- This is a major security aspect of the database.  RW users can create
 -- l0 tables, but only via this function.
 --
-create or replace function makel0table(nApid int, sModel text) 
+
+drop function if exists makel0table(int, text);
+
+create function makel0table(nL0Id int, sModel text) 
 	returns text 
 	security definer
 as $do$
@@ -369,11 +406,11 @@ declare
 	sCheck text;
 begin
 
-	select l0table into sTable from l0table(nApid, sModel);
+	select l0table into sTable from l0table(nL0Id, sModel);
 	if not found then
 		raise exception 
-			'Could not determine L0 table for APID % and Model %s',
-			nApid, sModel;
+			'Could not determine L0 table for Packet % and Model %s',
+			nL0Id, sModel;
 	end if;
 
 	-- Now create the table if it doesn't exist
@@ -404,7 +441,9 @@ $do$ language plpgsql;
 
 grant execute on function makel0table(int, text) to tlm_write;
 
-create or replace function makel0table(nApid int, nModel int)
+drop function if exists makel0table(int, int);
+
+create function makel0table(nL0Id int, nModel int)
 	returns text
 	security definer
 as $do$
@@ -413,9 +452,9 @@ declare
 	sModel text;
 	sTable text;
 begin
-	select instrument into sInst from apid_t where apid_t.apid = nApid;
+	select instrument into sInst from packet_t where packet_t.l0id = nL0Id;
 	if not found then 
-		raise exception 'APID 0x% not found in apid_t', to_hex(nApid);
+		raise exception 'Packet ID 0x% not found in packet_t', to_hex(nL0Id);
 	end if;
 
 	select model into sModel from model_t where
@@ -425,7 +464,7 @@ begin
 	end if;
 
 	-- Redirect to the other version
-	sTable = makel0table(nApid, sModel);
+	sTable = makel0table(nL0Id, sModel);
 
 	return sTable;
 end;

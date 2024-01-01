@@ -49,9 +49,9 @@ alias parseJson = parseJSON;
  +               typically invoked as a debug option.
  +/
 public StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
-	PR packets, JsonValue jvConf, bool bCalib, bool bAllHdrs
+	PR packets, JsonValue jvConf, bool bCalib, Property[] pExtra, bool bAllHdrs
 ){
-	return StreamCodec!(SF, PR)(packets, jvConf, bCalib, bAllHdrs);
+	return StreamCodec!(SF, PR)(packets, jvConf, bCalib, pExtra, bAllHdrs);
 }
 
 public struct StreamCodec(StreamFmt SF, PR)
@@ -61,7 +61,7 @@ public struct StreamCodec(StreamFmt SF, PR)
 	
 // The constructor and range functions are the extent of the public interface
 public:
-	this(PR packets, JsonValue jvConf, bool bCalib, bool bAllHdrs)
+	this(PR packets, JsonValue jvConf, bool bCalib, Property[] pExtra, bool bAllHdrs)
 	{
 		_packets = packets;
 		_inst = propVal(jvConf["properties"], "instrument", "unknown");
@@ -87,7 +87,7 @@ public:
 				}
 		}
 
-		_setHeader(jvConf, bAllHdrs);  // Set any stream properties
+		_setHeader(jvConf, pExtra, bAllHdrs);  // Set any stream properties
 	}
 
 	@property ubyte[] front(){ return _outBuf[]; }
@@ -117,7 +117,7 @@ private:
 	void _setFront(){
 		_outBuf.clear();
 
-		// Loop looking for APIDs we're supposed to process
+		// Loop looking for L0 Pkt IDs we're supposed to process
 		OUTER: while(true){
 			if(_packets.empty) return;
 
@@ -196,7 +196,7 @@ private:
 	}
 
 	// Loop through the properties and output a stream header
-	void _setHeader(ref JsonValue jvConf, bool bAllHdrs)
+	void _setHeader(ref JsonValue jvConf, Property[] pExtra, bool bAllHdrs)
 	{
 		Property[] pProp;
 		if("properties" in jvConf){
@@ -204,7 +204,7 @@ private:
 		}
 
 		// And now for the gift that keeps on giving... the timeoffset kludge
-		// from das2. (Ugh, this one of many expediant, and bad, ideas in das2)
+		// from das2. (Ugh, this one of many expediant, and BAD, ideas in das2)
 		static if(SF == StreamFmt.v22){
 			foreach(sDs; jvConf["datasets"].object.byKey()){
 				if("x" in jvConf["datasets"][sDs]["coords"]){
@@ -215,6 +215,8 @@ private:
 				}
 			}
 		}
+
+		pProp ~= pExtra;  // Add in any extra properties
 
 		writeStreamHeader!SF(_outBuf, pProp);
 

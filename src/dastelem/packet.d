@@ -118,7 +118,7 @@ struct PktInfo(R)
 			_info = format!(
 				"%7d %s| %s %-9s x%03X SQ:%05d %s SCLK:%10d:%06d SCET:%s Sz:%04d %s\n"
 			)( 
-				_count, sSource, gse.pkt.platName, sInst, gse.pkt.apid,
+				_count, sSource, gse.pkt.platName, sInst, gse.pkt.id,
 				gse.pkt.sequence, sGroup, gse.pkt.unixTime, gse.pkt.microSec,
 				gse.utc(), gse.pkt.valid, sCrc
 			);
@@ -138,7 +138,7 @@ struct PktInfo(R)
 			_info = format!(
 			"%7d %s| %s %-rs x%03X SQ:%05d %s SCLK:%10d:%06d SCET:%s SZ:%04d %s| PL: %s...\n"
 			)( 
-				_count, sSource, gse.pkt.platName, sInst, gse.pkt.apid,
+				_count, sSource, gse.pkt.platName, sInst, gse.pkt.id,
 				gse.pkt.sequence, sGroup, gse.pkt.unixTime, gse.pkt.microSec,
 				gse.utc(), gse.pkt.valid, sCrc, _hex[0..uPrnBytes*3]
 			);
@@ -162,7 +162,9 @@ enum int GSEOS_OFFSET = 1262304000;
 
 enum ubyte[4] ITF_SYNC = [0xc8, 0x30, 0xfa, 0xfe];
 
-/+ This is a keep alive apid, just drop it when your read it +/
+/+ This is a keep alive pkt id, just drop it when your read it 
+ + TODO: generalize this with an ID drop list in the DB
+ +/
 enum ushort KEEP_ALIVE_APID = 0x180;
 
 /+ Something is wrong with the packet data +/
@@ -323,10 +325,10 @@ struct CcsdsPkt {
 	/+ Change the valid length of the packet.  Be VERY careful with this one +/
 	@property void valid(size_t uNew)
 	{
-		enforce(uNew <= MAX_PKT_SZ, format!"MAX Tracers Packet length is %d, received %d"(
+		enforce(uNew <= MAX_PKT_SZ, format!"MAX Packet length is %d, received %d"(
 			MAX_PKT_SZ, uNew
 		));
-		enforce(uNew > 15, format!"MAX Tracers Packet length is 15 bytes, received %d"(
+		enforce(uNew > 15, format!"MAX Packet length is 15 bytes, received %d"(
 			uNew
 		));
 
@@ -341,7 +343,7 @@ struct CcsdsPkt {
 		return ret;
 	}
 	
-	@property ushort apid(){
+	@property ushort id(){
 		ushort us = data[0..2].readAs!(ushort, BE);
 		return us & 0x7FF;
 	};
@@ -433,10 +435,11 @@ struct L0Pkt{
 	char[3]  mtok;      // Taken from the table name
 	ubyte    mid;       // Model ID to write into packet on copy out *if* desired
 	int      crc;       // -1 if no CRC, positive or zero otherwise
+	int      origBytes; // If the packet has been decompressed
 	CcsdsPkt pkt;       // The bytes you came here for
 
 	// Get the ID
-	@property int id(){ return pkt.apid;}
+	@property int id(){ return pkt.id;}
 
 	// Get bulk bytes
 	@property ubyte[] bytes(){ return pkt.bytes(); }
