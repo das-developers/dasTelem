@@ -9,7 +9,7 @@ import std.exception: enforce;
 import std.datetime:  Date;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
-import std.string:    join, toUpper;
+import std.string:    join, toUpper, replace;
 
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
@@ -728,20 +728,23 @@ JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id)
 	if(pL0Id.length == 0)
 		return JsonValue();
 
-	string sQuery = "select l0id, dcmp_iface, dcmp_plugin, dcmp_extra from packet_t"~
+	string sQuery = "select l0id, dcmp_iface, dcmp_plugin, dcmp_extra from packet_t "~
 		"where compressed and l0id in ("~ pL0Id.map!(n => to!string(n)).join(", ") ~")";
+
+	QueryParams p;
+	p.sqlCommand = sQuery;
 
 	debugf("Query: %s\n", sQuery);
 	JsonValue jvConf = parseJson(`{}`);
-	foreach(mRow; pConn.exec(sQuery).rangify()){
-		string sPktId = format!"x%03x"(mRow["l0id"].as!int);
+	foreach(mRow; pConn.execParams(p).rangify()){
+		string sPktId = format!"x%03x"(mRow["l0id"].as!short);
 		jvConf[sPktId] = parseJson(`{}`);
 
 		jvConf[sPktId]["interface"] = mRow["dcmp_iface"].isNull() ? 
 			null : mRow["dcmp_iface"].as!string;
 
 		jvConf[sPktId]["plugin"] = mRow["dcmp_plugin"].isNull() ? 
-			null : mRow["dcmp_plugin"].as!string;
+			null : mRow["dcmp_plugin"].as!(string).replace("\\/","/");
 
 		// The extra items are stored as a sub dictionary, but strings are
 		// assumed for the values
@@ -755,7 +758,9 @@ JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id)
 					continue;
 				}
 				jvConf[sPktId]["extra"][pSet[0]] = parseJson(
-					format!(`{"type":"%s", "value":"%s"}`)(pPair[1], pSet[3])
+					format!(`{"type":"%s", "value":"%s"}`)(
+						pSet[1], pSet[2].replace("\\/", "/")
+					)
 				);
 			}
 		}

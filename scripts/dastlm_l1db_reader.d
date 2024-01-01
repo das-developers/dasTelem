@@ -48,7 +48,7 @@ import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader
                        
 import dastelem.config: decompConfig, codecConfig;
 import dastelem.codec:  streamCodec;
-import dastelme.decomp: plugDecomp;
+import dastelem.decomp: plugDecomp;
 
 alias JsonValue = JSONValue;
 

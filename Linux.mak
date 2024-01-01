@@ -56,10 +56,13 @@ $(BD):
 	@if [ ! -e "$(BD)" ]; then mkdir $(BD); fi
 
 # Test basic operations, but don't change anything in the database
-test: $(BUILD_BINS)
+test: $(BUILD_BINS) test/null_ccsds_decomp.so
 	@echo "Dry-Run Test"
 	$(BD)/tis_l0file_import -n -t -y -M cdpu_fm1 test/20230504_160811.ccsds143
 	scripts/tis_l1src_update -c $(BD) $(DASFLEX_GET) $(DASFLEX_WS)
+
+test/null_ccsds_decomp.so:test/null_ccsds_decomp.c
+	gcc -g -Wall -fpic -shared -o $@ $<
 	
 # Install a small amount of LVPS data to make sure it works
 init: $(BUILD_DINS)

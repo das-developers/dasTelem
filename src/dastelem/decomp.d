@@ -5,13 +5,16 @@ version(Windows){
 	import core.runtime;
 	import core.sys.windows.winbase: GetProcAddress;
 }else{
-	import core.sys.posix.dlfcn: dlopen, RTLD_LAZY, RTLD_LOCAL;
+	import core.sys.posix.dlfcn: dlopen, dlsym, dlerror, RTLD_LAZY, RTLD_LOCAL;
 }
 
+import std.conv:   to;
+import std.format: format;
 import std.json:   JSONValue;
 import std.range:  ElementType, isInputRange;
+import std.string: toStringz;
 
-import das.log:    errorf;  
+import das2.log:    errorf, loglevel;  
 
 import dastelem.packet: L0Pkt, isUsableL0Pkt;
 
@@ -27,15 +30,24 @@ struct PlugProp {
 	const char* value;
 }
 
-alias LogFunc = extern(C) int function(int nLevel, const char* srcfile, int line, const char* msg);
+// Defines a function pointer type
+alias LogFunc = extern(C) int function(
+	int nLevel, const char* srcfile, int line, const char* msg
+);
 
-alias PropFunc = extern(C) int function(const char* name, const char* type, const char* value);
+// Defines a function pointer type
+alias PropFunc = extern(C) int function(
+	const char* name, const char* type, const char* value
+);
 
-alias ConfFunc = extern(C) byte function(int nLevel, LogFunc logMsg, PropFunc putProp);
+// Defines a function pointer type
+alias ConfFunc = extern(C) byte function(
+	const PlugProp* pExtra, uint uProps, PropFunc putProp, int nLevel, LogFunc logFunc
+);
 
+// Defines a function pointer type
 alias DecompFunc = extern(C) int function(
-	ushort uPktId, ubyte* pBuffer, uint uBufSz, const RawProp* pProps,
-	uint uPropSz, PropFunc putProp, int nLevel, LogFunc logMsg
+	ushort uPktId, ubyte* pBuffer, uint uBufSz, int nLevel, LogFunc logFunc
 );
 
 /* ************************************************************************ */
@@ -45,12 +57,13 @@ struct Plugin {
 	string sPath;
 	bool bDidInit = false;
 	void* pDynObj = null;
-	ConfFunc* confFunc = null;
-	DecompFunc* dcmpFunc = null;
+	ConfFunc confFunc = null;
+	DecompFunc dcmpFunc = null;
 }
 
-Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
+Plugin[] loadPlugins(JsonValue jvConf, PropFunc propWrite, LogFunc logWrite)
 {
+	int nLevel = loglevel();
 	Plugin[] pPlugins;
 
 	OUTER: foreach(string sPktId; jvConf.object.byKey()){
@@ -75,7 +88,7 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
 			continue;
 		}
 
-		pPlugins[$-1].sPath = jvConf[sPktId]["plugin"]; 
+		pPlugins[$-1].sPath = jvConf[sPktId]["plugin"].str; 
 
 		bool bReUse = false;  		          // Have I already tried to load this one?
 		for(size_t u = 0; u < (pPlugins.length - 1); ++u){
@@ -88,7 +101,7 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
 			pPlugins[$-1].dcmpFunc = pPlugins[u].dcmpFunc;
 			if(!pPlugins[$-1].bDidInit){
 				errorf(format!"Also dropping packet type %s, depends on unloadable plugin %s"(
-					sPktId, plug.sPath
+					sPktId, pPlugins[$-1].sPath
 				));
 			}
 			continue OUTER;
@@ -102,7 +115,7 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
 			));
 			continue;
 		}
-		pPlugins[$-1].confFunc = cast(ConfFunc*) dlsym(pSo, "configure");
+		pPlugins[$-1].confFunc = cast(ConfFunc) dlsym(pPlugins[$-1].pDynObj, "configure");
 		char* zError = dlerror();
 		if(zError){
 			errorf(format!(
@@ -110,7 +123,7 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
 			)(sPktId, pPlugins[$-1].sPath));
 			continue;
 		}
-		pPlugins[$-1].dcmpFunc = cast(DecompFunc*) dlsym(pSo, "decompress");
+		pPlugins[$-1].dcmpFunc = cast(DecompFunc) dlsym(pPlugins[$-1].pDynObj, "decompress");
 		zError = dlerror();
 		if(zError){
 			errorf(format!(
@@ -136,7 +149,9 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
 		pExtra ~= [ PlugProp("iface","string",INTERFACE)];
 
 		// Call configure and see if it works
-		byte nOkay = (*pDcmp)(pExtra.ptr, pExtra.length, nLevel, propWrite, logWrite);
+		byte nOkay = (*(pPlugins[$-1].confFunc))(
+			pExtra.ptr, to!uint(pExtra.length), propWrite, nLevel, logWrite
+		);
 		if(nOkay != 0){
 			errorf(format!"Dropping packet type %s, configure() from %s failed"(
 				sPktId, pPlugins[$-1].sPath
@@ -147,6 +162,8 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc* propWrite, LogFunc* logWrite)
 		// Initialized !
 		pPlugins[$-1].bDidInit = true;
 	}
+
+	return pPlugins;
 }
 
 /* ************************************************************************ */
@@ -158,11 +175,12 @@ struct PlugDecomp(R)
 	bool      _empty;
 	L0Pkt     _dcmpRow;	
 	Plugin[]  _plugins;             // The plugins that are loaded
-	LogFunc*  _logFunc;
+	LogFunc  _logFunc;
 
-	this(R packets, Plugin[] pPlugins, LogFunc* logFunc){
+	this(R packets, Plugin[] pPlugins, LogFunc logFunc){
 		_packets = packets;
 		_plugins = pPlugins;
+		_logFunc = logFunc;
 		_setFront();
 	}
 
@@ -177,7 +195,7 @@ struct PlugDecomp(R)
 
 
 private:
-	void _setFront(ref L0Pkt _pkt){
+	void _setFront(){
 		_empty = true;  // Assume we couldn't get anything until proven otherwise
 		int nLevel = loglevel();
 		
@@ -186,7 +204,7 @@ private:
 
 			// See if this is one of the packets that needs decompression
 			ushort uPktId = to!ushort(_packets.front.id);
-			const Plugin* pPlug = null;
+			const(Plugin)* pPlug;
 			foreach(ref Plugin plug; _plugins){
 				if(plug.uPktId == uPktId){
 					pPlug = &plug;
@@ -207,9 +225,9 @@ private:
 
 			// Try to decompress the packet
 			_dcmpRow = _packets.front;
-			_dcmpRow.origBytes = _dcmpRow.pkt.bytes.length; //bytes == valid bytes
+			_dcmpRow.origBytes = to!int(_dcmpRow.pkt.bytes.length); //bytes == valid bytes
 
-			int nNewSz = pPlug.confFunc(
+			int nNewSz = pPlug.dcmpFunc(
 				uPktId, 
 				_dcmpRow.pkt.data.ptr,          // Using underlying buffer length which
 				_dcmpRow.pkt.data.length,       // is longer then the "bytes" length
@@ -233,6 +251,6 @@ private:
 
 /++ Get a plugin decompressor where the packet range was assigned using UFCS +/
 
-PlugDecomp!R plugDecomp(R)(R packets, Plugin[] plugins){
-	return PlugDecomp!R(packets, plugins);
+PlugDecomp!R plugDecomp(R)(R packets, Plugin[] plugins, LogFunc logFunc){
+	return PlugDecomp!R(packets, plugins, logFunc);
 }

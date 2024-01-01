@@ -64,11 +64,11 @@ any packets are decompressed. It has the following declairation, defined below
 using C99 fixed with types:
 ```c
   int8_t configure(
-    const Property* pProps,    /* Provides Config & Info to the plugin */
-    uint32_t nProps,           /* Number of configuration properties */
-    uint32_t* nLevel,          /* Caller's current log level */
-    prop_write* propFunc,      /* Write back stream properties */
-    log_write* logFunc         /* Write back log messages */
+    const Property* pProps,     /* Provides extra config info to the plugin */
+    uint32_t uProps,            /* Number of configuration properties */
+    prop_write* propFunc,       /* Write back stream properties */
+    int32_t nLevel,              /* Caller's current log level */
+    log_write* logFunc          /* Write back log messages */
   );
 ```
 Where:

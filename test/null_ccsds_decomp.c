@@ -41,11 +41,11 @@ typedef int32_t log_write(int32_t level, const char* srcfile, int32_t line, cons
 
 
 int8_t configure(
-    const Property* pProps,    /* Provides Config & Info to the plugin */
-    uint32_t nProps,           /* Number of configuration properties */
-    uint32_t* nLevel,          /* Caller's current log level */
-    prop_write* propFunc,      /* Write back stream properties */
-    log_write* logFunc         /* Write back log messages */
+	const Property* pProps,     /* Provides extra config info to the plugin */
+	uint32_t uProps,            /* Number of configuration properties */
+	prop_write* propFunc,       /* Write back stream properties */
+	int32_t nLevel,             /* Caller's current log level */
+	log_write* logFunc          /* Write back log messages */
 ){
 	// Ignoring any inputs from pProps and nProps.
 
@@ -81,11 +81,8 @@ int32_t decompress(
 
 	char hello[5] = {'h','e','l','l','0'};
 	int i = 0;
-	for(uint32_t u = uOrigSz; u < uBufSz; ++u){
+	for(uint32_t u = uOrigSz; (u < uBufSz) && (i < 5); ++u, ++i)
 		pBuffer[u] = hello[i];
-		if(i < 4) ++i;
-		else i = 0;
-	}
 
 	return uOrigSz;  // Pretend I didn't change anything
 }

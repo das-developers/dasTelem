@@ -17,18 +17,19 @@ import std.format:    format;
 import std.json:      JSONValue;
 import std.process:   environment;
 import std.range:     tee;
-import std.stdio:     stdout;
-import std.string:    join, split, startsWith, strip, toLower, toUpper;
+import std.stdio:     stdout, writeln;
+import std.string:    join, split, startsWith, strip, toLower, toUpper,
+                      toStringz, fromStringz;
 
 import das2.log:      loglevel, infof, errorf;
+import das2c.log:     daslog;
 import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
-import das2.producer:  getCmdOpts, Property;
+import das2.units:    UNIT_TT2000, UNIT_DIMENSIONLESS;
+import das2.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
 
 import dastelem.packet;
 import dastelem.dbase;
-import dastelem.decomp: plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc,
-                        RawProp;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc;
 import dastelem.config: decompConfig;
 
 private alias JsonValue = JSONValue;  // Just a style thing
@@ -39,16 +40,20 @@ Property[] g_pProps;
 
 extern(C) int prop_write(const char* name, const char* type, const char* value)
 {
-	g_pProps ~= [ Property(name.fromStringz(), type.fromStringz(), value.fromStringz()) ];
+	string sName = cast(string) name.fromStringz();
+	PropType ptype = propType(cast(string) type.fromStringz());
+	string sValue = cast(string) value.fromStringz();
+	g_pProps ~= [ Property(sName, ptype, sValue, UNIT_DIMENSIONLESS) ];
+
 	return cast(int)(g_pProps.length);
 }
 
 extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
 {
 	int nCurLevel = loglevel();
-	if(nLevel > nCurLevel){
-		daslog(nLevel, file.toStringz(), line, format(args).toStringz());	
-	}
+	if(nLevel > nCurLevel)
+		daslog(nLevel, srcfile, line, msg);	
+	
 	return nCurLevel;
 }
 
@@ -233,6 +238,18 @@ int main(string[] pArgs){
 			errorf(ex.toString());
 			return 13;
 		}
+
+		// Just print config and bail
+		if(bPrnConf){
+			if(jvDcmpConf.isNull)
+				infof(format!"Decompression not needed for packet IDs: %s"(
+					pL0Ids.map!(n => format!"x%03x"(n)).join(", ")
+				));
+			else
+				stdout.write(jvDcmpConf.toPrettyString());
+			
+			return 0;
+		}
 	
 		ubyte[] data;  // Need a place to store the lvalue during iteration
 		
@@ -240,18 +257,18 @@ int main(string[] pArgs){
 
 		Plugin[] plugins; 
 		if(bDcmp)
-			plugins = loadPlugins(jvDcmpConf, [], prop_write, log_write);
+			plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
 		
 		// Could print properties here if desired
 		foreach(ref prop; g_pProps){
-			writeln(prop.toString!StreamFmt.v30);
+			writeln(prop.toString!(StreamFmt.v30)());
 		}
 
 		try{
 			if(bDcmp){
 				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 					.tee!(_ => uPktsIn++)
-					.plugDecomp(plugins, log_write)
+					.plugDecomp(plugins, &log_write)
 					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 					.copy(stdout.lockingBinaryWriter());
 			}
