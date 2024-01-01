@@ -79,10 +79,18 @@ int32_t decompress(
 
 	uint32_t uOrigSz = pBuffer[4]*256 + pBuffer[5] + 7;
 
-	char hello[5] = {'h','e','l','l','0'};
+	char hello[5] = {'H','E','L','L','O'};
 	int i = 0;
-	for(uint32_t u = uOrigSz; (u < uBufSz) && (i < 5); ++u, ++i)
+	uint8_t uWrote = 0;
+	for(uint32_t u = uOrigSz; (u < uBufSz) && (i < 5); ++u, ++i){
 		pBuffer[u] = hello[i];
+		++uWrote;
+	}
 
-	return uOrigSz;  // Pretend I didn't change anything
+	// Set the new CCSDS length
+	uint16_t uInPktSz = pBuffer[4]*256 + pBuffer[5] + uWrote;
+	pBuffer[4] = (uInPktSz >> 8)&0xFF;
+	pBuffer[5] = uInPktSz & 0xFF;
+
+	return uOrigSz + i - 1;  // Send the new length
 }

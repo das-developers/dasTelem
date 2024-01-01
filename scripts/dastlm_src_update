@@ -1295,7 +1295,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	dRep['name']   = "%s_%s"%(sInst.lower(), sModel.lower())
 
 	# Get the AppID filters
-	sQuery = "select apid,label from apid_t where instrument = '%s';"%sInst
+	sQuery = "select l0id,label from packet_t where instrument = '%s';"%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
@@ -1481,7 +1481,7 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 				dRep['data'][sChan]['title'] = dInfo[sChan];
 
 	# Get the AppID filters for dasfex sources 
-	sQuery = "select apid,label from apid_t where instrument = '%s';"%sInst
+	sQuery = "select l0id,label from packet_t where instrument = '%s';"%sInst
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llApid = cur.fetchall()

@@ -723,7 +723,7 @@ $do$ language plpgsql;
 create trigger trig_chan before insert or update on chan_t
 	for each row execute function trig_chan();
 
-drop procedure chan_time(
+drop procedure if exists chan_time(
 	bit(12), varchar(5), varchar(16), varchar(32),
 	int, varchar(16), int, varchar(6)
 );

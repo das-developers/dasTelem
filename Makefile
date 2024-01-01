@@ -27,6 +27,19 @@ ifeq ($(INST_NAT_LIB),)
 INST_NAT_LIB=$(PREFIX)/lib/$(N_ARCH)
 endif
 
+ifeq ($(DB_ADMIN),)
+DB_ADMIN=postgres
+endif
+
+# Set a default database name if none is provided in the environment
+ifeq ($(DASTELEM),)
+DASTELEM=postgresql://tlm_reader@localhost/dastelem
+endif
+
+ifeq ($(DB_NAME),)
+DB_NAME=$(shell basename $(DASTELEM))
+endif
+
 BD:=build.$(N_ARCH)
 
 

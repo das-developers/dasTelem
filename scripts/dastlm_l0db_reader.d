@@ -6,6 +6,7 @@
    dependency "dastelem" version="*" path="../"
    subConfiguration "das2" "spice"
    subConfiguration "dpq2" "static"
+   dflags `-defaultlib=libphobos2.so`   
 +/
 
 import core.stdc.stdlib: exit;
@@ -120,7 +121,7 @@ int main(string[] pArgs){
 		a prefix. By default all AppIDs are output in a heterogeneous stream.
 		To print a list of AppIDs by instrument use the -L option.", &sL0Ids,
 
-		"decomp|D",
+		"expand|E",
 		"If a compressed packet is encountered and a decompression plugin
 		is provided for it, attempt to decompress the packet.", &bDcmp,
 		
@@ -260,9 +261,9 @@ int main(string[] pArgs){
 			plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
 		
 		// Could print properties here if desired
-		foreach(ref prop; g_pProps){
-			writeln(prop.toString!(StreamFmt.v30)());
-		}
+		//foreach(ref prop; g_pProps){
+		//	writeln(prop.toString!(StreamFmt.v30)());
+		//}
 
 		try{
 			if(bDcmp){

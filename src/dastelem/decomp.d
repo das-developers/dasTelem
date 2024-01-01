@@ -110,8 +110,8 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc propWrite, LogFunc logWrite)
 		// Need to initialize, not re-using an existing plugin
 		pPlugins[$-1].pDynObj = dlopen(pPlugins[$-1].sPath.toStringz(), RTLD_LAZY|RTLD_LOCAL);
 		if(!(pPlugins[$-1].pDynObj)){
-			errorf(format!"Dropping packet type %s, could not load %s"(
-				sPktId, pPlugins[$-1].sPath
+			errorf(format!"Dropping packet type %s, could not load %s because %s"(
+				sPktId, pPlugins[$-1].sPath, dlerror()
 			));
 			continue;
 		}
@@ -127,8 +127,8 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc propWrite, LogFunc logWrite)
 		zError = dlerror();
 		if(zError){
 			errorf(format!(
-				"Dropping packet type %s, could not load function 'decompress' from %s"
-			)(sPktId, pPlugins[$-1].sPath));
+				"Dropping packet type %s, could not load function 'decompress' from %s because %s"
+			)(sPktId, pPlugins[$-1].sPath, zError));
 			continue;
 		}
 
@@ -152,7 +152,7 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc propWrite, LogFunc logWrite)
 		byte nOkay = (*(pPlugins[$-1].confFunc))(
 			pExtra.ptr, to!uint(pExtra.length), propWrite, nLevel, logWrite
 		);
-		if(nOkay != 0){
+		if(nOkay < 1){
 			errorf(format!"Dropping packet type %s, configure() from %s failed"(
 				sPktId, pPlugins[$-1].sPath
 			));

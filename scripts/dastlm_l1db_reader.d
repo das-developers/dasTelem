@@ -30,27 +30,32 @@ import std.algorithm: copy, canFind, map;
 import std.conv:      ConvException, to;
 import std.exception: enforce;
 import std.format:    format;
-import std.json:      JSONValue;
+import std.json:      JSONValue, parseJSON;
 import std.math:      fabs;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, stderr;
-import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
+import std.string:    join, replace, toLower, toUpper, split, startsWith, strip,
+                      fromStringz, toStringz;
 
 import das2.log:      loglevel, debugf, infof, errorf;
+import das2c.log:     daslog;
 import das2.producer: StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
-                      ProdException, writeStreamHeader, writeException;
+                      ProdException, writeStreamHeader, writeException, 
+                      Property, propType, PropType;
 import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
+import das2.units:    UNIT_TT2000, UNIT_DIMENSIONLESS;
 
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
                        checkModel, isInstrument, lv1ToLv0ByInst, setsByInst;
                        
 import dastelem.config: decompConfig, codecConfig;
 import dastelem.codec:  streamCodec;
-import dastelem.decomp: plugDecomp;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc;
 
 alias JsonValue = JSONValue;
+private alias parseJson = parseJSON; 
+
 
 /* Static ***************************************************************** */
 
@@ -65,6 +70,29 @@ version(das3){
 
 	const string PROG = "tis_l0db_das";
 	const string STREAM_VER = "v3.0";
+}
+
+/* Thread local storage for property writes from plugins ****************** */
+
+Property[] g_pProps;
+
+extern(C) int prop_write(const char* name, const char* type, const char* value)
+{
+	string sName = cast(string) name.fromStringz();
+	PropType ptype = propType(cast(string) type.fromStringz());
+	string sValue = cast(string) value.fromStringz();
+	g_pProps ~= [ Property(sName, ptype, sValue, UNIT_DIMENSIONLESS) ];
+
+	return cast(int)(g_pProps.length);
+}
+
+extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
+{
+	int nCurLevel = loglevel();
+	if(nLevel > nCurLevel)
+		daslog(nLevel, srcfile, line, msg);	
+	
+	return nCurLevel;
 }
 
 /* ************************************************************************ */
@@ -344,19 +372,26 @@ int main(string[] argv){
 		}
 	}
 
-	conf["properties"].array ~= JsonValue(["name":"title","value": sTitle]);
+	jvChanConf["properties"].array ~= JsonValue(["name":"title","value": sTitle]);
 
 	if(bPrnConf){
-		stdout.write(jvChanConf.toPrettyString());
+		JsonValue jv = parseJson(`{}`);
+		jv["codec"] = jvChanConf;
+		jv["decomp"] = jvDcmpConf;
+		stdout.write(jv.toPrettyString());
+		stdout.write("\n");
 		return 0;
 	}
+
+	// Load plugins, this doesn't throw, but does generate extra properties
+	Plugin[] plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
 
 	// Any troubles that appear at this point should be sever errors
 	ubyte[] data; // del-me once codec compiles
 	try{
 		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-			.plugDecomp(jvDcmpConf)
-			.streamCodec!(DASVER)(jvChanConf, bQuicklook, bAllHdrs)
+			.plugDecomp(plugins, &log_write)
+			.streamCodec!(DASVER)(jvChanConf, bQuicklook, g_pProps, bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)
 			.flushBinWriter();
