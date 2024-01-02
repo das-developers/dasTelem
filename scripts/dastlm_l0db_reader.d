@@ -28,7 +28,7 @@ import das2.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
 
 import dastelem.packet;
 import dastelem.dbase;
-import dastelem.decomp: Plugin, plugDecomp, loadPlugins, prop_write, log_write;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins;
 import dastelem.config: decompConfig;
 
 private alias JsonValue = JSONValue;  // Just a style thing
@@ -233,13 +233,13 @@ int main(string[] pArgs){
 
 		Plugin[] plugins; 
 		if(bDcmp)
-			plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
+			plugins = loadPlugins(jvDcmpConf);
 
 		try{
 			if(bDcmp){
 				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 					.tee!(_ => uPktsIn++)
-					.plugDecomp(plugins, &log_write)
+					.plugDecomp(plugins)
 					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 					.copy(stdout.lockingBinaryWriter());
 			}

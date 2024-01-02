@@ -30,7 +30,7 @@ private enum INTERFACE = "cc64-sp-ow-drt-v0.1";
 
 private Property[] g_pProps;
 
-/++ Get any decompressor properties that have been set via the prop_write 
+/++ Get any decompressor properties that have been set via the propWrite 
  + callback.
  +/
 Property[] decompProps()
@@ -38,7 +38,7 @@ Property[] decompProps()
 	return g_pProps;
 }
 
-extern(C) int prop_write(const char* name, const char* type, const char* value)
+extern(C) int propWrite(const char* name, const char* type, const char* value)
 {
 	string sName = cast(string) name.fromStringz();
 	PropType ptype = propType(cast(string) type.fromStringz());
@@ -48,7 +48,7 @@ extern(C) int prop_write(const char* name, const char* type, const char* value)
 	return cast(int)(g_pProps.length);
 }
 
-extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
+extern(C) int logWrite(int nLevel, const char* srcfile, int line, const char* msg)
 {
 	int nCurLevel = loglevel();
 	if(nLevel > nCurLevel)
@@ -96,7 +96,7 @@ struct Plugin {
 	DecompFunc dcmpFunc = null;
 }
 
-Plugin[] loadPlugins(JsonValue jvConf, PropFunc propWrite, LogFunc logWrite)
+Plugin[] loadPlugins(JsonValue jvConf)
 {
 	int nLevel = loglevel();
 	Plugin[] pPlugins;
@@ -185,7 +185,7 @@ Plugin[] loadPlugins(JsonValue jvConf, PropFunc propWrite, LogFunc logWrite)
 
 		// Call configure and see if it works
 		byte nOkay = (*(pPlugins[$-1].confFunc))(
-			pExtra.ptr, to!uint(pExtra.length), propWrite, nLevel, logWrite
+			pExtra.ptr, to!uint(pExtra.length), &propWrite, nLevel, &logWrite
 		);
 		if(nOkay < 1){
 			errorf(format!"Dropping packet type %s, configure() from %s failed"(
@@ -210,12 +210,10 @@ struct PlugDecomp(R)
 	bool      _empty;
 	L0Pkt     _dcmpRow;	
 	Plugin[]  _plugins;             // The plugins that are loaded
-	LogFunc  _logFunc;
-
-	this(R packets, Plugin[] pPlugins, LogFunc logFunc){
+	
+	this(R packets, Plugin[] pPlugins){
 		_packets = packets;
 		_plugins = pPlugins;
-		_logFunc = logFunc;
 		_setFront();
 	}
 
@@ -267,7 +265,7 @@ private:
 				_dcmpRow.pkt.data.ptr,          // Using underlying buffer length which
 				_dcmpRow.pkt.data.length,       // is longer then the "bytes" length
 				nLevel,
-				_logFunc
+				&logWrite
 			);
 
 			if(nNewSz < 0){
@@ -286,6 +284,6 @@ private:
 
 /++ Get a plugin decompressor where the packet range was assigned using UFCS +/
 
-PlugDecomp!R plugDecomp(R)(R packets, Plugin[] plugins, LogFunc logFunc){
-	return PlugDecomp!R(packets, plugins, logFunc);
+PlugDecomp!R plugDecomp(R)(R packets, Plugin[] plugins){
+	return PlugDecomp!R(packets, plugins);
 }

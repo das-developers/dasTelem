@@ -38,7 +38,7 @@ $(INST_NAT_BIN)/%:scripts/%
 
 $(BD)/%:scripts/%.d $(LIB_SRC_FILES)
 	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single $<
-	mv $(subst .d,,$< )$@
+	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
 $(BD)/%2:scripts/%.d $(LIB_SRC_FILES)

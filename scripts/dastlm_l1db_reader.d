@@ -49,8 +49,7 @@ import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader
                        
 import dastelem.config: decompConfig, codecConfig;
 import dastelem.codec:  streamCodec;
-import dastelem.decomp: Plugin, plugDecomp, loadPlugins, prop_write, log_write,
-                        decompProps;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins, decompProps;
 
 alias JsonValue = JSONValue;
 private alias parseJson = parseJSON; 
@@ -360,13 +359,13 @@ int main(string[] argv){
 	}
 
 	// Load plugins, this doesn't throw, but does generate extra properties
-	Plugin[] plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
+	Plugin[] plugins = loadPlugins(jvDcmpConf);
 
 	// Any troubles that appear at this point should be sever errors
 	ubyte[] data; // del-me once codec compiles
 	try{
 		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
-			.plugDecomp(plugins, &log_write)
+			.plugDecomp(plugins)
 			.streamCodec!(DASVER)(jvChanConf, bQuicklook, decompProps(), bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)
