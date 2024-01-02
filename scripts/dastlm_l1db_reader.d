@@ -35,23 +35,22 @@ import std.math:      fabs;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, stderr;
-import std.string:    join, replace, toLower, toUpper, split, startsWith, strip,
-                      fromStringz, toStringz;
+import std.string:    join, replace, toLower, toUpper, split, startsWith, strip;
 
 import das2.log:      loglevel, debugf, infof, errorf;
-import das2c.log:     daslog;
 import das2.producer: StreamFmt, StreamExc, getRdrOpts, flushBinWriter, 
                       ProdException, writeStreamHeader, writeException, 
-                      Property, propType, PropType;
+                      Property;
 import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000, UNIT_DIMENSIONLESS;
+import das2.units:    UNIT_TT2000;
 
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
                        checkModel, isInstrument, lv1ToLv0ByInst, setsByInst;
                        
 import dastelem.config: decompConfig, codecConfig;
 import dastelem.codec:  streamCodec;
-import dastelem.decomp: Plugin, plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins, prop_write, log_write,
+                        decompProps;
 
 alias JsonValue = JSONValue;
 private alias parseJson = parseJSON; 
@@ -62,37 +61,14 @@ private alias parseJson = parseJSON;
 version(das2){
 	immutable(StreamFmt) DASVER = StreamFmt.v22;
 
-	const string PROG = "tis_l0db_das2";
+	const string PROG = "dastlm_l0db_reader2";
 	const string STREAM_VER = "v2.2";
 }
 version(das3){
 	immutable(StreamFmt) DASVER = StreamFmt.v30;
 
-	const string PROG = "tis_l0db_das";
+	const string PROG = "dastlm_l0db_reader";
 	const string STREAM_VER = "v3.0";
-}
-
-/* Thread local storage for property writes from plugins ****************** */
-
-Property[] g_pProps;
-
-extern(C) int prop_write(const char* name, const char* type, const char* value)
-{
-	string sName = cast(string) name.fromStringz();
-	PropType ptype = propType(cast(string) type.fromStringz());
-	string sValue = cast(string) value.fromStringz();
-	g_pProps ~= [ Property(sName, ptype, sValue, UNIT_DIMENSIONLESS) ];
-
-	return cast(int)(g_pProps.length);
-}
-
-extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
-{
-	int nCurLevel = loglevel();
-	if(nLevel > nCurLevel)
-		daslog(nLevel, srcfile, line, msg);	
-	
-	return nCurLevel;
 }
 
 /* ************************************************************************ */
@@ -119,7 +95,7 @@ int main(string[] argv){
 
 	if(! getRdrOpts!DASVER(argv,
 		PROG, // name
-		"Read raw packets from postgresql and write a das "~STREAM_VER~" stream", // summary
+		"Read raw packets from PostgreSQL and write a das "~STREAM_VER~" stream", // summary
 		PROG ~ " [options] INST MODEL BEGIN END", // USAGE
 		// description
 		PROG ~ " opens a connection to the database and reads Level 0 packets for
@@ -298,7 +274,7 @@ int main(string[] argv){
 		// by the user's preference
 		pSets = _getDatasets(conn, sInst, sSets);
 
-		// Get the list of AppIDs for the expected stream types, or just read
+		// Get the list of PacketIDs for the expected stream types, or just read
 		// a specific list.
 		if(sL0Ids.length == 0){
 			pL0Ids = lv1ToLv0ByInst(conn, sInst, pSets);
@@ -391,7 +367,7 @@ int main(string[] argv){
 	try{
 		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.plugDecomp(plugins, &log_write)
-			.streamCodec!(DASVER)(jvChanConf, bQuicklook, g_pProps, bAllHdrs)
+			.streamCodec!(DASVER)(jvChanConf, bQuicklook, decompProps(), bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)
 			.flushBinWriter();

@@ -12,15 +12,50 @@ import std.conv:   to;
 import std.format: format;
 import std.json:   JSONValue;
 import std.range:  ElementType, isInputRange;
-import std.string: toStringz;
+import std.string: toStringz, fromStringz;
 
-import das2.log:    errorf, loglevel;  
+import das2c.log:     daslog;
+import das2.log:      errorf, loglevel;
+import das2.producer: Property, propType, PropType;
+import das2.units:    UNIT_DIMENSIONLESS;
+
 
 import dastelem.packet: L0Pkt, isUsableL0Pkt;
 
 alias JsonValue = JSONValue;
 
 private enum INTERFACE = "cc64-sp-ow-drt-v0.1";
+
+/* Thread local storage for property writes from plugins ****************** */
+
+private Property[] g_pProps;
+
+/++ Get any decompressor properties that have been set via the prop_write 
+ + callback.
+ +/
+Property[] decompProps()
+{
+	return g_pProps;
+}
+
+extern(C) int prop_write(const char* name, const char* type, const char* value)
+{
+	string sName = cast(string) name.fromStringz();
+	PropType ptype = propType(cast(string) type.fromStringz());
+	string sValue = cast(string) value.fromStringz();
+	g_pProps ~= [ Property(sName, ptype, sValue, UNIT_DIMENSIONLESS) ];
+
+	return cast(int)(g_pProps.length);
+}
+
+extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
+{
+	int nCurLevel = loglevel();
+	if(nLevel > nCurLevel)
+		daslog(nLevel, srcfile, line, msg);	
+	
+	return nCurLevel;
+}
 
 /* Plugin Interface cc64-sp-ow-drt-v0.1 *********************************** */
 

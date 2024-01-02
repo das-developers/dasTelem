@@ -19,44 +19,19 @@ import std.json:      JSONValue;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, writeln;
-import std.string:    join, split, startsWith, strip, toLower, toUpper,
-                      toStringz, fromStringz;
+import std.string:    join, split, startsWith, strip, toLower, toUpper;
 
 import das2.log:      loglevel, infof, errorf;
-import das2c.log:     daslog;
 import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000, UNIT_DIMENSIONLESS;
+import das2.units:    UNIT_TT2000;
 import das2.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
 
 import dastelem.packet;
 import dastelem.dbase;
-import dastelem.decomp: Plugin, plugDecomp, loadPlugins, LogFunc, PropFunc, DecompFunc;
+import dastelem.decomp: Plugin, plugDecomp, loadPlugins, prop_write, log_write;
 import dastelem.config: decompConfig;
 
 private alias JsonValue = JSONValue;  // Just a style thing
-
-/* Thread local storage for property writes from plugins ****************** */
-
-Property[] g_pProps;
-
-extern(C) int prop_write(const char* name, const char* type, const char* value)
-{
-	string sName = cast(string) name.fromStringz();
-	PropType ptype = propType(cast(string) type.fromStringz());
-	string sValue = cast(string) value.fromStringz();
-	g_pProps ~= [ Property(sName, ptype, sValue, UNIT_DIMENSIONLESS) ];
-
-	return cast(int)(g_pProps.length);
-}
-
-extern(C) int log_write(int nLevel, const char* srcfile, int line, const char* msg)
-{
-	int nCurLevel = loglevel();
-	if(nLevel > nCurLevel)
-		daslog(nLevel, srcfile, line, msg);	
-	
-	return nCurLevel;
-}
 
 /* ************************************************************************ */
 
@@ -259,11 +234,6 @@ int main(string[] pArgs){
 		Plugin[] plugins; 
 		if(bDcmp)
 			plugins = loadPlugins(jvDcmpConf, &prop_write, &log_write);
-		
-		// Could print properties here if desired
-		//foreach(ref prop; g_pProps){
-		//	writeln(prop.toString!(StreamFmt.v30)());
-		//}
 
 		try{
 			if(bDcmp){
