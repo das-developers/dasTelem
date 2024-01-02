@@ -228,3 +228,94 @@ mutex-locks or other syncronization methods necessary to route property writes
 to the desired location when a plugin calls `prop_write()`.
 
 
+### cc64-sp-ow-drt-v0.1 Interface definitions
+
+The follow C header satisfies the *icc64-sp-ow-drt-v0.1* interface:
+```c
+#include <stdint.h>
+
+/* Logging */
+
+#define LOG_CRIT  100
+#define LOG_ERROR  80
+#define LOG_WARN   60
+#define LOG_INFO   40
+#define LOG_DEBUG  20
+#define LOG_TRACE   0
+
+typedef int32_t log_write(int32_t level, const char* srcfile, int32_t line, const char* msg);
+
+/* Property exchange */
+
+typedef struct property_t{
+   const char* name;
+   const char* type;
+   const char* value;
+} Property;
+
+typedef int32_t prop_write(const char* name, const char* type, const char* value);
+
+/* Plugin supplied functions */
+
+int8_t configure(
+  const Property* pProps,   /* Provides extra config info to the plugin */
+  uint32_t uProps,          /* Number of configuration properties */
+  prop_write* propFunc,     /* Write back stream properties */
+  int32_t nLevel,           /* Caller's current log level */
+  log_write* logFunc        /* Write back log messages */
+);
+
+int32_t decompress(
+   uint16_t uPktId,         /* The PacketID as determined by the caller */
+   uint8_t* pBuffer,        /* The buffer with the compressed bytes */
+   uint32_t uBufSz,         /* Size of pBuffer */
+   int32_t  nLevel,         /* Current caller logging leve */
+   log_write* logFunc       /* write-back log message function */
+);
+```
+
+The following D interface satisfies the *icc64-sp-ow-drt-v0.1* interface:
+```d
+// Logging
+
+enum LOG_CRIT  = 100;
+enum LOG_ERROR =  80;
+enum LOG_WARN  =  60;
+enum LOG_INFO  =  40;
+enum LOG_DEBUG =  20;
+enum LOG_TRACE =   0;
+
+alias LogWrite = extern(C) int function(
+  int nLevel, const char* srcfile, int line, const char* msg
+);
+
+// Property exchange
+
+struct Property{
+   const char* name;
+   const char* type;
+   const char* value;
+};
+
+alias PropWrite = extern(C) int function(
+  const char* name, const char* type, const char* value
+);
+
+// Plugin supplied functions
+
+extern(C) byte configure(
+  const Property* pProps,    // Provides extra config info to the plugin
+  uint uProps,               // Number of configuration properties
+  PropWrite propFunc,        // Write back stream properties
+  int nLevel,                // Caller's current log level
+  LogWrite logFunc           // Write back log messages
+);
+
+extern(C) int decompress(
+   ushort uPktId,            // The PacketID as determined by the caller
+   ubyte* pBuffer,           // The buffer with the compressed bytes
+   uint uBufSz,              // Size of pBuffer
+   int  nLevel,              // Current caller logging leve
+   LogWrite logFunc          // write-back log message function
+);
+```

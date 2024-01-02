@@ -138,7 +138,7 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 	else:
 		raise ValueError("Unknown object type %s"%sObjType)
 
-	lApids = [ d['value'] for d in dRep['apidList'] ]
+	lApids = [ d['value'] for d in dRep['pktIdList'] ]
 
 	lContacts = dRep['contacts']
 
@@ -192,7 +192,7 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 					"filter": {
 						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
 						"type":"enum", "value":None, "set" :{
-							"enum": dRep['apidList'], "param": "read.apid"
+							"enum": dRep['pktIdList'], "param": "read.apid"
 						},
 					}
 				}
@@ -478,7 +478,7 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 	lData = [ s.lower() for s in dRep['data'].keys()]
 	
 	lContacts = dRep['contacts']
-	lApids = [ d['value'] for d in dRep['apidList'] ]
+	lApids = [ d['value'] for d in dRep['pktIdList'] ]
 
 	dOut = {
 		"label": dRep['label'],   # <-- Fill here
@@ -551,7 +551,7 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 					"filter": {
 						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
 						"type":"enum", "value":None, "set" :{
-							"enum": dRep['apidList'], "param": "read.apid"
+							"enum": dRep['pktIdList'], "param": "read.apid"
 						}, 
 					}
 				}
@@ -755,10 +755,19 @@ def getDas2Src(dReplace, bInterval=False):
 		if i > 0: lOut.append("    ")
 
 	i = 0
-	if 'params' in dReplace:
+	# We can only put one of the many extra das3 parameter sets into params
+	# Default to the list of physical data dimensions, but if there's only
+	# one of those, fall back to the packet ID selection
+	if ('params' in dReplace) and (len(dReplace['params']) > 1):
 		for tParam in dReplace['params']:
 			lOut.append("    param_%02d=\"%s|%s\""%(i, tParam[0], tParam[1]))
 			i += 1
+	elif ('pktIdList' in dReplace) and (len(dReplace['pktIdList']) > 1):
+		lApids = [ d['value'] for d in dReplace['pktIdList'] ]
+		#print(lApids)
+		sLabel = "Output data from the following packet IDs (defaults to all)"
+		lOut.append("    param_%02d=\"packet_ids|%s|@|set: , %s\""%(i,sLabel," ".join(lApids)))
+		i += 1
 
 	lOut.append("  />")
 	lOut.append("</stream>")
@@ -788,7 +797,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 		raise ValueError("Unknown object type %s"%sObjType)
 
 	lData = [ s.lower() for s in dRep['data'].keys()]
-	lApids = [ d['value'] for d in dRep['apidList'] ]
+	lApids = [ d['value'] for d in dRep['pktIdList'] ]
 
 	lContacts = dRep['contacts']
 
@@ -858,7 +867,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 					"filter": {
 						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
 						"type":"enum", "value":None, "set" :{
-							"enum": dRep['apidList'], "param": "read.apid"
+							"enum": dRep['pktIdList'], "param": "read.apid"
 						},
 					}
 				}
@@ -989,12 +998,19 @@ def getInternalStream(dRep):
 			# Allow for an optional selection pattern if there's more then one data item
 			sReadChans = "#[read.data#-P @#] "
 
+	# Since das2 params can only be mapped to one of the many das3 query keys,
+	# pick one that makes sense
+	sParamsMap = "read.data"
+	if ('params' not in dRep) or (len(dRep['params']) == 1):
+		if ('pktIdList' in dRep) and (len(dRep['pktIdList']) > 1):
+			sParamsMap = "read.apid"
+
 	dOut = {
 		"parameters": {
 			"translate": {
 				"das2": {
 					"start_time": "read.time.min", "end_time": "read.time.max",
-					"resolution": "bin.time.max", "params": "read.data", "start": "read.time.min",
+					"resolution": "bin.time.max", "params": sParamsMap, "start": "read.time.min",
 					"stop": "read.time.max", "server": None, "dataset": None
 				}
 			},
@@ -1300,9 +1316,9 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
 	if len(llApid) > 0:
-		dRep['apidList'] = []
+		dRep['pktIdList'] = []
 		for lApid in llApid:
-			dRep['apidList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+			dRep['pktIdList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
 
 	# Information should be ready, write the source set.
 	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
@@ -1486,9 +1502,9 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
 	if len(llApid) > 0:
-		dRep['apidList'] = []
+		dRep['pktIdList'] = []
 		for lApid in llApid:
-			dRep['apidList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+			dRep['pktIdList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
 
 	# Information should be ready, write the source set.
 	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
@@ -1564,7 +1580,7 @@ def xformToDatasets(conn, dRngByApid):
 # ########################################################################## #
 
 def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
-	"""Make a das2, das3 (flex), das3rd (flexRT) source set given the inputs
+	"""Make a das2, das3 (flex), das3rt (flexRT) source set given the inputs
 	Args:
 		opts (object): Any object with .sServerUrl, .sInvoke, and .sCatDir members
 		sInst (str):   The name of the instrument: 'ACE', 'ACI', ... etc.
@@ -1689,9 +1705,9 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
 	if len(llApid) > 0:
-		dRep['apidList'] = []
+		dRep['pktIdList'] = []
 		for lApid in llApid:
-			dRep['apidList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+			dRep['pktIdList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
 
 	# Information should be ready, write the source set.
 	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
