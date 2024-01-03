@@ -163,6 +163,7 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 					"title": "Maximum Time Value to stream"
 				},
 				"read.apid":{ "type":"enum", "required":False, "enum": lApids},
+				"dcmp.enable":{ "type":"boolean","required":False}
 			}
 		},
 	
@@ -194,6 +195,12 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 						"type":"enum", "value":None, "set" :{
 							"enum": dRep['pktIdList'], "param": "read.apid"
 						},
+					},
+					"decompress":{
+						"label":"Decompress", "title":"Expand any compressed packets encountered",
+						"type":"boolean", "value":False, "set":{
+							"value":True, "param":"dcmp.enable", "pval":"on"
+						}
 					}
 				}
 	      },
@@ -372,6 +379,7 @@ def getInternalL0(dRep):
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
 					"%(invoke)s dastlm_l0db_reader #[read.apid#-I @#] "%dRep,
+					"#[dcmp.enable#-E #]",
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
