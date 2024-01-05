@@ -369,7 +369,8 @@ def getInternalL0(dRep):
 		"files": {
 			"baseName": [
 				{"function": "echo",      "args": [sPrefix, "#[read.apid#@_#all_]"]},
-				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]}
+				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]},
+				{"function": "echo",      "args": ["#[dcmp.enable#_dcmp#]"]}
 			]
 		},
 
