@@ -39,6 +39,8 @@ drop table if exists iprop_t;
 drop table if exists apid_t;
 drop table if exists inst_t;
 drop table if exists prop_t;
+drop table if exists field_t;
+drop table if exists header_t;
 
 -- Permissions and Roles ------------------------------------------------------
 -- There are basically to levels of access/permissions
@@ -153,13 +155,90 @@ create table inst_t(
 );
 
 
+-- Telemetry Headers ----------------------------------------------------- --
+
+create table header_t(
+	convention varchar(16) not null,
+	base varchar(16) check(base in ('ccsds')), -- only understands one base convention for now
+	info text not null,
+	primary key (convention)
+);
+
+comment on table header_t is 
+'Defines an L0 packet header convention so that fields
+for a particular header type may be grouped together';
+
+-- For level 0 operations we need to know the following things about packets
+--
+-- 1. How big are they?               (ccsds)
+-- 2. What order do they go in?       (ccsds, partial) 
+-- 3. What time were they collected?  
+-- 4. Are they segmented?             (ccsds)
+-- 5. Are they compressed?            (ccsds,)
+-- 6. What observatory are they from? (ccsds, partial)
+-- 7. What instrument are they from?  (ccsds, partial)   
+--
+-- The CCSDS standard takes almost takes care of this, but it punts the 
+-- time code to a secondary field.  CCSDS does provide a packet ID, and
+-- from this tables can be generated which (maybe?) define the instrument
+-- and observatory (or maybe not.)  The following table defines where
+-- to find critical items needed for L0 operations.  It adds to the
+-- basic convention above.  
+--
+-- The Important fields are:
+-- 
+-- SCLK -> Defines the partition and units for the SCLK
+-- ASSEMBLY -> Defines the observing platform
+-- 
+
+create table field_t(
+	convention varchar(16) not null,
+	field varchar(16) not null, -- the name of a header field
+	info text not null,
+
+	-- Starting bit number
+	start smallint,
+	bits  smallint,
+	enc varchar(6) not null check (enc in (
+		'byte','ubyte','BEint','BEuint','BEreal','LEint','LEuint','LEreal'
+	)),
+	units varchar(32),
+
+	-- Expected value (for fixed regions)
+
+	foreign key (convention) references header_t(convention),
+	primary key (convention, field)
+);
+
+comment on table field_t is 
+'Extra header fields critical to Level 0 handling not defined by
+the base specification';
+
+comment on column field_t.field is 
+'The name of this field defined by this row, unlike most names,
+these have special meanings and are thus CAPITOLs.  Currently
+understood ones are SCLK_*, and ASSEMBLY';
+
+
 -- Telemetry Packets ------------------------------------------------------ --
 
 create table packet_t(
+	-- Instead of using fields from the header_t to define the packet ID etc, use
+	-- one of the compiled in defaults.
+	convention varchar(16) not null references header_t(convention) on update cascade,
+
 	l0id smallint not null primary key,
 	instrument varchar(16) not null references inst_t (instrument) on update cascade,
+	
+	-- TODO: Remove this column
 	label text,  -- Title for this data (should be in a property)
 
+	max_bytes int not null, -- Size of the buffer to allocate for dealing with 1 of these packets
+
+	segments smallint default 1,    -- max number of segments needed to make a set, 
+	                               -- 0 = variable. 1 = not segmented
+	                               -- It is assumed that header_t an field_t handle the
+	                               -- segmentation convention
 	compressed bool default false,
 	dcmp_iface  varchar(32),-- A short exact string denoting the interface standard
 	dcmp_plugin text,       -- The plugin decompressor lib for this packet 
@@ -168,12 +247,22 @@ create table packet_t(
 );
 
 comment on table packet_t is 
-'This table lists the defined CCSDS App IDs with descriptions along with
-decompression handling instructions, if required.
-';
+'Lists the defined packets for the mission, with details
+on low-level binary processing prior to conversion to 
+level 1 values.';
 
 comment on column packet_t.l0id is 
 'The Level-0 packet ID for this packet type';
+
+comment on column packet_t.instrument is
+'The instrument within an assembly that produces these packets';
+
+comment on column packet_t.max_bytes is
+'Size of internal buffer to allocate for processing these packets
+exact packet size is determined from reading the size bytes';
+
+comment on column packet_t.segments is 
+'Number of segments needed to make a set, 0 = variable';
 
 comment on column packet_t.compressed is 
 'If true, this packet type must be run through a decompression stage before its
@@ -189,6 +278,7 @@ is supported.  This standard is defined in docs/decomp_plugins.md';
 comment on column packet_t.dcmp_extra is
 'Extra keyword value pairs.  The meaning of these depends on the value in
 dcmp_iface';
+
 
 -- Packet tables ---------------------------------------------------------- --
 

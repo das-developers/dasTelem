@@ -680,8 +680,8 @@ begin
 		instrument = NEW.instrument and dataset = NEW.dataset and
 		param = NEW.param and use = NEW.use;
 	if not found then
-		raise exception 'Corresponding variable %:% not found for this channel', 
-			NEW.param, NEW.use;
+		raise exception 'Corresponding variable %:% not found for this channel in packet x%', 
+			NEW.param, NEW.use, to_hex(NEW.l0id::int);
 	end if;
 
 	nNewComp = array_length(NEW.start, 1);
