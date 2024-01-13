@@ -247,14 +247,14 @@ private string _recPlotScheme(string[] pAxes){
  + Level 1 output.  cal_t is required for quicklook output.
  +
  + Params:
- +    rPkts - An input range suppling L0 packets.
- +    pConn - A postgresql connection object.
- +    sInst - The instrument for which data are desired.
- +    sModel - The model name of the instrument for which data are desired.
- +    pL0Id - If non-empty, drop any input packets that don't match this list of IDs.
- +    pSets - If non-empty, only stream data for the given datasets.
+ +    rPkts -   An input range suppling L0 packets.
+ +    pConn -   A postgresql connection object.
+ +    sInst -   The instrument for which data are desired.
+ +    sModel -  The model name of the instrument for which data are desired.
+ +    pL0Id -   If non-empty, drop any input packets that don't match this list of IDs.
+ +    pSets -   If non-empty, only stream data for the given datasets.
  +    pParams - If non-empty, only output parameters in this set.
- +    bCalib - If true, apply quicklook calibrations to the data on output.
+ +    bCalib -  If true, apply quicklook calibrations to the data on output.
  +
  + Returns:
  +    A JSONValue structure. If filter conditions eliminate all possible 
@@ -764,6 +764,29 @@ JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id)
 				);
 			}
 		}
+	}
+	return jvConf;
+}
+
+/* Unsegmentation config ************************************************** */
+
+JsonValue unsegConfig(ref Connection pConn, const(ushort[]) pL0Id)
+{
+	string sQuery = "select l0id, segments from packet_t where segments = 0 or segments > 1 "~
+		"and l0id in ("~ pL0Id.map!(n => to!string(n)).join(", ") ~")";
+
+	QueryParams p;
+	p.sqlCommand = sQuery;
+
+	debugf("Query: %s\n", sQuery);
+	JsonValue jvConf = parseJson(`{}`);
+	foreach(mRow; pConn.execParams(p).rangify()){
+		string sPktId = format!"x%03x"(mRow["l0id"].as!short);
+		jvConf[sPktId] = parseJson(`{}`);
+
+		jvConf[sPktId]["segments"] = mRow["segments"].as!short;
+		jvConf[sPktId]["max_bytes_ea"] = mRow["max_bytes"].as!int;
+		jvConf[sPktId]["convention"] = mRow["convention"].as!string;
 	}
 	return jvConf;
 }

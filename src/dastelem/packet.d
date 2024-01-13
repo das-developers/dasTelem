@@ -24,6 +24,15 @@ import das2.time:     DasTime;
 alias BE = Endian.bigEndian;
 alias LE = Endian.littleEndian;
 
+// TODO: Use the -J (string import) option to read these in at compile
+//       time after reading the DB.
+
+//enum size_t MAX_PKT_SZ = 8192; // Needs to be large enough to hold the biggest
+//                               // segmented packet. 
+
+enum size_t MAX_USEG_SZ = 32768; // Needs to be large enough to hold a the biggest
+                                 // unsegmented packet.
+
 /+ Translate a slice of a $(D ubyte)s into a binary value
  +
  + Params:
@@ -36,13 +45,81 @@ auto readAs(T, Endian endianness = Endian.bigEndian, R)(R slice)
 	return slice.read!(T, endianness);
 }
 
+/* ************************************************************************ */
+/* Duck Type iterface used for higher level code */
+
 /++ Expectations on input L0Pkt elements +/
 enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
-	hasMember!(T, "header")&&hasMember!(T, "data")&&hasMember!(T, "sclk")&&
-	hasMember!(T, "modelName")&&hasMember!(T, "segmented")&&
+	hasMember!(T, "maxBytes")&&hasMember!(T, "header")&&
+	hasMember!(T, "data")&&hasMember!(T, "sclk")&&hasMember!(T, "modelName")&&
+	hasMember!(T, "segState")&&hasMember!(T, "segNone")&&
 	hasMember!(T, "segFirst")&&hasMember!(T, "segCont")&&hasMember!(T, "segLast")&&
 	hasMember!(T, "expectCkSum")&&hasMember!(T, "checkSum")&&hasMember!(T, "hasTt2k")&&
-	hasMember!(T, "ttScet")&&hasMember!(T, "utc");
+	hasMember!(T, "valid")&&hasMember!(T, "ttScet")&&hasMember!(T, "utc");
+
+
+/* ************************************************************************ */
+/* Level 0 input and output atomic data units (packets) */
+
+enum NOT_SEGMENTED = -1;  // Used for unsegmented data, same as .segNone()
+                          // BUT stored in the DB instead of the packet data
+
+/+ A level 0 packet along with minor output metadata +/
+struct L0Pkt(size_t max_pkt_sz = MAX_USEG_SZ)
+{
+	long     ttCal;     // The calibrated time, may differ from packet time
+	short    segno;     // The segment number, must subtract from ttCal *if* > 0
+	                    // Unsegmented data has a segno of NOT_SEGMENTED (-1)
+	char[3]  mtok;      // Taken from the table name
+	ubyte    mid;       // Model ID to write into packet on copy out *if* desired
+	int      crc;       // -1 if no CRC, positive or zero otherwise
+	int      origBytes; // If the packet has been decompressed
+	CcsdsPkt!max_pkt_sz pkt;   // The bytes you came here for
+
+	// Get the ID
+	@property int id(){ return pkt.id;}
+
+	// Get buffer limits
+	@property size_t maxBytes(){ return max_pkt_sz;}
+
+	// Get bulk bytes
+	@property ubyte[] bytes(){  return pkt.bytes(); }
+	@property ubyte[] header(){ return pkt.data[0 .. pkt.hdrLen()]; }
+	@property ubyte[] data(){   return pkt.data[pkt.hdrLen() .. pkt.valid()]; }
+	
+	// Set the number of valid bytes in the backing buffer
+	@property size_t valid(){   return pkt.valid; }
+	@property void valid(size_t uVal){ pkt.valid(uVal); }
+
+
+	// 0-space properties added for compatability with automatic instrument
+	// data converters
+	@property string sclk(){      return format!"%d:%06d"(pkt.unixTime, pkt.microSec);}
+	@property string modelName(){ return cast(string)mtok; }
+	@property string instName(){  return "unk"; }
+
+	// Segmentation questions, follows CCSDS
+	@property bool segNone(){  return pkt.group == SegState.None; }
+	@property bool segFirst(){ return pkt.group == SegState.First;}
+	@property bool segCont(){  return pkt.group == SegState.Cont; }
+	@property bool segLast(){  return pkt.group == SegState.Last; }
+	void segState(SegState ss){ pkt.group = ss; }
+
+	// Checking packet contents
+	@property int expectCkSum(){return crc; }
+	int checkSum(){ return 0; }
+
+	// Converting to UTC?
+	@property bool hasTt2k(){ return true; }
+	@property long ttScet(){  return segno > 0 ? ttCal - segno : ttCal; }
+
+	// Converting to UTC, expected to be expensive, only used if hasTt2k is false
+	string utc(){
+		DasTime dt = UNIT_TT2000.toTime(ttCal);
+		return dt.isoc(6);
+	}
+}
+
 
 /* ************************************************************************ */
 
@@ -58,7 +135,7 @@ struct PktInfo(R)
 	int _count;
 	string[ushort] _models;
 	size_t _prnBytes; // number of data bytes to display
-	char[MAX_PKT_SZ*3] _hex; // decoding for hex values
+	char[MAX_USEG_SZ*3] _hex; // decoding for hex values
 
 	string _chars = "0123456789ABCDEF";
 
@@ -154,8 +231,6 @@ PktInfo!R pktInfo(R)(R packets, string[ushort] models, size_t prn_data = 0){
 }
 
 /* ************************************************************************ */
-
-enum size_t MAX_PKT_SZ = 8192;
 
 /+ Amount added to GSEOS packets with times less then 2010-01-01T00:00:00 UTC +/
 enum int GSEOS_OFFSET = 1262304000;
@@ -303,8 +378,10 @@ enum SegState:ubyte {Cont = 0, First = 1, Last = 2, None = 3};
  + 12-13          |    Micro Secs |0 0| model |SC |
  +                +---------------+---------------+
  +/
-struct CcsdsPkt {
-	ubyte[MAX_PKT_SZ] data; // All data are big endian!
+struct CcsdsPkt(size_t max_pkt_sz = MAX_USEG_SZ) 
+	if(max_pkt_sz < (65536+8))
+{
+	ubyte[max_pkt_sz] data;
 	
 	/+ Get the number of bytes in the CCSDS primary + secondary headers.
 	 + This is a fixed value for the mission
@@ -325,8 +402,8 @@ struct CcsdsPkt {
 	/+ Change the valid length of the packet.  Be VERY careful with this one +/
 	@property void valid(size_t uNew)
 	{
-		enforce(uNew <= MAX_PKT_SZ, format!"MAX Packet length is %d, received %d"(
-			MAX_PKT_SZ, uNew
+		enforce(uNew <= MAX_USEG_SZ, format!"MAX Packet length is %d, received %d"(
+			MAX_USEG_SZ, uNew
 		));
 		enforce(uNew > 15, format!"MAX Packet length is 15 bytes, received %d"(
 			uNew
@@ -351,11 +428,22 @@ struct CcsdsPkt {
 	@property SegState group(){
 		ubyte ub = ((data[2] >> 6) & 0x3);
 		return cast(SegState)ub;  // Make sure SegState uses ubyte storage
-		switch(ub){
+		/*switch(ub){
 			case 0: return SegState.Cont; 
 			case 1: return SegState.First;
 			case 2: return SegState.Last;
 			default: return SegState.None;
+		}
+		*/
+	}
+
+	@property void group(SegState ss){
+		data[2] &= 0x3F; // Remove the grouping flags
+		switch(ss){               // Or in the new group flag
+		case SegState.First: data[2] |= 0x40; break;  // 0100 0000
+		case SegState.Last:  data[2] |= 0x80; break;  // 1000 0000
+		case SegState.None:  data[2] |= 0xC0; break;  // 1100 0000
+		default: break;                               // 0000 0000
 		}
 	}
 
@@ -422,53 +510,3 @@ struct CcsdsPkt {
 	}
 }
 
-/* ************************************************************************ */
-/* Level 0 input and output atomic data units (packets) */
-
-enum NOT_SEGMENTED = -1;  // Used for unsegmented data
-
-/+ A level 0 packet along with minor output metadata +/
-struct L0Pkt{
-	long     ttCal;     // The calibrated time, may differ from packet time
-	short    segno;     // The segment number, must subtract from ttCal *if* > 0
-	                    // Unsegmented data has a segno of NOT_SEGMENTED (-1)
-	char[3]  mtok;      // Taken from the table name
-	ubyte    mid;       // Model ID to write into packet on copy out *if* desired
-	int      crc;       // -1 if no CRC, positive or zero otherwise
-	int      origBytes; // If the packet has been decompressed
-	CcsdsPkt pkt;       // The bytes you came here for
-
-	// Get the ID
-	@property int id(){ return pkt.id;}
-
-	// Get bulk bytes
-	@property ubyte[] bytes(){ return pkt.bytes(); }
-	@property ubyte[] header(){ return pkt.data[0 .. pkt.hdrLen()]; }
-	@property ubyte[] data(){ return pkt.data[pkt.hdrLen() .. pkt.valid()]; }
-
-	// 0-space properties added for compatability with automatic instrument
-	// data converters
-	@property string sclk(){ return format!"%d:%06d"(pkt.unixTime, pkt.microSec);}
-	@property string modelName(){ return cast(string)mtok; }
-	@property string instName(){ return "unk"; }
-
-	// Segmentation questions, follows CCSDS
-	@property bool segmented(){  return segno != NOT_SEGMENTED; }
-	@property bool segFirst(){ return pkt.group == SegState.First;}
-	@property bool segCont(){  return pkt.group == SegState.Cont;}
-	@property bool segLast(){  return pkt.group == SegState.Last;}
-
-	// Checking packet contents
-	@property int expectCkSum(){return crc; }
-	int checkSum(){ return 0; }
-
-	// Converting to UTC?
-	@property bool hasTt2k(){ return true; }
-	@property long ttScet(){ return segno > 0 ? ttCal - segno : ttCal; }
-
-	// Converting to UTC, expected to be expensive, only used if hasTt2k is false
-	string utc(){
-		DasTime dt = UNIT_TT2000.toTime(ttCal);
-		return dt.isoc(6);
-	}
-}

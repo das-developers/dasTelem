@@ -353,7 +353,7 @@ struct Lv0DbReader
 	Connection _cConn;  // connection is a class, uses reference semantics
 	
 	bool   _empty;
-	L0Pkt  _row;        // The current output row, model is fixed
+	L0Pkt!()  _row;        // The current output row, model is fixed
 	bool   _realTime;
 	bool   _monotonic;  // Skip packets that aren't increasing in time
 	long   _ttHighest;  // The highest time that has been returned
@@ -537,7 +537,7 @@ struct Lv0DbReader
 		if(!_empty) popFront();
 	}
 
-	@property ref L0Pkt front() return { return _row;}
+	@property ref L0Pkt!() front() return { return _row;}
 
 	@property bool empty(){return _empty;}
 

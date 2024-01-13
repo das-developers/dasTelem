@@ -204,11 +204,14 @@ Plugin[] loadPlugins(JsonValue jvConf)
 /* ************************************************************************ */
 
 struct PlugDecomp(R)
-	if(isInputRange!R && is(ElementType!R == L0Pkt) )
+	if(isInputRange!R && isUsableL0Pkt!(ElementType!R) )
 {
+
+	alias L0PKT = ElementType!R;
+
 	R         _packets;            // The upstream range
 	bool      _empty;
-	L0Pkt     _dcmpRow;	
+	L0PKT     _dcmpRow;	
 	Plugin[]  _plugins;             // The plugins that are loaded
 	
 	this(R packets, Plugin[] pPlugins){
@@ -217,7 +220,7 @@ struct PlugDecomp(R)
 		_setFront();
 	}
 
-	@property ref L0Pkt front() return { return _dcmpRow; }
+	@property ref L0PKT front() return { return _dcmpRow; }
 
 	@property bool empty(){ return _empty; }
 

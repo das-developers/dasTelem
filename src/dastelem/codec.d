@@ -153,7 +153,7 @@ private:
 					continue OUTER;
 				}
 
-				// Parse channel data from set of segmented packets
+				// Parse channel data from a set of segmented packets
 				bool bRead = false;
 				foreach(ref codec; _dsCodecs){
 					if(codec.readPkts(_segSet[nL0Id][0 .. _packets.front.segno + 1]))
@@ -381,6 +381,7 @@ private:
 	/++ Read from set of segmented level0 packets +/
 	public bool readPkts(L0PKT[] segSet)
 	{
+		
 		throw new Exception("Extracting data from segmented packet sets is not yet implemented");
 	}
 

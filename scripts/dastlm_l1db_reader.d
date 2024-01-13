@@ -47,9 +47,10 @@ import das2.units:    UNIT_TT2000;
 import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, lv0DbReader, 
                        checkModel, isInstrument, lv1ToLv0ByInst, setsByInst;
                        
-import dastelem.config: decompConfig, codecConfig;
+import dastelem.config: decompConfig, unsegConfig, codecConfig;
 import dastelem.codec:  streamCodec;
 import dastelem.decomp: Plugin, plugDecomp, loadPlugins, decompProps;
+import dastelem.unseg:  unsegment;
 
 alias JsonValue = JSONValue;
 private alias parseJson = parseJSON; 
@@ -333,8 +334,10 @@ int main(string[] argv){
 		conn, sInst, cast(string)(aModel[]), pL0Ids, pSets, pParams, bQuicklook
 	);
 
-	// Also get a the L0+ configuration mostly for decompression
+	// Also get a the L0+ configurations for decompression and unsegmentation
 	JsonValue jvDcmpConf = decompConfig(conn, pL0Ids);
+	JsonValue jvUsegConf = unsegConfig(conn, pL0Ids);
+
 
 	if(jvChanConf.isNull){
 		if(bPrnConf)
@@ -366,6 +369,7 @@ int main(string[] argv){
 	try{
 		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
 			.plugDecomp(plugins)
+			.unsegment(jvUsegConf)
 			.streamCodec!(DASVER)(jvChanConf, bQuicklook, decompProps(), bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)

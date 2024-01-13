@@ -6,7 +6,7 @@
    dependency "dastelem" version="*" path="../"
    subConfiguration "das2" "spice"
    subConfiguration "dpq2" "static"
-   dflags `-defaultlib=libphobos2.so`   
+   dflags `-defaultlib=libphobos2.so`
 +/
 
 import core.stdc.stdlib: exit;
@@ -28,8 +28,9 @@ import das2.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
 
 import dastelem.packet;
 import dastelem.dbase;
+import dastelem.config: decompConfig, unsegConfig;
 import dastelem.decomp: Plugin, plugDecomp, loadPlugins;
-import dastelem.config: decompConfig;
+import dastelem.unseg:  unsegment;
 
 private alias JsonValue = JSONValue;  // Just a style thing
 
@@ -44,6 +45,7 @@ int main(string[] pArgs){
 	bool bListModels = false;
 	bool bDcmp = false;
 	bool bPrnConf = false;
+	bool bUnseg = false;
 
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
@@ -99,6 +101,10 @@ int main(string[] pArgs){
 		"expand|E",
 		"If a compressed packet is encountered and a decompression plugin
 		is provided for it, attempt to decompress the packet.", &bDcmp,
+
+		"combine|C",
+		"Accumulate sets of segmented packets into single larger packets prior
+		to writing them to standard output.", &bUnseg,
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
@@ -166,7 +172,7 @@ int main(string[] pArgs){
 	int nRet = 0;
 	
 	infof("Connecting to %s", sDbConn);
-	JsonValue jvDcmpConf;
+	JsonValue jvDcmpConf, jvUsegConf;
 	try{
 		Connection conn = new Connection(sDbConn);
 		scope(exit) destroy(conn);
@@ -209,6 +215,7 @@ int main(string[] pArgs){
 			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd));
 
 			jvDcmpConf = decompConfig(conn, pL0Ids);
+			jvUsegConf = unsegConfig(conn, pL0Ids);
 		}
 		catch(Exception ex){
 			errorf(ex.toString());
@@ -237,17 +244,36 @@ int main(string[] pArgs){
 
 		try{
 			if(bDcmp){
-				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
-					.tee!(_ => uPktsIn++)
-					.plugDecomp(plugins)
-					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
-					.copy(stdout.lockingBinaryWriter());
+				if(bUnseg){
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+						.tee!(_ => uPktsIn++)
+						.plugDecomp(plugins)
+						.unsegment(jvUsegConf)
+						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+						.copy(stdout.lockingBinaryWriter());
+				}
+				else{
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+						.tee!(_ => uPktsIn++)
+						.plugDecomp(plugins)
+						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+						.copy(stdout.lockingBinaryWriter());
+				}
 			}
 			else{
-				lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
-					.tee!(_ => uPktsIn++)
-					.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
-					.copy(stdout.lockingBinaryWriter());
+				if(bUnseg){
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+						.tee!(_ => uPktsIn++)
+						.unsegment(jvUsegConf)
+						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+						.copy(stdout.lockingBinaryWriter());
+				}
+				else{
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+						.tee!(_ => uPktsIn++)
+						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
+						.copy(stdout.lockingBinaryWriter());
+				}
 			}
 		}
 		catch(Exception ex){

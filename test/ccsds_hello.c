@@ -49,7 +49,7 @@ int8_t configure(
 ){
 	// Ignoring any inputs from pProps and nProps.
 
-	propFunc("decompressor","string","null_ccsds_decomp");
+	propFunc("decompressor","string","ccsds_hello");
 	logFunc(LOG_INFO, __FILE__, __LINE__, "null_ccsds_decomp loaded");
 	return 1;
 }
