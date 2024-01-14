@@ -15,7 +15,7 @@ import std.algorithm: canFind, copy, map;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
-import std.json:      JSONValue;
+import std.json:      JSONValue, parseJSON;
 import std.process:   environment;
 import std.range:     tee;
 import std.stdio:     stdout, writeln;
@@ -33,6 +33,7 @@ import dastelem.decomp: Plugin, plugDecomp, loadPlugins;
 import dastelem.unseg:  unsegment;
 
 private alias JsonValue = JSONValue;  // Just a style thing
+private alias parseJson = parseJSON; 
 
 /* ************************************************************************ */
 
@@ -168,7 +169,7 @@ int main(string[] pArgs){
 
 	string[] pStreams;
 	ushort[] pL0Ids;
-	size_t uPktsIn = 0;
+	size_t uPktsIn = 0, uPktsOut = 0;
 	int nRet = 0;
 	
 	infof("Connecting to %s", sDbConn);
@@ -224,13 +225,11 @@ int main(string[] pArgs){
 
 		// Just print config and bail
 		if(bPrnConf){
-			if(jvDcmpConf.isNull)
-				infof(format!"Decompression not needed for packet IDs: %s"(
-					pL0Ids.map!(n => format!"x%03x"(n)).join(", ")
-				));
-			else
-				stdout.write(jvDcmpConf.toPrettyString());
-			
+			JsonValue jv = parseJson(`{}`);
+			jv["decomp"] = jvDcmpConf;
+			jv["unseg"] = jvUsegConf;
+			stdout.write(jv.toPrettyString());
+			stdout.write("\n");
 			return 0;
 		}
 	
@@ -249,6 +248,7 @@ int main(string[] pArgs){
 						.tee!(_ => uPktsIn++)
 						.plugDecomp(plugins)
 						.unsegment(jvUsegConf)
+						.tee!(_ => uPktsOut++)
 						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 						.copy(stdout.lockingBinaryWriter());
 				}
@@ -256,6 +256,7 @@ int main(string[] pArgs){
 					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 						.tee!(_ => uPktsIn++)
 						.plugDecomp(plugins)
+						.tee!(_ => uPktsOut++)
 						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 						.copy(stdout.lockingBinaryWriter());
 				}
@@ -265,12 +266,13 @@ int main(string[] pArgs){
 					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
 						.tee!(_ => uPktsIn++)
 						.unsegment(jvUsegConf)
+						.tee!(_ => uPktsOut++)
 						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 						.copy(stdout.lockingBinaryWriter());
 				}
 				else{
 					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
-						.tee!(_ => uPktsIn++)
+						.tee!((_){uPktsIn++; uPktsOut++;})
 						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 						.copy(stdout.lockingBinaryWriter());
 				}
@@ -288,7 +290,7 @@ int main(string[] pArgs){
 		infof("Try changing your connection settings and check the pg_hba.conf file.");
 	} 
 
-	infof("%d CCSDS packets output", uPktsIn);
+	infof("%d packets in, %d packets out", uPktsIn, uPktsOut);
 	return 0;
 }
 

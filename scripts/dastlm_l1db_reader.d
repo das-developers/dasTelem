@@ -356,6 +356,7 @@ int main(string[] argv){
 		JsonValue jv = parseJson(`{}`);
 		jv["codec"] = jvChanConf;
 		jv["decomp"] = jvDcmpConf;
+		jv["unseg"] = jvUsegConf;
 		stdout.write(jv.toPrettyString());
 		stdout.write("\n");
 		return 0;

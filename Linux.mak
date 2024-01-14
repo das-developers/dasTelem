@@ -12,7 +12,7 @@ BINS=dastlm_l0db_meta dastlm_l0db_reader dastlm_l1db_reader dastlm_l1db_reader2 
 
 # What it depends on ####################################################### #
 LIB_SRC=calib.d codec.d config.d dbase.d decode.d decomp.d dtypes.d encode.d \
- item.d package.d packet.d
+ item.d packet.d
 LIB_SRC_FILES=$(patsubst %, src/dastelem/%, $(LIB_SRC))
 
 # What I'm loading ######################################################### #

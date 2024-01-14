@@ -49,13 +49,13 @@ auto readAs(T, Endian endianness = Endian.bigEndian, R)(R slice)
 /* Duck Type iterface used for higher level code */
 
 /++ Expectations on input L0Pkt elements +/
-enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"bytes")&&
-	hasMember!(T, "maxBytes")&&hasMember!(T, "header")&&
-	hasMember!(T, "data")&&hasMember!(T, "sclk")&&hasMember!(T, "modelName")&&
-	hasMember!(T, "segState")&&hasMember!(T, "segNone")&&
+enum isUsableL0Pkt(T) = hasMember!(T, "id")&&hasMember!(T,"buffer")&&
+	hasMember!(T, "valid")&&hasMember!(T,"bytes")&&hasMember!(T, "maxBytes")&&
+	hasMember!(T, "header")&&hasMember!(T, "data")&&hasMember!(T, "sclk")&&
+	hasMember!(T, "modelName")&&hasMember!(T, "segState")&&hasMember!(T, "segNone")&&
 	hasMember!(T, "segFirst")&&hasMember!(T, "segCont")&&hasMember!(T, "segLast")&&
 	hasMember!(T, "expectCkSum")&&hasMember!(T, "checkSum")&&hasMember!(T, "hasTt2k")&&
-	hasMember!(T, "valid")&&hasMember!(T, "ttScet")&&hasMember!(T, "utc");
+	hasMember!(T, "ttScet")&&hasMember!(T, "utc");
 
 
 /* ************************************************************************ */
@@ -78,6 +78,9 @@ struct L0Pkt(size_t max_pkt_sz = MAX_USEG_SZ)
 
 	// Get the ID
 	@property int id(){ return pkt.id;}
+
+	// Get the backing buffer
+	@property ubyte[] buffer(){ return pkt.data[]; }
 
 	// Get buffer limits
 	@property size_t maxBytes(){ return max_pkt_sz;}
@@ -382,7 +385,7 @@ struct CcsdsPkt(size_t max_pkt_sz = MAX_USEG_SZ)
 	if(max_pkt_sz < (65536+8))
 {
 	ubyte[max_pkt_sz] data;
-	
+
 	/+ Get the number of bytes in the CCSDS primary + secondary headers.
 	 + This is a fixed value for the mission
 	 +/
@@ -395,9 +398,17 @@ struct CcsdsPkt(size_t max_pkt_sz = MAX_USEG_SZ)
 	 +/
 	@property size_t valid(){
 		ushort us = data[4..6].readAs!(ushort, BE);
+
+		// assume that no reasonable CCSDS packet has only 1 payload byte.
+		// return 0 if it there's just nothing here.  Where this could fail
+		// would be a function that sets the header and then sets the data
+		// using .valid() to see where to write the 1st block of data.
+		
+		if(us == 0) return 0;
+
 		return us + 7;  // by CCSDS rules, packets must have 1 data byte and the
 		                // first 6 are manditory.  So the length count is always
-	}                  // 7 too short.
+	}                   // 7 too short.
 
 	/+ Change the valid length of the packet.  Be VERY careful with this one +/
 	@property void valid(size_t uNew)
@@ -405,9 +416,8 @@ struct CcsdsPkt(size_t max_pkt_sz = MAX_USEG_SZ)
 		enforce(uNew <= MAX_USEG_SZ, format!"MAX Packet length is %d, received %d"(
 			MAX_USEG_SZ, uNew
 		));
-		enforce(uNew > 15, format!"MAX Packet length is 15 bytes, received %d"(
-			uNew
-		));
+		
+		if(uNew < 7) uNew = 7;
 
 		ushort us = to!ushort(uNew - 7);
 		data[4] = (us >> 8) & 0xFF;

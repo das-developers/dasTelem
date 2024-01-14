@@ -14,7 +14,7 @@ import std.string:    toLower;
 
 import das2.log:      errorf, warnf;
 
-import dastelem.packet: isUsableL0Pkt, SegState;
+import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.dtypes: jval;
 
 private alias JsonValue = JSONValue;  // The caps bug me
@@ -71,8 +71,13 @@ struct CcsdsSegSet(L0PKT)
 			enforce(segPkt.segno == 0, "Logic error, first pkt in seg set is not at index 0");
 
 			// copy in all the bytes for the new packet, even the header			
-			_bigPkt.bytes[0..segPkt.bytes.length] = segPkt.bytes;
+			_bigPkt.buffer[0..segPkt.bytes.length] = segPkt.bytes;
 			_bigPkt.segState(SegState.None);
+			_bigPkt.ttCal = segPkt.ttCal;
+			_bigPkt.segno = NOT_SEGMENTED;
+			_bigPkt.mtok  = segPkt.mtok;
+			_bigPkt.crc   = 0; // Recalculate at end
+			_bigPkt.origBytes = segPkt.origBytes;
 			_lastSegIdx = 0;
 			return false;   // Not a complete set
 		}
@@ -101,11 +106,15 @@ struct CcsdsSegSet(L0PKT)
 		_bigPkt.valid(_bigPkt.valid + segPkt.data.length);  
 		
 		// Copy in payload bytes from the new packet	(not the header)
-		_bigPkt.bytes[uOldLen .. uOldLen + segPkt.data.length] = segPkt.data;
+		_bigPkt.buffer[uOldLen .. uOldLen + segPkt.data.length] = segPkt.data;
 		
 		_lastSegIdx = segPkt.segno;
-		_ready = true;
-		return (segPkt.segLast); // if last segment, we're ready
+		_ready = segPkt.segLast;
+
+		if(segPkt.origBytes != 0) 
+			_bigPkt.origBytes += (segPkt.origBytes - segPkt.header.length);
+
+		return _ready; // if last segment, we're ready
 
 	FAIL:  // If triggered, empty all packet data, so don't call this for a segno = 0 packet
 		_bigPkt.valid(0);
@@ -122,7 +131,6 @@ struct Unsegmentor(R)
 	alias L0PKT = ElementType!R;
 
 	R         _packets;            // The upstream range
-	bool      _empty;
 	CcsdsSegSet!(L0PKT)[ushort] _mSegSet;
 	int       _dropped;
 
@@ -143,17 +151,19 @@ struct Unsegmentor(R)
 			ushort uPktId = to!ushort(sPktId[1..$], 16);
 
 			bool bMissing = false;
-			foreach(sKey; ["convention","segments","max_bytes_ea"]){
-				errorf(format!"Dropping packet type %s, '%s' missing from config"(sPktId, sKey));
-				bMissing = true;
-				break;
+			foreach(sKey; ["base","segments","max_bytes_ea"]){
+				if(!(sKey in jvConf[sPktId].object)){
+					errorf(format!"Dropping packet type %s, '%s' missing from config"(sPktId, sKey));
+					bMissing = true;
+					break;
+				}
 			}
 			if(bMissing)
 				continue;
 
-			if(jvConf[sPktId]["convention"].str.toLower() != "ccsds"){
+			if(jvConf[sPktId]["base"].str.toLower() != "ccsds"){
 				errorf(format!"Segmentation convention type %s is not yet supported"(
-					jvConf[sPktId]["convention"].str
+					jvConf[sPktId]["base"].str
 				));
 				continue;
 			}
@@ -195,11 +205,14 @@ struct Unsegmentor(R)
 
 			_mSegSet[uPktId] = CcsdsSegSet!(L0PKT)();  // Okay looks good, save it
 		}
+
+		// Examine front, if it's a segment set, then try and build it.
+		_accumulate();
 	}
 
 	@property bool empty(){
 		if(_emitt)
-			return _mSegSet[_emitt].ready();
+			return !(_mSegSet[_emitt].ready());
 		else
 			return _packets.empty();
 	}
@@ -216,37 +229,47 @@ struct Unsegmentor(R)
 			return _packets.front;
 	}
 
+	// We always advance the upstream range when called.  Sometimes we
+	// advance it more then once to un-segment a set.
 	void popFront(){
-		if(_emitt){                        // Clear the big-packet if any
+		_packets.popFront();
+		_accumulate();
+	}
+
+	void _accumulate(){
+		if(_emitt != 0){                   // Clear the big-packet if any
 			_mSegSet[_emitt].clear();
 			_emitt = 0;
 		}
 
 		// Start accumulating a big packet.  If you get everything for any
 		// one set, then set _emitt to non-zero.  If you get a non-segmented
-		// packet in between send that right away.
+		// packet in between, leave _emitt as zero and stop pop-ing the 
+		// upstream range.
 		while(true){
 
 			if(_packets.empty)              // Can't keep going
 				return;
 
-			if(!_packets.front.segNone)   // Next packet can go as-is, since
-				return;                      // _emitt == 0, this will be read
+			if(_packets.front.segNone)     // current packet can go as-is, since
+				return;                     // _emitt == 0, this will be read
 
 			ushort uPktId = to!ushort(_packets.front.id);
 
-			if(!(uPktId in _mSegSet)){
-				_packets.popFront();
+			if(!(uPktId in _mSegSet)){     // if encountered a segmented packet that
+				_packets.popFront();        // I can't unsegment, skip it.
 				_dropped += 1;
 				continue;
 			}
 
-			if(_mSegSet[uPktId].addPkt(_packets.front)){  // Return true if complete
-				_emitt = uPktId;
+			if(_mSegSet[uPktId].addPkt(_packets.front)){  // Returns true if complete
+				_emitt = uPktId;        // setting emitt to non-zero for bigPkt output
 				return;
 			}
 
-			// New packet was a segment, but didn't complete a set, go-round again
+			// else, new packet was a segment, but didn't complete a set try to
+			// get more...
+			_packets.popFront();
 		}
 	}
 }

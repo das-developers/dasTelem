@@ -772,8 +772,15 @@ JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id)
 
 JsonValue unsegConfig(ref Connection pConn, const(ushort[]) pL0Id)
 {
-	string sQuery = "select l0id, segments from packet_t where segments = 0 or segments > 1 "~
-		"and l0id in ("~ pL0Id.map!(n => to!string(n)).join(", ") ~")";
+	string sQuery = 
+"select\n"~
+"   convention, base, l0id, segments, max_bytes\n"~
+"from\n"~
+"   packet_t left join header_t using (convention)\n"~
+"where\n"~
+"   segments = 0 or segments > 1 and l0id in (\n"~
+"      " ~ pL0Id.map!(n => to!string(n)).join(", ") ~ "\n"~
+");";
 
 	QueryParams p;
 	p.sqlCommand = sQuery;
@@ -787,6 +794,7 @@ JsonValue unsegConfig(ref Connection pConn, const(ushort[]) pL0Id)
 		jvConf[sPktId]["segments"] = mRow["segments"].as!short;
 		jvConf[sPktId]["max_bytes_ea"] = mRow["max_bytes"].as!int;
 		jvConf[sPktId]["convention"] = mRow["convention"].as!string;
+		jvConf[sPktId]["base"] = mRow["base"].as!string;
 	}
 	return jvConf;
 }
