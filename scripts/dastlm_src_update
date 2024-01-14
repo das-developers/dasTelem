@@ -163,7 +163,8 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 					"title": "Maximum Time Value to stream"
 				},
 				"read.apid":{ "type":"enum", "required":False, "enum": lApids},
-				"dcmp.enable":{ "type":"boolean","required":False}
+				"dcmp.enable":{ "type":"boolean","required":False},
+				"useg.enable":{ "type":"boolean","required":False}
 			}
 		},
 	
@@ -200,6 +201,12 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 						"label":"Decompress", "title":"Expand any compressed packets encountered",
 						"type":"boolean", "value":False, "set":{
 							"value":True, "param":"dcmp.enable", "pval":"on"
+						}
+					},
+					"unsegment":{
+						"label":"Unsegment", "title":"Combine any segmented packets encountered",
+						"type":"boolean", "value":False, "set":{
+							"value":True, "param":"useg.enable", "pval":"on"	
 						}
 					}
 				}
@@ -370,7 +377,8 @@ def getInternalL0(dRep):
 			"baseName": [
 				{"function": "echo",      "args": [sPrefix, "#[read.apid#@_#all_]"]},
 				{"function": "isorange",  "args": ["#[read.time.min]","#[read.time.max]"]},
-				{"function": "echo",      "args": ["#[dcmp.enable#_dcmp#]"]}
+				{"function": "echo",      "args": ["#[dcmp.enable#_dcmp#]"]},
+				{"function": "echo",      "args": ["#[useg.enable#_useg#]"]}
 			]
 		},
 
@@ -380,7 +388,7 @@ def getInternalL0(dRep):
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
 					"%(invoke)s dastlm_l0db_reader #[read.apid#-I @#] "%dRep,
-					"#[dcmp.enable#-E #]",
+					"#[dcmp.enable#-E #] #[useg.enable#-C#]",
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
