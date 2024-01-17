@@ -282,7 +282,7 @@ public:
 			if(_encLenOut < 5){
 				float[3] aFloat;
 				foreach(i; 0..input.components)
-					aFloat = cast(float) aDouble[i];
+					aFloat[i] = cast(float) aDouble[i];
 				output = aFloat[0..input.components];
 			}
 			else{
