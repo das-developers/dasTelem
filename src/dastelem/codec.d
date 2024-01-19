@@ -819,8 +819,15 @@ else{
 
 				// See if there is a calibration for this variable
 				JsonValue jvCal;
-				if(bCalib && ("cals" in jvParam) && ("center" in jvParam["cals"]))
+				if(bCalib && ("cals" in jvParam) && ("center" in jvParam["cals"])){
 					jvCal = jvParam["cals"]["center"];
+
+					// Hack in the calibration units for the label.  This is a bad
+					// idea, as display tools should handle this, but since it's legacy
+					// das2 stuff go ahead.  Those tools are unlikely to be updated
+					if("units" in jvCal)
+						_propUnitsToLbl(jvParam, "label", jvCal["units"].str);
+				}
 				
 				Encoding encCent;
 				if(jvCal.isNull())
@@ -1180,6 +1187,23 @@ string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
 		return format!"%s<properties\n%s  %s\n%s/>\n"(
 			sIndent, sIndent, rStrings.join(format!"\n%s  "(sIndent)), sIndent
 		);
+}
+
+void _propUnitsToLbl(ref JsonValue jvParam, string sName, string sUnits)
+{
+	if("properties" in jvParam){
+		foreach(ref jvProp; jvParam["properties"].array){
+			if(jvProp["name"].str == sName){
+				jvProp["value"] = format!"%s (%s)"(jvProp["value"].str, sUnits);
+			}
+			break;
+		}
+	}
+	else{
+		jvParam["properties"] = parseJson(
+			format!`[{"name":"label","value":"%s"}]`(sUnits)
+		);
+	}
 }
 
 string _shape(ref JsonValue jvShape){
