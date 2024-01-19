@@ -579,7 +579,7 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
 					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
 				},
-				"label": "Most Recent Day"
+				"label": "Most Recent 10 minutes"
 			}],
 	
 			"formats": {
@@ -895,7 +895,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 					"coords/time/props/min": dRep['exBeg'], # <-- Fill here
 					"coords/time/props/max": dRep['exEnd'], # <-- Fill here
 				},
-				"label": "Most Recent Day"
+				"label": "Most Recent 10 minutes"
 			}],
 	
 			"formats": {
@@ -1129,6 +1129,26 @@ def utcBounds(tRng):
 
 # ########################################################################## #
 
+def utcMinuteBounds(tRng):
+	"""Get enclosing boundaries of a TT2000 time range to the UTC minute,
+	return as strings
+	"""
+	nBeg = tRng[0]
+	nEnd = tRng[1]
+	dtBeg = das2.DasTime((nBeg//(1000000000*60))*1000000000*60, 'TT2000')
+	dtEnd = das2.DasTime(((nEnd//(1000000000*60))+1)*1000000000*60, 'TT2000')	
+
+	sBeg = "%04d-%02d-%02dT%02d:%02d"%(
+		dtBeg.year(), dtBeg.month(), dtBeg.dom(), dtBeg.hour(), dtBeg.minute()
+	)
+	sEnd = "%04d-%02d-%02dT%02d:%02d"%(
+		dtEnd.year(), dtEnd.month(), dtEnd.dom(), dtEnd.hour(), dtEnd.minute()
+	)
+
+	return (sBeg, sEnd)	
+
+# ########################################################################## #
+
 def writeFile(sPath, sOutput):
 	pout("INFO: Writing %s"%sPath)
 	sDir = dname(sPath)
@@ -1242,8 +1262,8 @@ def maxRange(dRanges):
 	return lRng
 
 def addQueryRange(lValid, dRep):
-	lValidBnds = utcBounds(lValid)
-	lExampleBnds = utcBounds( (lValid[1], lValid[1]) )
+	lValidBnds = utcMinuteBounds(lValid)
+	lExampleBnds = utcMinuteBounds( (lValid[1]-(600*1000000000), lValid[1]) )
 
 	dRep['validBeg'] = lValidBnds[0]
 	dRep['validEnd'] = lValidBnds[1]
