@@ -388,7 +388,7 @@ int main(string[] argv){
 	// a notification that here are new data, read as many as we can.  Again
 	// recording the high-water mark.
 
-	if(uPktsOut == 0)
+	if(uPktsOut < 2)
 		writeException!DASVER(
 			StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd)
 		);

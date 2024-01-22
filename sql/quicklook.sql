@@ -1,6 +1,32 @@
 -- Quicklook calibration
 
 drop table if exists cal_t;
+drop table if exists cprop_t;
+
+-- ------------------------------------------------------------------------- --
+
+create table cprop_t (
+	instrument varchar(5) not null,
+	model varchar(3),  -- if null, applies to all models
+	dataset varchar(16) not null,
+	param varchar(32) not null,
+
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+	pval text not null,
+	punits text not null default '',
+
+	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param) 
+		on delete no action on update cascade,
+
+	foreign key (instrument, model) references model_t (instrument, model),
+
+	unique(instrument, model, dataset, param)
+);
+
+comment on table cprop_t is
+'Properties to attached to calibrated parameters on stream out.';
 
 -- ------------------------------------------------------------------------- --
 

@@ -22,6 +22,7 @@
 -- telemetry data tables!!
 
 drop table if exists cal_t;
+drop table if exists cprop_t;
 
 drop table if exists subcom_t;
 drop table if exists chan_t;
