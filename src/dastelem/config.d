@@ -56,7 +56,7 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 			if(sTmp.length > 0)
 				mProp[sCol[1..$]] = sTmp;
 			break;
-		default:  enforce(false, "Inrecognized DB Schema change"); break;
+		default:  enforce(false, "Unrecognized DB Schema change"); break;
 		}
 	}
 	return JsonValue(mProp);
@@ -578,6 +578,34 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(!bCalib)
 		return jvConf;
 
+	// If there's calibration specific properties, add them.  These are
+	// properties that only apply to the data if they are calibrated
+	sQuery = format!(
+		"select model, dataset, param, pname, ptype, pval, punits from "~
+		"cprop_t where instrument = '%s'")(sINST);
+	if(sModel.length > 0)
+		sQuery ~= format!" and ((model is null) or (model = '%s'))"(sModel);
+	else
+		sQuery ~= format!" and model is null";
+	if(pParams.length > 0)
+		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
+	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
+	sQuery ~= " order by dataset, param, model nulls last;";
+	QueryParams p;
+	p.sqlCommand = sQuery;
+
+	// These are the DB rows with properties by model first, and null cals second
+	debugf("Query: %s\n", sQuery);
+	immutable(Answer) mCProps = pConn.execParams(p);
+
+	struct ModelProp{string sDataset; string sParam; string sProp;}
+	ModelProp[] pCalPropSet;  // <-- is dumb.  If properties were dictionaries in
+	                          //     the json files I wouldn't need a tracker.
+	                          //     Why do I keep giving in to "best practices"
+	                          //     on JSON schemas.
+	if(g_mDbToDasType.length == 0)
+		_initValType();
+
 	sQuery = format!(
 		"select model, dataset, param, use, physdim, caltype, "~
 		"caldata::text[][] as caldata, array_length(caldata, 1) as ncomp, "~
@@ -590,8 +618,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(pParams.length > 0)
 		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
 	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
-	sQuery ~= " order by dataset, param;";
-	QueryParams p;
+	sQuery ~= " order by dataset, param, model nulls last;";
 	p.sqlCommand = sQuery;
 
 	// Must query as strings in order to handle arrays of unknown dimensionality
@@ -626,6 +653,24 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			(*pParam)["properties"].array ~= JsonValue([
 				"name":"calDate", "type":"datetime", "value":sCalDate
 			]);
+		}
+
+		// Add applicable contents of cprop_t
+		foreach(ref mProp; mCProps.rangify()){
+			ModelProp mp = ModelProp(sDs, sParam, mProp["pname"].as!string);
+
+			// See if I already have a model specific version of this property
+			// depends on "nulls last" order in the query above
+			if(mProp["model"].isNull){
+				if(pCalPropSet.canFind(mp))
+					continue;
+			}
+			else{
+				pCalPropSet ~= mp;
+			}
+			if((mProp["dataset"].as!string == sDs)&&
+				(mProp["param"].as!string == sParam))
+				(*pParam)["properties"].array ~= _mkProp(mProp, "");
 		}
 
 		// Get the cals map
