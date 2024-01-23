@@ -558,7 +558,7 @@ static if(SF == StreamFmt.v30){
 					jvParam["properties"].array
 						.map!(jv => Property(jv))
 						.map!(p => p.toXmlStr!(StreamFmt.v30))
-						.join("\n    ").rep
+						.join("\n      ").rep
 				);
 				packet.write("\n    </properties>\n".rep);
 			}

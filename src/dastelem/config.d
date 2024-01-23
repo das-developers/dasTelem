@@ -54,7 +54,7 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 		case "punits":
 			sTmp = mRow[sCol].as!string;
 			if(sTmp.length > 0)
-				mProp[sCol[1..$]] = sTmp;
+				mProp["units"] = sTmp;
 			break;
 		default:  enforce(false, "Unrecognized DB Schema change"); break;
 		}
@@ -590,13 +590,29 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(pParams.length > 0)
 		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
 	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
-	sQuery ~= " order by dataset, param, model nulls last;";
+	sQuery ~= " order by model nulls first, dataset, param;";
 	QueryParams p;
 	p.sqlCommand = sQuery;
 
-	// These are the DB rows with properties by model first, and null cals second
+	// These are the DB rows with properties by generic first, then model
+	// specific items next
+
+	JsonValue jvCalProps = parseJson(`{}`);
+	
 	debugf("Query: %s\n", sQuery);
-	immutable(Answer) mCProps = pConn.execParams(p);
+	foreach(ref mProp; pConn.execParams(p).rangify()){
+		string sDs =        mProp["dataset"].as!string;
+		string sParam =     mProp["param"].as!string;
+		string sPropName =  mProp["pname"].as!string;
+
+		if(!(sDs in jvCalProps))
+			jvCalProps[sDs] = parseJson(`{}`);
+
+		if(!(sParam in jvCalProps[sDs]))
+			jvCalProps[sDs][sParam] = parseJson(`{}`);
+		
+		jvCalProps[sDs][sParam][sPropName] = _mkProp(mProp, "");	
+	}
 
 	struct ModelProp{string sDataset; string sParam; string sProp;}
 	ModelProp[] pCalPropSet;  // <-- is dumb.  If properties were dictionaries in
@@ -618,7 +634,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(pParams.length > 0)
 		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
 	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
-	sQuery ~= " order by dataset, param, model nulls last;";
+	sQuery ~= " order by model nulls first, dataset, param;";
 	p.sqlCommand = sQuery;
 
 	// Must query as strings in order to handle arrays of unknown dimensionality
@@ -631,6 +647,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		string sDs =    mCal["dataset"].as!string;
 		string sParam = mCal["param"].as!string;
 		string sUse =   mCal["use"].as!string;
+		bool   bNullModel = mCal["model"].isNull();
 		
 		JsonValue* pParam;
 		if(sParam in jvConf["datasets"][sDs]["data"])
@@ -644,33 +661,25 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		(*pParam)["physDim"] = mCal["physdim"].as!string;
 
 		// Add properties for the calibration data source and when it was refereneced
-		if(!mCal["extsrc"].isNull)
-			(*pParam)["properties"].array ~= JsonValue([
+		if(!mCal["extsrc"].isNull){
+			if(!(sDs in jvCalProps))
+				jvCalProps[sDs] = parseJson(`{}`);
+			if(!(sParam in jvCalProps[sDs]))
+				jvCalProps[sDs][sParam] = parseJson(`{}`);
+			jvCalProps[sDs][sParam]["calDataSource"] =  JsonValue([
 				"name":"calDataSource", "value":mCal["extsrc"].as!string
 			]);
+		}
 		if(!mCal["extsrc"].isNull){
+			if(!(sDs in jvCalProps))
+				jvCalProps[sDs] = parseJson(`{}`);
+			if(!(sParam in jvCalProps[sDs]))
+				jvCalProps[sDs][sParam] = parseJson(`{}`);
+
 			string sCalDate = mCal["extdate"].as!Date.toISOExtString();
-			(*pParam)["properties"].array ~= JsonValue([
+			jvCalProps[sDs][sParam]["calDate"] = JsonValue([
 				"name":"calDate", "type":"datetime", "value":sCalDate
 			]);
-		}
-
-		// Add applicable contents of cprop_t
-		foreach(ref mProp; mCProps.rangify()){
-			ModelProp mp = ModelProp(sDs, sParam, mProp["pname"].as!string);
-
-			// See if I already have a model specific version of this property
-			// depends on "nulls last" order in the query above
-			if(mProp["model"].isNull){
-				if(pCalPropSet.canFind(mp))
-					continue;
-			}
-			else{
-				pCalPropSet ~= mp;
-			}
-			if((mProp["dataset"].as!string == sDs)&&
-				(mProp["param"].as!string == sParam))
-				(*pParam)["properties"].array ~= _mkProp(mProp, "");
 		}
 
 		// Get the cals map
@@ -682,6 +691,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		(*pParam)["cals"][sUse] = [
 			"units": mCal["units"].as!string, "valType": sValType,  "calType": sCalType
 		];
+		if(bNullModel)
+			(*pParam)["cals"][sUse]["calModel"] = null;
+		else
+			(*pParam)["cals"][sUse]["calModel"] = mCal["model"].as!string;
 
 		// Now create either a polynomial or map item for each component
 		int nComps = mCal["ncomp"].as!int;
@@ -756,6 +769,26 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			default:
 				enforce(false, format!"Unknown calibration type: %s"(sCalType));
+			}
+		}
+	}
+
+	// Assign the final calibration properties
+	foreach(string sDs; jvCalProps.object.keys()){
+		if(!(sDs in jvConf["datasets"]))
+			continue;
+
+		foreach(string sParam; jvCalProps[sDs].object.keys()){
+
+			if(!(sParam in jvConf["datasets"][sDs]["data"]))
+				continue;
+
+			if(!("properties" in jvConf["datasets"][sDs]["data"][sParam]))
+				jvConf["datasets"][sDs]["data"][sParam]["properties"] = parseJson(`[]`);
+
+			foreach(string sName; jvCalProps[sDs][sParam].object.keys()){
+				jvConf["datasets"][sDs]["data"][sParam]["properties"].array ~= 
+					jvCalProps[sDs][sParam][sName];
 			}
 		}
 	}
