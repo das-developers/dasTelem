@@ -583,16 +583,22 @@ static if(SF == StreamFmt.v30){
 			bool bScalar = (jvVar["varType"].str == "scalar");
 			int nComp = 1;
 
+			// Look ahead and see with we're going to need to state how to store text items
+			string sStorage="";
+			if(("values" in jvVar)||("sequence" in jvVar)){
+				sStorage="storage=\"float\"";
+			}
+
 			if(bScalar){
-				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s units=\"%s\">\n"(
-					sUse, _fixUintType(sValType), _shape(jvVar["shape"]), sUnits
+				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s %s units=\"%s\">\n"(
+					sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
 			else{
 				packet.writef!(
-					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s units=\"%s\">\n"
+					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s %s units=\"%s\">\n"
 				)(
-					sUse, _fixUintType(sValType), _shape(jvVar["shape"]), sUnits
+					sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), sUnits
 				);
 				foreach(jvComp; jvVar["components"].array){
 					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
