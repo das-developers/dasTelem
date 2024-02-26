@@ -21,6 +21,12 @@ SQL=level0 level1 quicklook   # Repeated below in init_db rule
 
 PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
 
+# Get das2C ################################################################ #
+
+ifeq ($(DAS2_LIB),)
+DAS2_LIB=$(INST_NAT_LIB)/libdas3.0.a
+endif
+
 # File Patterns ############################################################ #
 
 BUILD_BINS=$(patsubst %, $(BD)/%, $(BINS))
@@ -37,12 +43,12 @@ $(INST_NAT_BIN)/%:scripts/%
 	install -D -m 775 $< $@
 
 $(BD)/%:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
 $(BD)/%2:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(INST_NAT_LIB)/libdas2.3.a dub build --single -c das2 $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single -c das2 $<
 	mv $(subst .d,2,$<) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
