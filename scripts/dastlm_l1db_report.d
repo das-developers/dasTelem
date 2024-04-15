@@ -129,8 +129,8 @@ int main(string[] pArgs){
 	string sLastLeap = conn.execParams(p)[0][0].as!string;
 
 	// Get auto APID or check the given one
-	p.sqlCommand = "select distinct 'x'||to_hex(apid::int) as apid from chan_t "~
-		"where dataset = $1 and instrument = $2 order by apid";
+	p.sqlCommand = "select distinct 'x'||to_hex(l0id::int) as l0id from chan_t "~
+		"where dataset = $1 and instrument = $2 order by l0id";
 	p.argsVariadic(sSet, sInst);
 	immutable Answer mApid = conn.execParams(p);
 	if(uPktId == 0){
@@ -138,7 +138,7 @@ int main(string[] pArgs){
 		if(mApid.length > 1){
 			string sList = mApid.rangify().map!(row => row[0].as!string).join(", ");
 			errorf(format!(
-				"The dataset %s may be found in more then one apid (%s), select "~
+				"The dataset %s may be found in more then one Level 0 ID (%s), select "~
 				"one to represent the CDF structure using `-i`."
 			)(sSet, sList));
 			return 13;
@@ -163,7 +163,7 @@ int main(string[] pArgs){
 	immutable Answer mProps = conn.execParams(p);
 
 	p.sqlCommand = "select host,ttbeg from assembly_t where host = $1 and "~
-		"ttbeg < to_tt2k($2::timestamp without time zone) order by ttbeg limit 1;";
+		"ttbeg > to_tt2k($2::timestamp without time zone) order by ttbeg limit 1;";
 
 	p.argsVariadic(sHost, sAfter);
 	immutable Answer mAssembly = conn.execParams(p);
@@ -192,7 +192,7 @@ int main(string[] pArgs){
 
 	string sQuery = format!(
 		"select \n"~
-		"  instrument, 'x'||to_hex(apid::int) as apid, dataset, param, pdim,\n"~
+		"  instrument, 'x'||to_hex(l0id::int) as l0id, dataset, param, pdim,\n"~
 		"  coord, use, comps, cnames, datasrc, valtype, vardata, units, shape, items,\n"~
 		"  bytes, enc, isseq, seqinc\n"~
 		"from\n"~
@@ -200,9 +200,9 @@ int main(string[] pArgs){
 		"  join var_t using (instrument, dataset, param)\n"~
 		"  left join chan_t using (instrument, dataset, param, use)\n"~
 		"where\n"~
-		"  instrument = '%s' and dataset = '%s' and (apid is null or apid = %d)\n"~
+		"  instrument = '%s' and dataset = '%s' and (l0id is null or l0id = %d)\n"~
 		"order by\n"~
-		"  instrument, apid, dataset, param, use;"
+		"  instrument, l0id, dataset, param, use;"
 	)(sInst, sSet, uPktId);
 
 	debugf(sQuery);

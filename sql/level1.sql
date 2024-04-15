@@ -35,7 +35,7 @@ drop table if exists prop_t;
 
 -- Paramaters ("variables" in CDF) within a dataset 
 
--- Some terminology on reapeats:
+-- Some terminology on repeats:
 --
 -- Occurs = number of sub-packets in a packet
 --
@@ -223,9 +223,8 @@ create table dprop_t (
 );
 
 comment on table dprop_t is
-'Properties to attached to the dataset on 
-stream out.';
-
+'Properties to attached to the dataset on stream out.'
+;
 
 create table param_t (
 	seq int not null,
@@ -233,6 +232,7 @@ create table param_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 	param varchar(32) not null,  -- Coordinates have special param names
+	frame varchar(32) default null, -- Ref. frame for any vector varibles in param
 
 	pdim varchar(32) not null,
 	coord bool not null,         -- Set automatically by trigger

@@ -620,7 +620,7 @@ timestamp and so since 1970-01-01 there are 29 individual seconds that
 will not convert, though the vast majority of times are representable
 as a timestamp.';
 
-create or replace function to_tt2k(ts timestamp) returns bigint as
+create or replace function to_tt2k(ts timestamp) returns bigint stable as
 $do$
 declare
 	rec record;
