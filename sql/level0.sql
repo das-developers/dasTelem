@@ -563,6 +563,31 @@ $do$ language plpgsql;
 
 grant execute on function makel0table(int, int) to tlm_write;
 
+-- Asychronous Notifications ---------------------------------------------- --
+
+create or replace function trig_notify() returns trigger 
+as $do$
+begin
+	execute format('notify %s;', TG_TABLE_NAME);
+	-- the return value of AFTER triggers is ignored, just use null
+	return null;  
+end;
+$do$ language plpgsql;
+
+
+create or replace procedure notifyInsert(sTable text)
+language plpgsql
+as $do$
+begin
+	execute format(
+		'create trigger notify_%s after insert on %I '
+		'for each statement execute function trig_notify();', 
+		sTable, sTable
+	);
+end;
+$do$;
+
+
 -- Time Handling ---------------------------------------------------------- --
 
 create table time_seg_t (

@@ -16,7 +16,7 @@ import std.stdio:     stderr;
 import std.string:    join, representation, indexOf, split, toLower, toUpper;
 import std.typecons:  Tuple, tuple;
 
-import das2.log:      errorf;
+import das2.log:      infof, errorf;
 
 import dastelem.packet;
 
@@ -420,6 +420,7 @@ struct Lv0DbReader
 
 			string sTbl = 	getL0Table(_cConn, id, _row.mtok);
 			if(sTbl.length > 0){
+				infof(format!"listen %s;"(sTbl));
 				_cConn.exec(format!"listen %s;"(sTbl));
 			}
 		}
@@ -429,15 +430,19 @@ struct Lv0DbReader
 	void _listen(){
 		auto socket = _cConn.socket();
 		auto set = new SocketSet;
-		set.add(socket);
 
 		auto notify = _cConn.getNextNotify();
 
 		while(notify is null){
+			infof("Waiting for input on socket");
+			if(!set.isSet(socket)) set.add(socket);
 			size_t sockNum = socket.select(set, null, set, dur!"seconds"(10));
 			if(sockNum > 0){
 				_cConn.consumeInput();
 				notify = _cConn.getNextNotify();
+				infof(format!"Async notify of '%s' received from pid %d, info: '%s'"(
+					notify.name(), notify.pid(), notify.extra()
+				));
 			}
 		}
 	}
@@ -517,7 +522,7 @@ struct Lv0DbReader
 		_cConn = cConn;
 		_realTime = bRealTime;
 		_monotonic = bMonotonic;
-		_ttHighest = -946727959814622001L;  // 1970-01-01
+		_ttHighest = ttBeg;
 		_ttLimit   = ttEnd;     
 
 		for(int i = 0; i < pIds.length; ++i){ 
