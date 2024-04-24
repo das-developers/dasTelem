@@ -16,7 +16,7 @@ import std.format:    format;
 import std.math:      log10, fabs;
 import std.process:   environment;
 import std.stdio:     writeln;
-import std.string:    join, split, startsWith, strip, toLower, toUpper;
+import std.string:    join, split, replace, startsWith, strip, toLower, toUpper;
 
 import das2.log:      loglevel, debugf, infof, warnf, errorf;
 import das2.producer: getCmdOpts;
@@ -273,15 +273,41 @@ int main(string[] pArgs){
 	return 0;
 }
 
+/* Property value substitutions ******************************************* */
+
+// TODO: The proper way to do this would be to pass down context
+//       dictionaries to provide value substitutions.  Do this later
+//       for now, just look for a couple substitutions we know and 
+//       substitute them
+
+// This is a copy from config.d, which also needs corrections
+
+private string _valSubstitute(string sTplt){
+	return sTplt.replace("#[aprop:short_token]","ts1").replace("#[cmd:ql#l1b#l1a]","l1a");
+}
+
 /* Das to CDF datatypes *************************************************** */
 
-string cdfType(string sDasType)
+string cdfType(string sDasType, string sVarType = "", string sProp = "", string sVarName = "")
 {
 	switch(sDasType){
 		case "s": return "CDF_CHAR";
-		default:
-			enforce(false, format!"No conversion to CDF types defined for '%s'"(sDasType));
+		case "i":
+			if(sVarType.canFind("CDF_INT") || sVarType.canFind("CDF_UINT")) 
+				return sVarType;
+			else
+				return "CDF_INT4";
+		case "r":
+			if(sVarType.canFind("CDF_REAL"))
+				return sVarType;
+			else
+				return "CDF_FLOAT";
+		default: break;
 	}
+	enforce(false, format!(
+		"No conversion to CDF types defined for dastype '%s' of property '%s'"~
+		" with CDF vartype '%s' of CDF Variable %s"
+	)(sDasType, sProp, sVarType, sVarName));
 	return "";
 }
 
@@ -443,21 +469,39 @@ struct CdfVar {
 		foreach(prow; mPProps.rangify() ) {
 			string sName = cdfProp(prow["pname"].as!string);
 
-			// If the property does not have a capitol first letter it's not
-			// ment for CDFs
 			if(sName.length == 0) continue;
-			if(sName[0..1] != sName[0..1].toUpper()) continue;
+
+			// If you see valid min or valid max for a TT2000, drop it
+			if(this.sType == "CDF_TIME_TT2000"){
+				if(sName == "VALIDMIN" || sName == "VALIDMAX")
+					continue;
+			}
+
+			string sRV   = _valSubstitute(prow["pval"].as!string);
+
+			// If the property does not have a capitol first letter it's not ment for CDFs
+			// but it may be a meta-property
+			if(sName[0..1] != sName[0..1].toUpper()){
+
+				if(sName == "cdfName")
+					this.sName = sRV;
+
+				if(sName == "label")
+					this.pAttribs ~= [Attrib("FIELDNAM","CDF_CHAR",format!"\"%s\""(sRV))];
+
+				continue;
+			}
 
 			if(g_pSkipProps.canFind(sName)) continue;
 
-			string sType = cdfType(prow["ptype"].as!string);
-			string sRV   = prow["pval"].as!string;
+			string sType = cdfType(prow["ptype"].as!string, this.sType, sName, this.sName);
+			
 			string sVal  = (sType == "CDF_CHAR") ? format!"\"%s\""(sRV) : sRV; 
 			this.pAttribs ~= [ Attrib(sName, sType, sVal) ];
 		}
 
 		// Now get ones that come from other sources
-		this.pAttribs ~= [ Attrib("FIELDNAM","CDF_CHAR",format!"\"%s\""(this.sName)) ];
+		//this.pAttribs ~= [ Attrib("FIELDNAM","CDF_CHAR",format!"\"%s\""(this.sName)) ];
 
 		this.pAttribs ~= [ Attrib(
 			"VAR_TYPE", "CDF_CHAR", this.bCoord ? "\"support_data\"" : "\"data\""

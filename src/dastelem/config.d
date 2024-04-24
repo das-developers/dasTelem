@@ -30,6 +30,14 @@ private void _initValType(){
 	];
 }
 
+// TODO: The proper way to do this would be to pass down context
+//       dictionaries to provide value substitutions.  Do this later
+//       for now, just look for a couple substitutions we know and 
+//       substitute them
+private string _valSubstitute(string sTplt){
+	return sTplt.replace("#[aprop:short_token]","ts1").replace("#[cmd:ql#l1b#l1a]","l1a");
+}
+
 private JsonValue _mkProp(ref Row mRow, string sPrefix)
 {
 	string sTmp;
@@ -49,7 +57,12 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 				mProp["type"] = g_mDbToDasType[sTmp];
 			break;
 		case "pval":
-			mProp["value"] = mRow[sCol].as!string;
+			// TODO: The proper way to do this would be to pass down context
+			//       dictionaries to provide value substitutions.  Do this later
+			//       for now, just look for a couple substitutions we know and 
+			//       substitute them
+
+			mProp["value"] = _valSubstitute(mRow[sCol].as!string);
 			break;
 		case "punits":
 			sTmp = mRow[sCol].as!string;

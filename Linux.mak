@@ -19,7 +19,8 @@ LIB_SRC_FILES=$(patsubst %, src/dastelem/%, $(LIB_SRC))
 
 SQL=level0 level1 quicklook   # Repeated below in init_db rule
 
-PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
+#PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
+PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -v ON_ERROR_STOP=on 
 
 # Get das2C ################################################################ #
 

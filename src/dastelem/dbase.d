@@ -436,7 +436,7 @@ struct Lv0DbReader
 		while(notify is null){
 			infof("Waiting for input on socket");
 			if(!set.isSet(socket)) set.add(socket);
-			size_t sockNum = socket.select(set, null, set, dur!"seconds"(10));
+			size_t sockNum = socket.select(set, null, set, dur!"seconds"(58));
 			if(sockNum > 0){
 				_cConn.consumeInput();
 				notify = _cConn.getNextNotify();
