@@ -81,6 +81,7 @@ int main(string[] argv){
 	string sParams;
 	string streamStd = "3.0";
 	bool bRealTime = false;
+	bool bWait     = false;
 	bool bAllPkts = false;
 	bool bListInfo = false;
 	bool bQuicklook = false;
@@ -185,7 +186,12 @@ int main(string[] argv){
 
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
-		for new data within the given range.", &bRealTime,
+		for new data within the given range.", &bWait,
+
+		"realtime|r",
+		"Instead of outputing data as fast as possible, rate limit packets
+		so that they output no faster then they would have been collected",
+		&bRealTime,
 
 		"pad|p",
 		"The amount of time to add to each requested time range so that long packet
@@ -368,7 +374,7 @@ int main(string[] argv){
 	// Any troubles that appear at this point should be sever errors
 	ubyte[] data; // del-me once codec compiles
 	try{
-		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, !bAllPkts)
+		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, !bAllPkts)
 			.plugDecomp(plugins)
 			.unsegment(jvUsegConf)
 			.streamCodec!(DASVER)(jvChanConf, bQuicklook, decompProps(), bAllHdrs)

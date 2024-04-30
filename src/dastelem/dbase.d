@@ -2,7 +2,8 @@
 
 module dastelem.dbase;
 
-import core.time:     dur;
+import core.time:     Duration, MonoTime, dur;
+import core.thread:   Thread;
 import std.algorithm: all, copy, map;
 import std.array:     array, join;
 import std.ascii:     isAlphaNum;
@@ -17,6 +18,7 @@ import std.string:    join, representation, indexOf, split, toLower, toUpper;
 import std.typecons:  Tuple, tuple;
 
 import das2.log:      infof, errorf;
+import das2.units:    UNIT_TT2000;
 
 import dastelem.packet;
 
@@ -354,12 +356,20 @@ struct Lv0DbReader
 	
 	bool   _empty;
 	L0Pkt!()  _row;        // The current output row, model is fixed
+	bool   _wait;
 	bool   _realTime;
 	bool   _monotonic;  // Skip packets that aren't increasing in time
 	long   _ttHighest;  // The highest time that has been returned
 	long   _ttLimit;    // The highest time to return, stop querying if get this
 	ushort[16] _aId;
 	ushort _validId;
+
+	// zero points for pseudo-realtime output
+	long _ttFirst;      // Units of TT2K (aka nanoseconds)
+	MonoTime _mtFirst;  // System-ticks at first packet
+	bool _hasTime0;     // Has the initial time zero been set?
+
+	immutable Duration _durMinSleep = dur!"msecs"(100); // 1/10th second
 	
 	// Side effects: Can set empty
 	void _issueQuery(long ttBeg, long ttEnd)
@@ -467,6 +477,7 @@ struct Lv0DbReader
 			}
 
 			_row.ttCal = aTbl[0][0].as!long;
+			
 			if(_row.ttCal > _ttHighest){ 
 				_ttHighest = _row.ttCal;
 				bCont = false;  // Always stop the loop if new highest row
@@ -474,6 +485,36 @@ struct Lv0DbReader
 			else{
 				if(_monotonic) continue; // New is not highest, if monotonic, try again.
 				else bCont = false;
+			}
+
+			// Maybe hold up setting the front packet if in realtime mode
+			if(_realTime){
+
+				if(!_hasTime0){  // Initialize realtime system if needed
+					_ttFirst = _row.ttCal;
+					_mtFirst = MonoTime.currTime();
+					_hasTime0 = true;
+					//infof(format!"Monotonic setting is: %s"(_monotonic));
+					//infof(format!"Packet time %s"(UNIT_TT2000.toTime(_row.ttCal).isoc(3)));
+					//infof(format!"Right now %s"(_mtFirst));
+				}
+				else{
+					Duration durExpect = dur!"nsecs"(_row.ttCal - _ttFirst);
+					MonoTime mtNow  = MonoTime.currTime();
+					Duration durElapsed = mtNow - _mtFirst;
+					Duration durSleep = durExpect - durElapsed;
+
+					if(durSleep > _durMinSleep){  // Sleep if over the minimum sleep time
+						//infof("----------------------");
+						//infof(format!"Packet time %s"(UNIT_TT2000.toTime(_row.ttCal).isoc(3)));
+						//infof(format!"Right now %s"(mtNow));
+
+						//infof(format!"Duration expected %s"(durExpect));
+						//infof(format!"Duration ellapsed %s"(durElapsed));
+						//infof(format!"Sleeping for      %s"(durSleep));
+						Thread.sleep(durSleep);
+					}
+				}
 			}
 
 			if(!aTbl[0][1].isNull)
@@ -503,7 +544,7 @@ struct Lv0DbReader
 		// start a new one.
 
 		while(!_setFront()){
-			if(_realTime && ((_ttHighest+1) < _ttLimit )){
+			if(_wait && ((_ttHighest+1) < _ttLimit )){
 				_listen();
 				_issueQuery(_ttHighest+1, _ttLimit);
 			}
@@ -516,14 +557,16 @@ struct Lv0DbReader
 
 	this(
 		Connection cConn, char[3] aModel, const(ushort[]) pIds, 
-		long ttBeg, long ttEnd, bool bRealTime = false, 
+		long ttBeg, long ttEnd, bool bWait = false, bool bRealTime = false, 
 		bool bMonotonic = true
 	){
 		_cConn = cConn;
 		_realTime = bRealTime;
+		_wait = bWait;
 		_monotonic = bMonotonic;
 		_ttHighest = ttBeg;
-		_ttLimit   = ttEnd;     
+		_ttLimit   = ttEnd;
+		_hasTime0  = false;
 
 		for(int i = 0; i < pIds.length; ++i){ 
 			_aId[i] = pIds[i];
@@ -536,7 +579,7 @@ struct Lv0DbReader
 
 		// If we're going to be realtime setup a listener, if there
 		// are no tables that match our request, then
-		if(_realTime) _setNotifications();
+		if(_wait) _setNotifications();
 
 		if(!_empty) _issueQuery(ttBeg, ttEnd);
 		if(!_empty) popFront();
@@ -552,7 +595,7 @@ struct Lv0DbReader
 
 Lv0DbReader lv0DbReader(
 	Connection conn, char[3] aModel, const(ushort[]) pL0Ids, 
-	long ttBeg, long ttEnd, bool bRealTime, bool bMonotonic = true
+	long ttBeg, long ttEnd, bool bWait, bool bRealTime, bool bMonotonic = true
 ){
-	return Lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, bMonotonic);
+	return Lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, bMonotonic);
 }

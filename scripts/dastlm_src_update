@@ -236,7 +236,23 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 	}
 
 	if sObjType == 'WebSockSrc':
-		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
+		dOut['protocol']['subprotocols'] = ["request"]
+		dOut['protocol']['httpParams']['comm.transaction'] = {
+			"type":"enum", "enum":["request","subscribe","publish"], "required":False
+		}
+		dOut['protocol']['httpParams']['comm.rate'] = {
+			"type":"enum", "enum":["realtime","nolimit"], "required":False
+		}
+		dOut['interface']['options']['props']['subscribe'] = {
+			"label": "Subscribe", "title": "Keep the connection open for new data",
+			"value":"request", "set":{
+				"param":"comm.transaction", "pval":"subscribe"
+      	}
+		}
+		dOut['interface']['options']['props']['realtime'] = {
+			"label":"Real-Time", "title":"Output data at it's initial collection rate",
+			"value":"nolimit", "set":{ "param":"comm.rate", "pval":"realtime" }
+		}
 
 	return dOut
 
@@ -389,6 +405,8 @@ def getInternalL0(dRep):
 				"template": [
 					"%(invoke)s dastlm_l0db_reader #[read.apid#-I @#] "%dRep,
 					"#[dcmp.enable#-E #] #[useg.enable#-C#]",
+					"#[comm.transaction(|subscribe|)#-w#]",
+					"#[comm.rate(|realtime|)#-r#]",
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
 				]
@@ -640,7 +658,7 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 				dData[sVar]['title'] = dVar['title']
 
 	if sObjType == 'WebSockSrc':
-		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
+		dOut['protocol']['subprotocols'] = ["request"]
 
 	return dOut
 
@@ -972,7 +990,23 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 				dData[sVar]['title'] = dVar['title']
 
 	if sObjType == 'WebSockSrc':
-		dOut['protocol']['subprotocols'] = ["forward-stream-v1.das2.org"]
+		dOut['protocol']['subprotocols'] = ["request"]
+		dOut['protocol']['httpParams']['comm.transaction'] = {
+			"type":"enum", "enum":["request","subscribe","publish"], "required":False
+		}
+		dOut['protocol']['httpParams']['comm.rate'] = {
+			"type":"enum", "enum":["realtime","nolimit"], "required":False
+		}
+		dOut['interface']['options']['props']['subscribe'] = {
+			"label": "Subscribe", "title": "Keep the connection open for new data",
+			"value":"request", "set":{
+				"param":"comm.transaction", "pval":"subscribe"
+      	}
+		}
+		dOut['interface']['options']['props']['realtime'] = {
+			"label":"Real-Time", "title":"Output data at it's initial collection rate",
+			"value":"nolimit", "set":{ "param":"comm.rate", "pval":"realtime" }
+		}
 
 	return dOut
 
@@ -1053,6 +1087,8 @@ def getInternalStream(dRep):
 				"template": [
 					"%(invoke)s dastlm_l1db_reader2 %(_quicklook)s %(_datasetOpt)s "%dRep,
 					"#[read.apid#-I @#] ",
+					"#[comm.transaction(|subscribe|)#-w#]",
+					"#[comm.rate(|realtime|)#-r#]",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -1069,6 +1105,8 @@ def getInternalStream(dRep):
 				"template": [
 					"%(invoke)s dastlm_l1db_reader %(_quicklook)s %(_datasetOpt)s "%dRep,
 					"#[read.apid#-I @#] ",
+					"#[comm.transaction(|subscribe|)#-w#]",
+					"#[comm.rate(|realtime|)#-r#]",
 					sReadChans,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.min] #[read.time.max]"
@@ -1217,16 +1255,16 @@ def dataRange(conn):
 
 	for lRow in llRes:
 		sTbl = lRow[0]
-		sQuery = "select min(tt2k),max(tt2k),count(*) from %s where tt2k > %d and tt2k < %d;"%(
+		sQuery = "select min(tt2k),max(tt2k) from %s where tt2k > %d and tt2k < %d;"%(
 			sTbl, 536500869184000000, nNow)
 		pout("QUERY: %s"%sQuery)
 		cur.execute(sQuery)
 		llSubRes = cur.fetchall()
-		if llSubRes[0][2] == 0:
+		if llSubRes[0][0] == None:
 			pout("RESULT: No rows!")
 			continue
 		else:
-			pout("RESULT: %s rows of data in range"%llSubRes[0][2])
+			pout("RESULT: 0 rows of data in range")
 
 		nBeg = llSubRes[0][0]
 		nEnd = llSubRes[0][1]

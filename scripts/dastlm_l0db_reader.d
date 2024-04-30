@@ -42,6 +42,7 @@ int main(string[] pArgs){
 	string sLevel = "info";
 	string sStreams;
 	string sL0Ids;
+	bool bWait     = false;
 	bool bRealTime = false;
 	bool bListModels = false;
 	bool bDcmp = false;
@@ -109,7 +110,12 @@ int main(string[] pArgs){
 		
 		"wait|w",
 		"Instead of closing the output after a single query, continue to wait
-		for new data within the given range.", &bRealTime,
+		for new data within the given range.", &bWait,
+
+		"realtime|r",
+		"Instead of outputing data as fast as possible, rate limit packets
+		so that they output no faster then they would have been collected",
+		&bRealTime,
 
 		"models|L",
 		"A whole other path.  Instead of outputting data, connect to the database
@@ -244,7 +250,7 @@ int main(string[] pArgs){
 		try{
 			if(bDcmp){
 				if(bUnseg){
-					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, ALL_PKTS)
 						.tee!(_ => uPktsIn++)
 						.plugDecomp(plugins)
 						.unsegment(jvUsegConf)
@@ -253,7 +259,7 @@ int main(string[] pArgs){
 						.copy(stdout.lockingBinaryWriter());
 				}
 				else{
-					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, ALL_PKTS)
 						.tee!(_ => uPktsIn++)
 						.plugDecomp(plugins)
 						.tee!(_ => uPktsOut++)
@@ -263,7 +269,7 @@ int main(string[] pArgs){
 			}
 			else{
 				if(bUnseg){
-					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, ALL_PKTS)
 						.tee!(_ => uPktsIn++)
 						.unsegment(jvUsegConf)
 						.tee!(_ => uPktsOut++)
@@ -271,7 +277,7 @@ int main(string[] pArgs){
 						.copy(stdout.lockingBinaryWriter());
 				}
 				else{
-					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bRealTime, ALL_PKTS)
+					lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, ALL_PKTS)
 						.tee!((_){uPktsIn++; uPktsOut++;})
 						.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 						.copy(stdout.lockingBinaryWriter());
