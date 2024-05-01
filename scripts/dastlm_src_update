@@ -244,14 +244,20 @@ def getFlexPubL0(dRep, sObjType="HttpStreamSrc"):
 			"type":"enum", "enum":["realtime","nolimit"], "required":False
 		}
 		dOut['interface']['options']['props']['subscribe'] = {
-			"label": "Subscribe", "title": "Keep the connection open for new data",
-			"value":"request", "set":{
-				"param":"comm.transaction", "pval":"subscribe"
+			"label": "Transaction", "title": "Select the server communication method",
+			"type":"enum", "value":"request", "set":{"param":"comm.transaction", 
+				"enum":[
+					{"value":"subscribe", "title":"Keep connection open for new data"},
+					{"value":"request",   "title":"Get data in range and close connection"}
+      		]
       	}
 		}
 		dOut['interface']['options']['props']['realtime'] = {
-			"label":"Real-Time", "title":"Output data at it's initial collection rate",
-			"value":"nolimit", "set":{ "param":"comm.rate", "pval":"realtime" }
+			"label":"Rate", "title":"Select the data transmission rate",
+			"value":"nolimit", "set":{ "param":"comm.rate", "enum":[
+				{"value":"nolimit","title":"Send data as fast as possible"},
+				{"value":"realtime","title":"Send data at intrinsic collection rate"}
+			]}
 		}
 
 	return dOut
@@ -998,14 +1004,20 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 			"type":"enum", "enum":["realtime","nolimit"], "required":False
 		}
 		dOut['interface']['options']['props']['subscribe'] = {
-			"label": "Subscribe", "title": "Keep the connection open for new data",
-			"value":"request", "set":{
-				"param":"comm.transaction", "pval":"subscribe"
+			"label": "Transaction", "title": "Select the server communication method",
+			"type":"enum", "value":"request", "set":{"param":"comm.transaction", 
+				"enum":[
+					{"value":"subscribe", "title":"Keep connection open for new data"},
+					{"value":"request",   "title":"Get data in range and close connection"}
+      		]
       	}
 		}
 		dOut['interface']['options']['props']['realtime'] = {
-			"label":"Real-Time", "title":"Output data at it's initial collection rate",
-			"value":"nolimit", "set":{ "param":"comm.rate", "pval":"realtime" }
+			"label":"Rate", "title":"Select the data transmission rate",
+			"value":"nolimit", "set":{ "param":"comm.rate", "enum":[
+				{"value":"nolimit","title":"Send data as fast as possible"},
+				{"value":"realtime","title":"Send data at intrinsic collection rate"}
+			]}
 		}
 
 	return dOut
