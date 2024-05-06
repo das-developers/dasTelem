@@ -1,0 +1,117 @@
+# ( This is a TOML file, it's syntax is rather simple but if you are uncertian
+#   how to edit it see: https://toml.io/en/, now... on to the content. )
+
+# dasTelem is a plugin for dasFlex servers which provides:
+#
+#  1. A database schema for binary packet parsing rules
+#  2. Data importers that can read live file updates (In work)
+#  3. Data readers that can be called from a dasFlex server
+#  4. A dasFlex data source definition/update progarm
+#
+# This is it's configuration file, which is mostly used by dastlm_src_update.
+
+# The datasource definition & update script needs to read some items out of the 
+# dasFlex configuraton file, namely the data source catalog directior and the
+# external URLs used by the dasFlex for HTTP and WebSocket communication.
+
+dasflex_conf = "/srv/tracers/etc/dasflex/dasflex.conf"
+
+# dasTelem stores all data and parsing rules in PostgreSQL provide a DB
+# connection URI.  This should have the form:
+#
+#   postgresql://[DB_USER]@[DB_HOST]/[DB_NAME]
+
+telem_db = "postgresql://tlm_reader@localhost/tracers_tlm"
+
+# Someone has to be on the hook for these data sources, provide a 
+# mantainer email here:
+
+maintainer_name = "Chris Piker"
+maintainer_email = "chris-piker@uiowa.edu"
+
+# dasTelem readers will be invoked by web daemons which usually will not
+# have the necessary PATH, LD_LIBRARY_PATH etc. variables.  Specify a 
+# script that can be used to invoke other programs after setting up the
+# appropriate environment.
+reader_invoke = "/srv/tracers/etc/invoke.sh"
+
+# Sub directories
+#
+# dasTelem generates data sources nodes in the associated dasFlex catalog. 
+# By default sources are dumped into the root of the server catalog, which
+# you definitly don't want.  Here you can define fixed sub-directories that 
+# can be used by data source node generators below.
+
+# Also you can specify insturment, model and time range sub-selectors
+# that will flowdown to any source under this directory
+
+[[directory]]
+path = "preflight"  # will be auto-coverted to lower case
+label = "PreFlight" # no spaces in labels
+title = "TRACERS Instrument suite (TIS), Integration and Test"
+time_range  = [2021-01-01,2025-04-01]
+
+[[directory]]
+path = "preflight/l0"
+label = "L0"
+title = "Level 0: CCSDS Packets"
+
+[[directory]]
+path = "preflight/l1"
+label = "L1"
+title = "Level 1: Packets processed into numeric data values"
+
+[[directory]]
+path = "preflight/ql"
+label = "QL"
+title = "Quicklook: Data values roughly calibrated to physical units"
+
+[[directory]]
+path = "*/*/*/*/merged"
+lable = "Merged"
+title = "All datasets in a merged stream"
+
+# Source Sets
+# 
+# The update script can output definitions for the following six data source
+# types:
+#
+#    inst-l0-packets    : Level 0 packets for an instrument
+#    inst-l0-coverage   : Level 0 data coverage for an instrument
+#    inst-l1-packets    : Merged level 1 packet streams for an instrument 
+#    dataset-l1-packets : Level 1 packets for one dataset of an instrument
+#    inst-ql-packets    : Merged quicklook streams for an instrumnent
+#    dataset-ql-packets : Calibratiod packets for one dataset of an instrument
+#
+# Catalog paths can use the following replacement values
+#
+#  $INST - The applicable instrument name from the database
+#  $MODEL - The applicable model name from the database
+#  $DATASET - (N/A to level 0 datasets) the applicable dataset name
+
+[[sources]]
+output      = "inst-l0-packets"
+instruments = "ALL"  # Here for illustration, this is the default
+models      = "ALL"  # here for illustration, this is the default
+path        = "PreFlight/L0/$INST/$MODEL"
+
+[[sources]]
+output = "inst-l0-coverage"
+path   = "preflight/l0/$INST/$MODEL"
+
+[[sources]]
+output = "inst-l1-packets"
+path   = "preflight/l1/$INST/$MODEL/merged"
+
+[[sources]]
+output = "dataset-l1-packets"
+path   = "preflight/l1/$INST/$MODEL/$DATASET
+
+[[sources]]
+output = "inst-ql-packets"
+path   = "preflight/ql/$INST/$MODEL/merged"
+
+[[sources]]
+output = "dataset-ql-packets"
+path   = "preflight/ql/$INST/$MODEL/$DATASET
+
