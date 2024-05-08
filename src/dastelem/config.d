@@ -9,7 +9,7 @@ import std.exception: enforce;
 import std.datetime:  Date;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
-import std.string:    join, toUpper, replace;
+import std.string:    join, toUpper, replace, split;
 
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
@@ -202,39 +202,82 @@ private bool _addVarChan(
 	return true;
 }
 
-private T[] _getTableMap(T)(ref Connection pConn, string sTable, ref int offset)
+// Maps raw to calibrated values, possibly via linear interpolation
+immutable(bool) DENSE = true;
+immutable(bool) SPARSE = false;
+
+struct CalMap(T){
+	bool dense = false; // If true
+	int[]  raw = null;
+	int offset = 0;
+	T[]  calib = null;
+}
+
+/++ Generate a mapping of index values to some other value type
+ + Params:
+ + 	T = The mapped to type
+ +
+ +    pConn = A database connection
+ +
+ +    sTable = The table containing the value map
+ +
+ +    bDense = true if index values should increment by one after an optional offset
+ +
+ + Returns:
+ +   A table of values that is assumed to increase by one raw position each time
+ +                
+ +/
+private CalMap!T _getCalMap(T)(ref Connection pConn, string sTable, bool bDense)
 	if(is(T : double) || is(T : int) || is(T : string))
 {
-
-	QueryParams p;
-
+	string sQuery;
 	static if(is(T: double)){
-		p.sqlCommand = "select from_int,to_real from $1 order by from_int";
+		sQuery = format!"select from_int,to_real::double precision from \"%s\" order by from_int;"(sTable);
 	}
-	static if(is(T: int)){
-		p.sqlCommand = "select from_int,to_int from $1 order by from_int";
+	else if(is(T: int)){
+		sQuery = format!"select from_int,to_int from \"%s\" order by from_int;"(sTable);
 	}
-	static if(is(T: int)){
-		p.sqlCommand = "select from_int,to_string from $1 order by from_int";
+	else if(is(T: string)){
+		sQuery = format!"select from_int,to_string from \"%s\" order by from_int;"(sTable);
+	}
+	else{
+		enforce(false, "Invalid calibration map type");
 	}
 
-	p.argsVariadic(sTable);
+	//p.argsVariadic(sTable);
 
 	// Get the answer all at once so that we aren't allocating an array one item
 	// at a time
+	debugf("Query: %s\n", sQuery);
+	QueryParams p; p.sqlCommand = sQuery;
 	immutable(Answer) mTbl = pConn.execParams(p);
+	//debugf(format!"Output %d rows"(mTbl.length));
 	
-	T[] pIntMap; 
-	pIntMap.reserve = mTbl.length;
+	CalMap!T calMap; 
+	calMap.calib.length = mTbl.length;
+	calMap.dense = bDense;
+	if(calMap.dense){
+		calMap.offset = 0;
+		foreach(i; 0..mTbl.length){
+			calMap.calib[i] = mTbl[i][1].as!T;
+			int index = mTbl[i][0].as!int;
+			if(index < calMap.offset) calMap.offset = index;
 
-	offset = 0;
-	foreach(i; 0..mTbl.length){
-		pIntMap[i] = mTbl[i][1].as!T;
-		int index = mTbl[i][0].as!int;
-		if(index < offset) offset = index;
+			if(i > 0){
+				if( (mTbl[i][0].as!int - mTbl[i-1][0].as!int) != 1)
+					enforce(false, format!"Break in dense index map between %d and %d"(i, i-1));
+			}
+		}
+	}
+	else{
+		calMap.raw.length = mTbl.length;
+		foreach(i; 0..mTbl.length){
+			calMap.raw[i] = mTbl[i][0].as!int;
+			calMap.calib[i] = mTbl[i][1].as!T;
+		}	
 	}
 	
-	return pIntMap;
+	return calMap;
 }
 
 
@@ -726,16 +769,19 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		}
 
 		string[][] pCalData = mCal["caldata"].as!(string[][]);
-		foreach(i; 0..nComps){
+		foreach(iComp; 0..nComps){
 			// What to attach it to
 			JsonValue* pCal;
 			if(nComps > 1)
-				pCal = &((*pParam)["cals"][sUse]["components"][i]);
+				pCal = &((*pParam)["cals"][sUse]["components"][iComp]);
 			else
 				pCal = &((*pParam)["cals"][sUse]);
 
 
 			// Convert string calibration data into the right json type
+			if(sCalType != "poly")
+				(*pCal)["map"] = parseJson(`{}`);
+
 			switch(sCalType){
 
 			case "poly":   // Poly cals only work for real value outputs
@@ -743,41 +789,73 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					enforce(false, format!(
 						"Polynomial calibrations required real value outputs, not %s"
 					)(sValType));
-				(*pCal)["polynomial"] = pCalData[i].map!(s => to!double(s)).array;
+				(*pCal)["polynomial"] = pCalData[iComp].map!(s => to!double(s)).array;
 				break; 
 
 			case "map":   // map cals work for many types of outputs
 				switch(sValType){
 					case "real":
-						(*pCal)["map"]["values"] = pCalData[i].map!(s => to!double(s)).array;
+						(*pCal)["map"]["values"] = pCalData[iComp].map!(s => to!double(s)).array;
 						break;
 					case "int":
 					case "unit":
-						(*pCal)["map"]["values"] = pCalData[i].map!(s => to!int(s)).array;
+						(*pCal)["map"]["values"] = pCalData[iComp].map!(s => to!int(s)).array;
 						break;
 					default:
-						(*pCal)["map"]["values"] = pCalData[i];
+						(*pCal)["map"]["values"] = pCalData[iComp];
 				}
 				(*pCal)["map"]["offset"] = 0;
 				break;
 
 			case "map_t": // A mapping too large to fit in a single column
-				int offset;
 				switch(sValType){
-					case "real":
-						(*pCal)["map"]["values"] = 
-							_getTableMap!double(pConn, pCalData[i][0], offset);
-						break;
+					case "real":{
+						auto calMap = _getCalMap!double(pConn, pCalData[iComp][0], DENSE);
+						(*pCal)["map"]["values"] = calMap.calib;
+						(*pCal)["map"]["offset"] = calMap.offset;  // aka val of first index
+					}
+					break;
+
 					case "int":
-					case "unit":
-						(*pCal)["map"]["values"] = 
-							_getTableMap!int(pConn, pCalData[i][0], offset);
-						break;
-					default:
-						(*pCal)["map"]["values"] =
-							_getTableMap!string(pConn, pCalData[i][0], offset);
+					case "unit":{
+						auto calMap = _getCalMap!int(pConn, pCalData[iComp][0], DENSE);
+						(*pCal)["map"]["values"] = calMap.calib;
+						(*pCal)["map"]["offset"] = calMap.offset;
+					}
+					break;
+
+					default:{
+						auto calMap = _getCalMap!string(pConn, pCalData[iComp][0], DENSE);
+						(*pCal)["map"]["values"] = calMap.calib;
+						(*pCal)["map"]["offset"] = calMap.offset;
+					}
+					break;
 				}
-				(*pCal)["map"]["offset"] = offset;
+				break;
+
+			case "linerp_t": // Linear interpolations
+			case "linerp":
+				if(sValType != "real")
+					enforce(false, format!(
+						"Polynomial calibrations required real value outputs, not %s"
+					)(sValType));
+
+				if(sCalType == "linerp"){
+					int[] pRaw;       pRaw.reserve = pCalData[iComp].length;
+					double[] pCalib;  pCalib.reserve = pCalData[iComp].length;
+					foreach(iSet; 0.. pRaw.length){
+						string[] l = pCalData[iComp][iSet].split(":");
+						pRaw[iSet] = to!int(l[0]);
+						pCalib[iSet] = to!double(l[1]);
+					}
+					(*pCal)["map"]["values"] = pCalib;
+					(*pCal)["map"]["indexes"] = pRaw;
+				}
+				else{
+					auto calMap = _getCalMap!double(pConn, pCalData[iComp][0], SPARSE);
+					(*pCal)["map"]["values"] = calMap.calib;
+					(*pCal)["map"]["indexes"] = calMap.raw;  // aka val of first index
+				}
 				break;
 
 			default:
