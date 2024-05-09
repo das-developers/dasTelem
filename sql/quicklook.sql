@@ -22,11 +22,13 @@ create table cprop_t (
 
 	foreign key (instrument, model) references model_t (instrument, model),
 
-	unique(instrument, model, dataset, param)
+	unique(instrument, model, dataset, param, pname)
 );
 
 comment on table cprop_t is
-'Properties to attached to calibrated parameters on stream out.';
+'Properties to attached to calibrated parameters on stream 
+out. These override equivalent property from pprop_t when
+quicklook data are requested';
 
 -- ------------------------------------------------------------------------- --
 
