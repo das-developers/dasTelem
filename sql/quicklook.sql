@@ -118,6 +118,7 @@ create trigger trig_cal before insert or update on cal_t
 -- Create linerp tables
 
 -- Todo Consider making the value an array so that it works with vector cals (maybe)
+drop type if exists RowIntToReal cascade; -- will drop user created linerp functions
 create type RowIntToReal as (from_int int ,to_real real);
 
 create or replace function make_linerp_table(sFunc text, nBeg int, nEnd int, rDelta real) returns real
