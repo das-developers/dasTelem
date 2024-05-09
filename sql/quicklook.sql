@@ -114,3 +114,45 @@ $do$ language plpgsql;
 
 create trigger trig_cal before insert or update on cal_t
 	for each row execute function trig_cal();
+
+-- Create linerp tables
+
+-- Todo Consider making the value an array so that it works with vector cals (maybe)
+create type RowIntToReal as (from_int int ,to_real real);
+
+create or replace function make_linerp_table(sFunc text, nBeg int, nEnd int, rDelta real) returns real
+as $do$
+declare
+	nInRows  int;
+	nOutRows int;
+	rLast real;
+	rec RowIntToReal;
+begin
+	-- First create a table with the same name of the function
+	execute format(
+		'create table %I ('
+		'   from_int int not null primary key,'
+		'   to_real real not null'
+		')', sFunc);
+
+	-- Always input the first record
+	execute format('select * from %I($1)', sFunc) into rec using nBeg;
+	nInRows = 1;
+	execute format('insert into %I values ($1.from_int, $1.to_real)', sFunc) using rec; 
+	rLast = rec.to_real;
+	nOutRows = 1;
+
+	for i in nBeg+1 .. nEnd loop
+		execute format('select * from %I($1)', sFunc) into rec using i;
+		nInRows = nInRows + 1;
+
+		if abs(rec.to_real - rLast) > rDelta then
+			execute format('insert into %I values ($1.from_int, $1.to_real)', sFunc) using rec;
+			rLast = rec.to_real;
+			nOutRows = nOutRows + 1;
+		end if;
+	end loop;
+
+	return nOutRows::real / nInRows::real;
+end;
+$do$ language plpgsql;

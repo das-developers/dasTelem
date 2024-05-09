@@ -19,8 +19,8 @@ LIB_SRC_FILES=$(patsubst %, src/dastelem/%, $(LIB_SRC))
 
 SQL=level0 level1 quicklook   # Repeated below in init_db rule
 
-#PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
-PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -v ON_ERROR_STOP=on 
+PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
+#PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -v ON_ERROR_STOP=on 
 
 # Get das2C ################################################################ #
 
@@ -72,9 +72,7 @@ $(BD):
 
 # Install a small amount of LVPS data to make sure it works
 init_db: sql/level0.sql sql/level1.sql sql/quicklook.sql
-	$(PSQL) -1 -f sql/level0.sql
-	$(PSQL) -1 -f sql/level1.sql
-	$(PSQL) -1 -f sql/quicklook.sql
+	$(PSQL) -1 -f sql/level0.sql -f sql/level1.sql -f sql/quicklook.sql
 
 # Test basic operations, but don't change anything in the database
 test: $(BUILD_BINS) test/ccsds_hello.so
