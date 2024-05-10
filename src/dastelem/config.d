@@ -382,11 +382,34 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			"instrument":sINST, "dataset":sDs
 		]);
 
-		// Get all the parameter properties for this dataset
+		// Get all the parameter properties for this dataset, in a bit of a look
+		// ahead we let QL properties override L1 properties and model QL override
+		// general QL propertes
 		QueryParams p;
-		p.sqlCommand = "select dataset, param, pname, ptype, pval, punits from "~
-			"pprop_t where instrument = $1 and dataset = $2;";
-		p.argsVariadic(sINST, sDs);
+
+		if(!bCalib){
+			p.sqlCommand = "select dataset, param, pname, ptype, pval, punits from "~
+				"pprop_t where instrument = $1 and dataset = $2;";
+			p.argsVariadic(sINST, sDs);
+		}
+		else{
+			p.sqlCommand = 
+			"select distinct on (dataset,param,pname)\n"~
+			"  dataset, param, pname, ptype, pval, punits\n"~
+			"from (\n"~
+			"    select 0 as grp_ord,dataset,param,pname,ptype,pval,punits from pprop_t\n"~
+			"    where instrument = $1 and dataset = $2\n"~
+			"  union\n"~
+			"    select 1 as grp_ord,dataset,param,pname,ptype,pval,punits from cprop_t\n"~
+			"    where instrument = $1 and dataset = $2 and model is null\n"~
+			"  union\n"~
+			"    select 2 as grp_ord,dataset,param,pname,ptype,pval,punits from cprop_t\n"~
+			"    where instrument = $1 and dataset = $2 and model = $3\n"~
+			") as s\n"~
+			"order by dataset, param, pname, grp_ord desc;\n";
+			p.argsVariadic(sINST, sDs, sModel);
+		}
+
 		immutable(Answer) mPProps = pConn.execParams(p);
 
 
@@ -634,49 +657,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(!bCalib)
 		return jvConf;
 
-	// If there's calibration specific properties, add them.  These are
-	// properties that only apply to the data if they are calibrated
-	sQuery = format!(
-		"select model, dataset, param, pname, ptype, pval, punits from "~
-		"cprop_t where instrument = '%s'")(sINST);
-	if(sModel.length > 0)
-		sQuery ~= format!" and ((model is null) or (model = '%s'))"(sModel);
-	else
-		sQuery ~= format!" and model is null";
-	if(pParams.length > 0)
-		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
-	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
-	sQuery ~= " order by model nulls first, dataset, param;";
-	QueryParams p;
-	p.sqlCommand = sQuery;
-
-	// These are the DB rows with properties by generic first, then model
-	// specific items next
-
-	JsonValue jvCalProps = parseJson(`{}`);
-	
-	debugf("Query: %s\n", sQuery);
-	foreach(ref mProp; pConn.execParams(p).rangify()){
-		string sDs =        mProp["dataset"].as!string;
-		string sParam =     mProp["param"].as!string;
-		string sPropName =  mProp["pname"].as!string;
-
-		if(!(sDs in jvCalProps))
-			jvCalProps[sDs] = parseJson(`{}`);
-
-		if(!(sParam in jvCalProps[sDs]))
-			jvCalProps[sDs][sParam] = parseJson(`{}`);
-		
-		jvCalProps[sDs][sParam][sPropName] = _mkProp(mProp, "");	
-	}
-
-	struct ModelProp{string sDataset; string sParam; string sProp;}
-	ModelProp[] pCalPropSet;  // <-- is dumb.  If properties were dictionaries in
-	                          //     the json files I wouldn't need a tracker.
-	                          //     Why do I keep giving in to "best practices"
-	                          //     on JSON schemas.
 	if(g_mDbToDasType.length == 0)
 		_initValType();
+
 
 	sQuery = format!(
 		"select model, dataset, param, use, physdim, caltype, "~
@@ -691,6 +674,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		sQuery ~= format!" and param in ('%s')\n"(pParams.join("', '"));
 	sQuery ~= format!" and dataset in ('%s')\n"(pDs.join("', '")); 
 	sQuery ~= " order by model nulls first, dataset, param;";
+
+	QueryParams p;
 	p.sqlCommand = sQuery;
 
 	// Must query as strings in order to handle arrays of unknown dimensionality
@@ -718,22 +703,22 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 		// Add properties for the calibration data source and when it was refereneced
 		if(!mCal["extsrc"].isNull){
-			if(!(sDs in jvCalProps))
-				jvCalProps[sDs] = parseJson(`{}`);
-			if(!(sParam in jvCalProps[sDs]))
-				jvCalProps[sDs][sParam] = parseJson(`{}`);
-			jvCalProps[sDs][sParam]["calDataSource"] =  JsonValue([
+
+			if(!("properties" in (*pParam)))
+				(*pParam)["properties"] = parseJson(`[]`);
+
+			((*pParam)["properties"]).array ~= JsonValue([
 				"name":"calDataSource", "value":mCal["extsrc"].as!string
 			]);
 		}
-		if(!mCal["extsrc"].isNull){
-			if(!(sDs in jvCalProps))
-				jvCalProps[sDs] = parseJson(`{}`);
-			if(!(sParam in jvCalProps[sDs]))
-				jvCalProps[sDs][sParam] = parseJson(`{}`);
+		if(!mCal["extdate"].isNull){
+
+			if(!("properties" in (*pParam)))
+				(*pParam)["properties"] = parseJson(`[]`);
 
 			string sCalDate = mCal["extdate"].as!Date.toISOExtString();
-			jvCalProps[sDs][sParam]["calDate"] = JsonValue([
+
+			((*pParam)["properties"]).array ~= JsonValue([
 				"name":"calDate", "type":"datetime", "value":sCalDate
 			]);
 		}
@@ -860,26 +845,6 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			default:
 				enforce(false, format!"Unknown calibration type: %s"(sCalType));
-			}
-		}
-	}
-
-	// Assign the final calibration properties
-	foreach(string sDs; jvCalProps.object.keys()){
-		if(!(sDs in jvConf["datasets"]))
-			continue;
-
-		foreach(string sParam; jvCalProps[sDs].object.keys()){
-
-			if(!(sParam in jvConf["datasets"][sDs]["data"]))
-				continue;
-
-			if(!("properties" in jvConf["datasets"][sDs]["data"][sParam]))
-				jvConf["datasets"][sDs]["data"][sParam]["properties"] = parseJson(`[]`);
-
-			foreach(string sName; jvCalProps[sDs][sParam].object.keys()){
-				jvConf["datasets"][sDs]["data"][sParam]["properties"].array ~= 
-					jvCalProps[sDs][sParam][sName];
 			}
 		}
 	}
