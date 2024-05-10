@@ -266,7 +266,13 @@ int main(string[] argv){
 		}
 	}
 
-	string[] pParams = sParams.split(",");
+	string[] pParams;
+	if(sParams.canFind(',')) 
+		pParams = sParams.split(",");
+	else if(sParams.canFind(" "))
+		pParams = sParams.split(" ");
+	else
+		pParams = sParams.split("☺");
 
 	infof("Connecting to %s", sDbConn);
 	Connection conn = new Connection(sDbConn);
