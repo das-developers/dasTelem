@@ -71,6 +71,27 @@ path = "*/*/*/*/merged"
 lable = "Merged"
 title = "All datasets in a merged stream"
 
+[[directory]]
+path = "gse"
+label = "GSE"
+title = "TRACERS Ground Support Equipment"
+
+[[directory]]
+path = "gse/l0"
+label = "L0"
+title = "Level 0: Binary Packets"
+
+[[directory]]
+path = "gse/l1"
+label = "L1"
+title = "Level 1: Packets processed into numeric data values"
+
+[[directory]]
+path = "gse/ql"
+label = "QL"
+title = "Quicklook: Data values roughly calibrated to physical units"
+
+
 # Source Sets
 # 
 # The update script can output definitions for the following six data source
@@ -91,27 +112,60 @@ title = "All datasets in a merged stream"
 
 [[sources]]
 output      = "inst-l0-packets"
-instruments = "ALL"  # Here for illustration, this is the default
-models      = "ALL"  # here for illustration, this is the default
-path        = "PreFlight/L0/$INST/$MODEL"
+instruments = ["CDPU","ACI","ACE","EFI","MAG","MSC","MAGIC"]    # The default is everything if left empty
+#models     =  # The default is everything if left empty
+path        = "preflight/l0/$INST/$MODEL"
 
 [[sources]]
 output = "inst-l0-coverage"
+instruments = ["CDPU","ACI","ACE","EFI","MAG","MSC","MAGIC"]
 path   = "preflight/l0/$INST/$MODEL"
 
 [[sources]]
 output = "inst-l1-packets"
+instruments = ["CDPU","ACI","ACE","EFI","MAG","MSC","MAGIC"]
 path   = "preflight/l1/$INST/$MODEL/merged"
 
 [[sources]]
 output = "dataset-l1-packets"
-path   = "preflight/l1/$INST/$MODEL/$DATASET
+instruments = ["CDPU","ACI","ACE","EFI","MAG","MSC","MAGIC"]
+path   = "preflight/l1/$INST/$MODEL/$DATASET"
 
 [[sources]]
 output = "inst-ql-packets"
+instruments = ["CDPU","ACI","ACE","EFI","MAG","MSC","MAGIC"]
 path   = "preflight/ql/$INST/$MODEL/merged"
 
 [[sources]]
 output = "dataset-ql-packets"
-path   = "preflight/ql/$INST/$MODEL/$DATASET
+instruments = ["CDPU","ACI","ACE","EFI","MAG","MSC","MAGIC"]
+path   = "preflight/ql/$INST/$MODEL/$DATASET"
+
+
+[[sources]]
+output      = "inst-l0-packets"
+instruments = ["BRT"]
+#models     = # The default is everything if left empty
+path        = "gse/l0/$INST/$MODEL"
+
+[[sources]]
+output = "inst-l0-coverage"
+instruments = ["BRT"]
+path   = "gse/l0/$INST/$MODEL"
+
+[[sources]]
+output = "dataset-l1-packets"
+instruments = ["BRT"]
+path   = "gse/l1/$INST/$MODEL/$DATASET"
+
+[[sources]]
+output = "inst-ql-packets"
+instruments = ["BRT"]
+path   = "gse/ql/$INST/$MODEL/merged"
+
+[[sources]]
+output = "dataset-ql-packets"
+instruments = ["BRT"]
+path   = "gse/ql/$INST/$MODEL/$DATASET"
+
 

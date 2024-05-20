@@ -286,7 +286,7 @@ dcmp_iface';
 create table model_t ( 
 	instrument varchar(16) not null,
 	model      varchar(3) not null,
-	mid        smallint not null check (mid > 0 and mid <= 15),
+	mid        smallint not null check (mid > -1 and mid <= 63),
 	label      text not null,
 	info text not null,
 	
