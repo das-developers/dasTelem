@@ -975,7 +975,7 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 
 	nEnables = 0
 	dData = {}
-	dDataParam = {}
+	dGetParam = {}
 	if 'data' in dRep:
 		
 		list(dRep['data'].keys())
@@ -1003,9 +1003,10 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 			}
 			if 'title' in dVar:
 				dData[sVar]['title'] = dVar['title']
+			nEnables += 1
 
 	if nEnables > 1:
-		dOut['protocol']['httpParams']['read.data'] = dDataParam
+		dOut['protocol']['httpParams']['read.data'] = dGetParam
 		dOut['interface']['data'] = dData
 
 
