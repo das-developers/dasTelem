@@ -643,14 +643,15 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 	   }
 	}
 
+	# If there is more then just a single data enable option, attach a data section
+	nEnables = 0
+	dData = {}
 	if 'data' in dRep:
-		dData = {}
-		dOut['interface']['data'] = dData;
-		
 		list(dRep['data'].keys())
 
 		for sVar in dRep['data']:
 			dVar = dRep['data'][sVar]
+			#print(dVar)
 			dData[sVar] = {
 				"label":dVar["label"],
 				"props":{
@@ -662,6 +663,10 @@ def getFlexPubMerged(dRep, sObjType="HttpStreamSrc"):
 			}
 			if 'title' in dVar:
 				dData[sVar]['title'] = dVar['title']
+			nEnables += 1
+
+	if nEnables > 1:
+		dOut['interface']['data'] = dData;
 
 	if sObjType == 'WebSockSrc':
 		dOut['protocol']['subprotocols'] = ["request"]
@@ -902,17 +907,6 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 					"validRange": [dRep['validBeg'], dRep['validEnd']] # <-- Fill here
 				}
 			},
-			"options": {
-				"label": "Options", "title": "Optional properties for this data source",
-				"props": {
-					"filter": {
-						"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
-						"type":"enum", "value":None, "set" :{
-							"enum": dRep['pktIdList'], "param": "read.apid"
-						},
-					}
-				}
-	      },
 		
 			"examples": [{
 				"settings": {
@@ -966,13 +960,27 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 	   }
 	}
 
+	if len(dRep['pktIdList']) > 1:
+		dOut['interface']['options'] = {
+			"label": "Options", "title": "Optional properties for this data source",
+			"props": {
+				"filter": {
+					"label":"AppID Filter", "title":"Filter output data by CCSDS AppID",
+					"type":"enum", "value":None, "set" :{
+						"enum": dRep['pktIdList'], "param": "read.apid"
+					},
+				}
+			}
+	   }
+
+	nEnables = 0
+	dData = {}
+	dDataParam = {}
 	if 'data' in dRep:
-		dData = {}
-		dOut['interface']['data'] = dData;
 		
 		list(dRep['data'].keys())
 
-		dOut['protocol']['httpParams']['read.data'] = {
+		dGetParam = {
 			"type":"FlagSet","required":False, "flagSep":",",
 			"flags":{
 				sVar:{"value":dRep['data'][sVar]['flag']} 
@@ -987,13 +995,19 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 				"props":{
 					"enabled":{
 						"type":"boolean",
-						"value":dVar["enabled"],
+						#"value":dVar["enabled"],
+						"value":False,
 						"set":{ "value":True, "param":"read.data","flag":sVar}
 					}
 				}
 			}
 			if 'title' in dVar:
 				dData[sVar]['title'] = dVar['title']
+
+	if nEnables > 1:
+		dOut['protocol']['httpParams']['read.data'] = dDataParam
+		dOut['interface']['data'] = dData
+
 
 	if sObjType == 'WebSockSrc':
 		dOut['protocol']['subprotocols'] = ["request"]
@@ -1003,6 +1017,9 @@ def getFlexPubStream(dRep, sObjType="HttpStreamSrc"):
 		dOut['protocol']['httpParams']['comm.rate'] = {
 			"type":"enum", "enum":["realtime","nolimit"], "required":False
 		}
+		if 'options' not in dOut['interface']:
+			dOut['interface']['options'] = {'props':{}}
+
 		dOut['interface']['options']['props']['subscribe'] = {
 			"label": "Transaction", "title": "Select the server communication method",
 			"type":"enum", "value":"request", "set":{"param":"comm.transaction", 
@@ -1046,20 +1063,25 @@ def getInternalStream(dRep):
 		dRep['dataset'].lower().replace('_','-')
 	)
 
+
 	sReadChans = ""
 	if 'data' in dRep:
+
+		# Change the default so that it get's everything!
+		sReadChans = '#[read.data#-P "@"#] '
+
 		#print(json.dumps(dRep, indent="  "))
-		dVars = dRep['data']
-		lDef = [
-			dVars[sKey]['flag'] for sKey in list(dVars.keys()) 
-			if dVars[sKey]['enabled']
-		]
-		sDef = ','.join(lDef)
-		if len(sDef) > 0:
-			sReadChans = "#[read.data#-P @#-P %s]"%sDef
-		elif len(dVars.keys()) > 1:
-			# Allow for an optional selection pattern if there's more then one data item
-			sReadChans = "#[read.data#-P @#] "
+#		dVars = dRep['data']
+#		lDef = [
+#			dVars[sKey]['flag'] for sKey in list(dVars.keys()) 
+#			if dVars[sKey]['enabled']
+#		]
+#		sDef = ','.join(lDef)
+#		if len(sDef) > 0:
+#			sReadChans = "#[read.data#-P "@"#-P %s]"%sDef
+#		elif len(dVars.keys()) > 1:
+#			# Allow for an optional selection pattern if there's more then one data item
+#			sReadChans = "#[read.data#-P "@"#] "
 
 	# Since das2 params can only be mapped to one of the many das3 query keys,
 	# pick one that makes sense
@@ -1283,6 +1305,8 @@ def dataRange(conn):
 		
 		lName = sTbl.split('_')
 		sInst = lName[0][2:].upper()
+		if sInst == 'BRT':  #<<<<< TOTAL HACK! Get rid of this!
+			continue
 		sModel= lName[1]
 		sApid = lName[2]
 		nApid = int(lName[2][1:], 16)
@@ -1402,7 +1426,7 @@ def makeL0Src(opts, conn, sInst, sModel, lValid):
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
-	if len(llApid) > 0:
+	if len(llApid) > 1:
 		dRep['pktIdList'] = []
 		for lApid in llApid:
 			dRep['pktIdList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
@@ -1519,7 +1543,7 @@ def getParamProps(cur, sInst, sDataset=None):
 	for lProp in llProps:
 		if lProp[1] == 'label':
 			dLabels[lProp[0].lower()] = lProp[2]
-		if lProp[1] == 'info':
+		if lProp[1] == 'title':
 			dInfo[lProp[0].lower()] = lProp[2]
 
 	return (dLabels, dInfo)
@@ -1588,7 +1612,7 @@ def makeAllSrc(opts, conn, sInst, sModel, lValid, bMkQuickLook):
 	pout("QUERY: %s"%sQuery)
 	cur.execute(sQuery)
 	llApid = cur.fetchall()
-	if len(llApid) > 0:
+	if len(llApid) > 1:
 		dRep['pktIdList'] = []
 		for lApid in llApid:
 			dRep['pktIdList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
@@ -1775,11 +1799,12 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 			if sChan in dInfo:
 				dRep['data'][sChan.lower()]['title'] = dInfo[sChan]
 
-			if not lChan[1]:
-				# If the channel is not on by default, add a parameter to enable it
-				dRep['params'].append( (lChan[0].lower(), "Enable %s (default off)"%sLabel))
-			else:
-				dRep['params'].append( (lChan[0].lower(), "Enable %s (default on)"%sLabel))
+			#if not lChan[1]:
+			#	# If the channel is not on by default, add a parameter to enable it
+			#	dRep['params'].append( (lChan[0].lower(), "Enable %s (default off)"%sLabel))
+			#else:
+			#	dRep['params'].append( (lChan[0].lower(), "Enable %s (default on)"%sLabel))
+			dRep['params'].append( (lChan[0].lower(), "Enable %s"%sLabel))
 
 	# Get the AppID filters for dasfex sources, das2 doesn't have this opiton
 	# since the one params item is devoted to the channel selection

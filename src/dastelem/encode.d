@@ -90,7 +90,7 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 	throw new ProdException(StreamExc.Server, format!(
 		"Cannot auto-determine fill for %d byte channels of type %s interpreted as %s"
-	)(uLen, sEnc, jvVar["valType"].str));
+	)(uLen, sEnc, jvVar["semantic"].str));
 }
 
 ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
@@ -110,7 +110,7 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 	pBuf.length = nComps * uLen;
 	pBuf[] = cast(ubyte)0;
 
-	string sValType = jvVar["valType"].str;
+	string sValType = jvVar["semantic"].str;
 
 	bool bRepeat = false;
 	// Changes from zero here

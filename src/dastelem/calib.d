@@ -409,7 +409,7 @@ public:
 		}
 
 		if(_calType == CalType.MAP){
-			string sValType = jvCal["valType"].str;
+			string sValType = jvCal["semantic"].str;
 			JsonValue[] pJvCals;
 			if("components" in jvCal){
 				foreach(iComp; 0..jvCal["components"].array.length)
@@ -423,7 +423,7 @@ public:
 		}
 
 		if(_calType == CalType.LINERP){
-			string sValType = jvCal["valType"].str;
+			string sValType = jvCal["semantic"].str;
 			JsonValue[] pJvCals;
 			if("components" in jvCal){
 				foreach(iComp; 0..jvCal["components"].array.length)

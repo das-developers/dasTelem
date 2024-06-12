@@ -9,7 +9,7 @@ import std.exception: enforce;
 import std.datetime:  Date;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
-import std.string:    join, toUpper, replace, split;
+import std.string:    join, toLower, toUpper, replace, split;
 
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
@@ -30,12 +30,12 @@ private void _initValType(){
 	];
 }
 
-// TODO: The proper way to do this would be to pass down context
+// TODO: (hack) The proper way to do this would be to pass down context
 //       dictionaries to provide value substitutions.  Do this later
 //       for now, just look for a couple substitutions we know and 
 //       substitute them
 private string _valSubstitute(string sTplt){
-	return sTplt.replace("#[aprop:short_token]","ts1").replace("#[cmd:ql#l1b#l1a]","l1a");
+	return sTplt.replace("#[aprop:short_token]","TS1").replace("#[cmd:ql#l1b#l1a]","l1a");
 }
 
 private JsonValue _mkProp(ref Row mRow, string sPrefix)
@@ -57,7 +57,7 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 				mProp["type"] = g_mDbToDasType[sTmp];
 			break;
 		case "pval":
-			// TODO: The proper way to do this would be to pass down context
+			// TODO: (Hack) The proper way to do this would be to pass down context
 			//       dictionaries to provide value substitutions.  Do this later
 			//       for now, just look for a couple substitutions we know and 
 			//       substitute them
@@ -72,6 +72,11 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 		default:  enforce(false, "Unrecognized DB Schema change"); break;
 		}
 	}
+
+	// TODO: Remove this Hack after the workshop!
+	if(mProp["name"] == "cdfName")
+		mProp["value"] = mProp["value"].toLower();
+
 	return JsonValue(mProp);
 }
 
@@ -472,7 +477,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			// Similar items for vectors or scalars
 			string sValType = mVarRow["valtype"].as!string;
-			JsonValue jvVar = ["valType": sValType, "units":mVarRow["units"].as!string];
+			JsonValue jvVar = ["semantic": sValType, "units":mVarRow["units"].as!string];
 			
 			int[] pShape = mVarRow["shape"].as!(int[]);
 			jvVar["shape"] = pShape;
@@ -519,7 +524,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					jvVar["sequence"] = ["minval":to!double(pStr[0]), "interval":to!double(pStr[1])];
 					break;
 				default:
-					enforce(false, format!"Unsupported valType for sequence '%s'"(sValType));
+					enforce(false, format!"Unsupported semantic for sequence '%s'"(sValType));
 				}
 			}
 			else {
@@ -727,10 +732,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		if(!("cals" in (*pParam))) 
 			(*pParam)["cals"] = parseJson(`{}`);
 
-		string sCalType = mCal["calType"].as!string;
-		string sValType = mCal["valType"].as!string;
+		string sCalType = mCal["caltype"].as!string;
+		string sValType = mCal["valtype"].as!string;
 		(*pParam)["cals"][sUse] = [
-			"units": mCal["units"].as!string, "valType": sValType,  "calType": sCalType
+			"units": mCal["units"].as!string, "semantic": sValType,  "calType": sCalType
 		];
 		if(bNullModel)
 			(*pParam)["cals"][sUse]["calModel"] = null;

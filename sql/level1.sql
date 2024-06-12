@@ -405,7 +405,7 @@ begin
 	end if;
 	if sInfo is not null then
 		insert into pprop_t (instrument, dataset, param, pname, pval)
-			values (sInst, sDs, sParam, 'info', sInfo);
+			values (sInst, sDs, sParam, 'title', sInfo);
 	end if;
 
 	insert into var_t (
@@ -444,7 +444,7 @@ begin
 	end if;
 	if sInfo is not null then
 		insert into pprop_t (instrument, dataset, param, pname, pval)
-			values (sInst, sDs, sParam, 'info', sInfo);
+			values (sInst, sDs, sParam, 'title', sInfo);
 	end if;
 
 	insert into var_t (

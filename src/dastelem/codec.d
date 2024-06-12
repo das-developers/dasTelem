@@ -571,12 +571,12 @@ static if(SF == StreamFmt.v30){
 
 			// Select things that change based on quicklook, or not quicklook
 			string sUnits = jvVar["units"].str;
-			string sValType = jvVar["valType"].str;
+			string sValType = jvVar["semantic"].str;
 			if(bCalib){
 				if(("cals" in jvParam)&&(sUse in jvParam["cals"])){
 					jvCal = jvParam["cals"][sUse];
 					sUnits = jvCal["units"].str;
-					sValType = jvCal["valType"].str;
+					sValType = jvCal["semantic"].str;
 				}
 			}
 
@@ -590,13 +590,13 @@ static if(SF == StreamFmt.v30){
 			}
 
 			if(bScalar){
-				packet.writef!"    <scalar use=\"%s\" valType=\"%s\" %s %s units=\"%s\">\n"(
+				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" %s %s units=\"%s\">\n"(
 					sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
 			else{
 				packet.writef!(
-					"    <vector use=\"%s\" vecClass=\"cartesian\" valType=\"%s\" %s %s units=\"%s\">\n"
+					"    <vector use=\"%s\" vecClass=\"cartesian\" semantic=\"%s\" %s %s units=\"%s\">\n"
 				)(
 					sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), sUnits
 				);
@@ -1051,9 +1051,9 @@ Encoding calEncode(
 	//  Reorder the DsCodec constructor so that the VarCalib structs are 
 	//  created BEFORE the header is output
 	
-	if(!("valType" in jvCal))
+	if(!("semantic" in jvCal))
 		throw new ProdException(StreamExc.Server, format!(
-			"Calibrated data 'valType' missing for '%s' packet data"
+			"Calibrated data 'semantic' missing for '%s' packet data"
 		)(pPath.join("/")));
 
 	// Here we work backwards, given the output type of an expected 
@@ -1068,7 +1068,7 @@ Encoding calEncode(
 	short nSize;  //<-- This is too short for some string data outputs
 
 	// See quicklook.sql, cal_t.valtype for a list of acceptable values
-	switch(jvCal["valType"].str){
+	switch(jvCal["semantic"].str){
 		case "bool": sEnc = "byte"; nSize = 1; break;
 
 		// Int conversions are almost never going to come up.  Just hard lock
