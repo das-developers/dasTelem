@@ -288,10 +288,13 @@ def getFlexL0Cover(dRep):
 				"read.time.min": {"required": True, "type": "isotime"},
 				"read.time.max": {"required": True, "type": "isotime"},
 				"read.time.inter":{"required": True, "type": "real"},
-				"format.type": {"required": False,"type": "enum","enum": ["das", "ccsds"]},
+				"format.type": {"required": False,"type": "enum","enum": ["das", "csv"]},
 				"format.secfrac": { "required": False, "type": "integer", "range": [0,9]},
 				"format.sigdigit": { "required": False,"type": "integer", "range": [2,17]},
 				"format.delim": {"required": False,"type":"string"},
+				"format.headers": {"required":False,"type":"boolean"},
+				"format.csv.props": {"required":False, "type":"boolean"},
+				"format.csv.dsid": {"required":False, "type":"boolean"},
 				"format.serial": {
 					"name": "Serialization","required": False,"type": "enum",
 					"enum": ["text","binary"]
@@ -364,9 +367,9 @@ def getFlexL0Cover(dRep):
 							}
 						},
 						"fracSecs": {
-			            "label": "Factional Seconds",
-	            		"title": "Number of fractional seconds digits in text streams",
-	            		"value": 3, "set": {"param": "format.secfrac"}
+							"label": "Factional Seconds",
+							"title": "Number of fractional seconds digits in text streams",
+							"value": 3, "set": {"param": "format.secfrac"}
 						},
 						"sigDigits": {
 							"label": "Significant Digits",
@@ -375,6 +378,55 @@ def getFlexL0Cover(dRep):
 						}
 					},
 					"order": [ "enabled", "version", "serial", "sigDigits", "fracSecs"]
+				},
+				"csv":{
+					"label":"CSV stream", "title":"(Comma) Separated Values for export",
+					"mimeTypes":["text/csv"],
+					"props":{
+						"enabled": {
+							"type": "boolean", "xorGroup": "format", "value": False,
+							"set": {"value": True, "param": "format.type", "pval": "csv"}
+						},
+						"attributes":{
+							"value":False,	"type":"boolean", "label":"Attributes",
+							"title":"Output data object property rows",
+							"set":{"value":True, "param":"format.csv.props", "pval":"1"}
+						},
+						"headers":{
+							"value":True,	"type":"boolean", "label":"Headers",
+							"title":"Output column headers",
+							"set":{"value":False, "param":"format.headers", "pval":"1"}
+						},
+						"datasetIds":{
+							"value":True, "type":"boolean", "label":"Dataset IDs",
+							"title":"Output the dataset ID column", "pval":"1",
+							"set":{"value":False, "param":"format.csv.dsid","pval":"1"}
+						},
+						"delimiter":{
+							"value":"Semicolon", "type":"enum", "label":"Value Separator",
+							"set":{
+								"param":"format.delim", 
+								"enum":[
+									{"value":"Comma","pval":","},{"value":"Semicolon","pval":";"},
+									{"value":"Pipe","pval":"|"},{"value":"Tab","pval":"tab"}
+								]
+							}
+						},
+						"fracSecs": {
+							"label": "Factional Seconds",
+							"title": "Number of fractional seconds digits in text streams",
+							"value": 3, "set": {"param": "format.secfrac"}
+						},
+						"sigDigits": {
+							"label": "Significant Digits",
+							"title": "General significant digits for values in text streams",
+							"value": 5, "set": {"param": "format.sigdigit"}
+						}
+					},
+					"order":[
+						"enabled","attributes","headers","datasetIds","delimiter","fracSecs",
+						"sigDigits"
+					]
 				}
 			}
 		}
@@ -404,9 +456,10 @@ def getInternalL0(dRep):
 			]
 		},
 
-		"commands": [
-			{
-				"label": "ccsds reader", "title": "Raw upstream data reader",
+		"commands": {
+			"ccsds_reader":{
+				"label":"dastlm_l0db_reader",
+				"title":"Raw upstream data reader",
 				"order": 1, "output": {"type": "ccsds"},
 				"template": [
 					"%(invoke)s dastlm_l0db_reader #[read.apid#-I @#] "%dRep,
@@ -418,7 +471,7 @@ def getInternalL0(dRep):
 				]
 				# "trigger" section left out, this one is always triggered
 			}
-		]
+		}
 	}
 
 	return dOut
@@ -444,7 +497,7 @@ def getInternL0Cover(dRep):
 			},
 			"defaults": {
 				"das2": { "format.type": "das", "format.version": "2"},
-				"flex": { "format.type": "das", "format.version": "3"},
+				"flex": { "format.type": "das", "format.version": "3"}
 			}
 		},
 	
@@ -455,45 +508,66 @@ def getInternL0Cover(dRep):
 			]
 		},
 	
-		"commands": [
-			{
-				"label": "dastlm_l0db_cover2", "title": "Packet data rate for an instrument",
+		"commands": {
+			"das2_reader":{
+				"label": "dastlm_l0db_cover2",
+				"title": "Packet data rate for an instrument",
 				"order": 1, "output": {"type": "das", "version": "2"},
 				"template": [
 					"%(invoke)s dastlm_l0db_cover2"%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.inter] #[read.time.min] #[read.time.max]"
 				],
-				"triggers":[
-					{"key":"format.type","value":"das"}, {"key":"format.version","value":"2"}
-					# TODO: Add or property that will trigger this if CSV is desired also
+				"activation":[
+					{"key":"read.time.min"},{"key":"format.type","value":"das"},
+					{"key":"format.version","value": "2"},
 				]
 			},
-	
-			{
-				"label": "dastlm_l0db_cover", "title": "Packet data rate for an instrument",
+			"das3_reader":{
+				"label": "dastlm_l0db_cover",
+				"title":"Packet data rate for an instrument",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
 					"%(invoke)s dastlm_l0db_cover"%dRep,
 					"%(instrument)s %(model)s"%dRep, # <-- Fill Here
 					"#[read.time.inter] #[read.time.min] #[read.time.max]"
 				],
-				"triggers":[
-					{"key":"format.type", "value":"das"}, {"key":"format.version", "value":"3"}
+				"activation":[
+					{"key":"read.time.min"},{"key":"format.type","value":"das"},
+					{"key":"format.version","value": "3"},
 				]
 			},
-			{
-				"label": "das2_ascii", "title": "das 2 binary to text",
+			"das2_ascii":{
+				"label":"das2_ascii",
+				"title": "das 2 binary to text",
 				"order": 5, 
 				"template": "das2_ascii -c #[format.secfrac#-s @#] #[format.sigdigit#-r @#]",
-				"triggers": [
+				"activation": [
 					{"key":"format.type","value":"das"},{"key":"format.version","value": "2"},
 					{"key":"format.serial","value": "text"}
 				],
 				"input": {"type": "das","version": "2"},
 				"output": {"type": "das","version": "2","variant": "text"},
+			},
+			"das_csv":{
+				"label":"das3_csv",
+				"title":"das 2/3 to delimited UTF-8 stream",
+				"order": 5,
+				"template":[ 
+					"das3_csv #[format.headers# #-n] #[format.csv.props#-p#] ",
+					"#[format.csv.dsid# #-i] #[format.secfrac#-s @#] ",
+					"#[format.sigdigit#-r @#] #[format.delim#-d \"@\"#]"
+				],
+				"activation":[
+					{"key":"format.type","value":"csv"}
+				],
+				"set":[
+					{"key":"format.type","value":"das"},{"key":"format.version","value":"3"}
+				],
+				"input":{"type":"das", "version": "3"},
+				"output":{"type":"csv"}
 			}
-		]
+		}
 	}
 
 	return dOut
@@ -712,9 +786,10 @@ def getInternalMerged(dRep):
 			]
 		},
 	
-		"commands": [	
-			{
-				"label": "das3 reader", "title": "Full resolution upstream data reader",
+		"commands": {
+			"das3_reader":{
+				"label": "dastlm_l1db_reader", 
+				"title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader %(_quicklook)s #[read.apid#-I @#] "%dRep,
@@ -725,7 +800,7 @@ def getInternalMerged(dRep):
 					{"key":"format.type", "value":"das"}, {"key":"format.version", "value":"3"}
 				]
 			}
-		]
+		}
 	}
 
 	return dOut
@@ -1115,9 +1190,10 @@ def getInternalStream(dRep):
 			]
 		},
 	
-		"commands": [
-			{
-				"label": "das2 reader", "title": "Full resolution upstream data reader",
+		"commands":{
+			"das2_reader":{
+				"label":"dastlm_l1db_reader2",
+				"title": "Legacy full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "2"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader2 %(_quicklook)s %(_datasetOpt)s "%dRep,
@@ -1133,9 +1209,9 @@ def getInternalStream(dRep):
 					# TODO: Add or property that will trigger this if CSV is desired also
 				]
 			},
-	
-			{
-				"label": "das3 reader", "title": "Full resolution upstream data reader",
+			"das3_reader":{
+				"label":"dastlm_l1db_reader",
+				"title": "Full resolution upstream data reader",
 				"order": 1, "output": {"type": "das", "version": "3"},
 				"template": [
 					"%(invoke)s dastlm_l1db_reader %(_quicklook)s %(_datasetOpt)s "%dRep,
@@ -1150,9 +1226,9 @@ def getInternalStream(dRep):
 					{"key":"format.type", "value":"das"}, {"key":"format.version", "value":"3"}
 				]
 			},
-	
-			{
-				"label": "das2_bin_avgsec", "title": "Reduce in time by averaging",
+			"das2_average":{
+				"label":"das2_bin_avgsec",
+				"title":"Legacy time resolution reducer",
 				"order": 3,
 				"input": { "type": "das","version": "2"},
 				"output": {"type": "das", "version": "2"},
@@ -1162,9 +1238,8 @@ def getInternalStream(dRep):
 					{"key":"format.type","value":"das"}, {"key":"format.version","value":"2"}
 				]
 			},
-	
-			{
-				"label": "das2_ascii", "title": "das 2 binary to text",
+			"das2_ascii":{
+				"label": "das 2 binary to text",
 				"order": 5, 
 				"template": "das2_ascii -c #[format.secfrac#-s @#] #[format.sigdigit#-r @#]",
 				"triggers": [
@@ -1173,8 +1248,26 @@ def getInternalStream(dRep):
 				],
 				"input": {"type": "das","version": "2"},
 				"output": {"type": "das","version": "2","variant": "text"},
+			},
+			"das_csv":{
+				"label":"das3_csv",
+				"title":"das 2/3 to delimited UTF-8 stream",
+				"order": 5,
+				"template":[ 
+					"das3_csv #[format.headers# #-n] #[format.csv.props#-p#] ",
+					"#[format.csv.dsid# #-i] #[format.secfrac#-s @#] ",
+					"#[format.sigdigit#-r @#] #[format.delim#-d \"@\"#]"
+				],
+				"activation":[
+					{"key":"format.type","value":"csv"}
+				],
+				"set":[
+					{"key":"format.type","value":"das"},{"key":"format.version","value":"3"}
+				],
+				"input":{"type":"das", "version": "3"},
+				"output":{"type":"csv"}
 			}
-		]
+		}
 	}
 
 	return dOut
