@@ -76,7 +76,7 @@ struct MonotonicMap{
 
 					b[iComp] = aRealAry[iUseMap][nIndex];
 				}
-				output = b[];
+				output = b[0..input.components];
 			}
 		);
 
