@@ -461,7 +461,8 @@ private:
 			}
 
 			if(bHasNonFillData){
-				buf.put(packet.bytes);
+				ubyte[] pDebug = packet.bytes();
+				buf.put(pDebug);
 				++nPktsWritten;
 			}
 

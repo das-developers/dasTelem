@@ -461,7 +461,7 @@ package struct ChanDecoder {
 	 + Extracted items are not byte-swapped, merely byte aligned.  
 	 +
 	 + Signed values have the sign extended if the destination space is larger than
-	 + the source space.  The smalled signed value allowed is 2-bits.  Assumes 2's
+	 + the source space.  The smallest signed value allowed is 2-bits.  Assumes 2's
 	 + complement for any signed values.
 	 +
 	 + Params:

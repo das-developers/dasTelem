@@ -435,6 +435,9 @@ public:
 		if( outEnc == EncodingType.UBYTE )
 			packet.write( item.as!ubyte());
 
+		//ushort[3] aDebug;
+		//ushort uDebug0, uDebug1, uDebug2;
+
 		// The multibyte values
 		Endian endian = (
 			outEnc == EncodingType.LE_INT  || 
@@ -445,17 +448,17 @@ public:
 		if(outEnc == EncodingType.LE_INT || outEnc == EncodingType.BE_INT){
 			if(endian == LE){
 				switch(outSzEa){
-					case 2: packet.write!LE( item.as!short() ); break;
-					case 4: packet.write!LE( item.as!int()   ); break;
-					case 8: packet.write!LE( item.as!long()  ); break;
+					case 2: packet.write!LE( item.as!short() ); return true;
+					case 4: packet.write!LE( item.as!int()   ); return true;
+					case 8: packet.write!LE( item.as!long()  ); return true;
 					default: return false;
 				}
 			}
 			else{
 				switch(outSzEa){
-					case 2: packet.write!BE( item.as!short() ); break;
-					case 4: packet.write!BE( item.as!int()   ); break;
-					case 8: packet.write!BE( item.as!long()  ); break;	
+					case 2: packet.write!BE( item.as!short() ); return true;
+					case 4: packet.write!BE( item.as!int()   ); return true;
+					case 8: packet.write!BE( item.as!long()  ); return true;
 					default: return false;
 				}
 			}
@@ -464,17 +467,17 @@ public:
 		if(outEnc == EncodingType.LE_UINT || outEnc == EncodingType.BE_UINT){
 			if(endian == LE){
 				switch(outSzEa){
-					case 2: packet.write!LE( item.as!ushort() ); break;
-					case 4: packet.write!LE( item.as!uint()   ); break;
-					case 8: packet.write!LE( item.as!ulong()  ); break;
+					case 2: packet.write!LE( item.as!ushort() ); return true;
+					case 4: packet.write!LE( item.as!uint()   ); return true;
+					case 8: packet.write!LE( item.as!ulong()  ); return true;
 					default: return false;
 				}
 			}
 			else{
 				switch(outSzEa){
-					case 2: packet.write!BE( item.as!ushort() ); break;
-					case 4: packet.write!BE( item.as!uint()   ); break;
-					case 8: packet.write!BE( item.as!ulong()  ); break;
+					case 2: packet.write!BE( item.as!ushort() ); return true;
+					case 4: packet.write!BE( item.as!uint()   ); return true;
+					case 8: packet.write!BE( item.as!ulong()  ); return true;
 					default: return false;
 				}
 			}
@@ -483,20 +486,20 @@ public:
 		if(outEnc == EncodingType.LE_REAL || outEnc == EncodingType.BE_REAL){
 			if(endian == LE){
 				switch(outSzEa){
-					case 4: packet.write!LE( item.as!float() ); break;
-					case 8: packet.write!LE( item.as!double()); break;
+					case 4: packet.write!LE( item.as!float() ); return true;
+					case 8: packet.write!LE( item.as!double()); return true;
 					default: return false;
 				}
 			}
 			else{
 				switch(outSzEa){
-					case 4: packet.write!BE( item.as!float() ); break;
-					case 8: packet.write!BE( item.as!double()); break;
+					case 4: packet.write!BE( item.as!float() ); return true;
+					case 8: packet.write!BE( item.as!double()); return true;
 					default: return false;
 				}
 			}
 		}
-		return true;
+		return false;
 	}
 
 	/++ encode the requested number of component sets to a packet buffer.  Always
