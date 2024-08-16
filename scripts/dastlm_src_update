@@ -1910,9 +1910,6 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 	else: dRep['streamDesc'] = sLabel
 
 	# CDPU, SatSim-1, LVPS
-	dRep['description'] = "%s %s: %s %s"%(
-		sInst, dRep['modelLabel'], dRep['streamTitle'], sLongLvl
-	)
 	dRep['label']  = sDataset.replace('_','-')
 	dRep['name']   = "%s_%s_%s"%(sInst, sModel, sDataset)
 	dRep['title']  = dRep['streamTitle']
@@ -1967,6 +1964,12 @@ def makeStreamSrc(opts, conn, sInst, sModel, sDataset, lValid, bDoQL):
 		dRep['pktIdList'] = []
 		for lApid in llApid:
 			dRep['pktIdList'].append({'value':'x%03x'%(lApid[0]), 'title':lApid[1]})
+
+	# Now have enough info to make a good description
+	sPkts = "(%s)"%( ", ".join( [ "x%03x"%(l[0]) for l in llApid ]) )
+	dRep['description'] = "%s %s: %s %s %s"%(
+		sInst, dRep['modelLabel'], dRep['streamTitle'], sLongLvl, sPkts
+	)
 
 	# Information should be ready, write the source set.
 	sDir = pjoin(opts.sCatDir, 'root', dRep['lowerId'])
