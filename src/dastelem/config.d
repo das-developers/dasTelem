@@ -477,7 +477,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			// Similar items for vectors or scalars
 			string sValType = mVarRow["valtype"].as!string;
-			JsonValue jvVar = ["semantic": sValType, "units":mVarRow["units"].as!string];
+			string sUnits   = mVarRow["units"].as!string;
+			string sSemantic = sUnits == "TT2000" ? "datetime" : sValType;
+			JsonValue jvVar = ["semantic": sSemantic, "units":mVarRow["units"].as!string];
 			
 			int[] pShape = mVarRow["shape"].as!(int[]);
 			jvVar["shape"] = pShape;
