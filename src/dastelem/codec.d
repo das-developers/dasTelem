@@ -836,8 +836,11 @@ else{
 						_propUnitsToLbl(jvParam, "label", jvCal["units"].str);
 				}
 				
+				// Value to string calibrations don't work in das2.  For those act as
+				// if there was no calibration data
 				Encoding encCent;
-				if(jvCal.isNull())
+				bool bHaveCal = (! jvCal.isNull()) && (jvCal["semantic"].str != "string");
+				if(!bHaveCal)
 					encCent = valEncode!(StreamFmt.v22)(
 						chanEncode(jvCent, [_name, "data", sParam, "center"])
 					);
@@ -848,7 +851,7 @@ else{
 
 				string sType = legacyEncode(encCent);
 
-				string sUnits = jvCal.isNull ? jvCent["units"].str : jvCal["units"].str;
+				string sUnits = bHaveCal ? jvCal["units"].str : jvCent["units"].str;
 
 				// Slide in our automatically determined fill values, these are always
 				// doubles for das2

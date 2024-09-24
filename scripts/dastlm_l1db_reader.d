@@ -326,7 +326,7 @@ int main(string[] argv){
 		else
 			sSuffix = "";
 		
-		string sDataLevel = "Level 1";
+		string sDataLevel = "L1a";
 		if(bQuicklook) sDataLevel = "QuickLook";
 		sTitle = format!"%s %s - %s %s"(
 			sInst.toUpper(), sModel.toUpper(), sDataLevel, sSuffix
