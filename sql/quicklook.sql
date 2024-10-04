@@ -1,7 +1,76 @@
 -- Quicklook calibration
 
+
 drop table if exists cal_t;
 drop table if exists cprop_t;
+drop table if exists fprop_t;
+drop table if exists compsys_t;
+drop table if exists frame_t;
+
+-- Update the schema version each time it changes so folks have an idea what is loaded
+
+insert into version_t (item, version, revdate ) values ('dastelem', '0.5.0', '2024-09-25')
+on conflict (item) do update set version = EXCLUDED.version, revdate = EXCLUDED.revdate;
+
+
+-- ------------------------------------------------------------------------- --
+
+create table frame_t (
+	frame     varchar(32) not null primary key,
+	refbody   varchar(32) not null,
+	bodyfixed bool default true,  -- If true rotates with body, if not just centered on it
+	summary text not null
+);
+
+comment on table frame_t is 
+'Vectors can calibrate into a coordinate frame.
+this table servers to correlate frame IDs to 
+descriptions.  The full SPICE definition of a 
+frame is not included here, just a way to reference
+it.';
+
+create table compsys_t (
+	compsys varchar(32) not null primary key,
+	dirs varchar(4)[3]  not null,
+	needref boolean default false,    -- True for coordinate systems that reference a body surface
+	refsurf varchar(32) default null, -- Can be false, thus apps know they need a reference body surface
+	                                  -- This allows for 'virtual' coordinate systems that aren't complete
+	summary text        not null      -- but at least signal the need for an external processing step
+);
+
+comment on table compsys_t is 
+'Once a frame has been defined, vector components can be
+represented in that frame in a variety of ways.  This 
+table provided a predefined list of vector component 
+specification systems.
+';
+
+insert into compsys_t (compsys,dirs,needref,summary) values
+	('cartesian',   '{"x","y","z"}', false, 'Standard 3-axis system, the basis for other systems'),
+	('cylindrical', '{"ρ","ϕ","z"}', false, 'ρ radial dir. in x,y plane, ϕ = angle from X axis in x,y plane, z unchanged'),
+	('spherical',   '{"r","θ","ϕ"}', false, 'r is radial out,  θ = colatitude ("north pole" is at 0°), ϕ angle from X axis in x,y'),
+	('centric',     '{"r","ϕ","θ"}', false, 'Same as spherical, but θ = latitude (equater is at 0°)'),
+	('detic',       '{"ϕ","θ","a"}', true,  'Elliptical system θ = latitude (equater is at 0°) and  a = +alt outside reference ellipsoid'),
+	('graphic',     '{"ϕ","θ","a"}', true,  'Tied to a reference ellipsoid, ϕ = +long to WEST, θ = lat, a = +alt outside)')
+;
+
+-- ------------------------------------------------------------------------- --
+
+create table fprop_t (
+	frame varchar(32) not null references frame_t (frame),
+
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+	pval text not null,
+	punits text not null default '',	
+
+	unique (frame, pname)
+);
+
+comment on table fprop_t is 
+'properties associated with a frame, 
+will be emitted in the stream header';
 
 -- ------------------------------------------------------------------------- --
 
@@ -13,7 +82,7 @@ create table cprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -39,6 +108,11 @@ create table cal_t (
 	param varchar(32) not null,
 	use varchar(16) not null default 'center',
 	physdim varchar(32) not null default '',
+
+	frame varchar(32) default null references frame_t (frame),
+	compsys   varchar(32) default 'cartesian' references compsys_t (compsys),
+	dirs  int[] default null,
+
 	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t')),
 	caldata text[][] not null,
 	units text not null,
@@ -53,7 +127,15 @@ create table cal_t (
 
 	foreign key (instrument, model) references model_t (instrument, model),
 
-	unique(instrument, model, dataset, param, use)
+	unique(instrument, model, dataset, param, use),
+
+	-- Checking vector frame references
+	check (
+		(frame is null     and  dirs is     null) or
+		(frame is not null and  dirs is not null)
+	),
+
+	check (array_length(dirs, 1) < 4)
 );
 
 comment on table cal_t is
@@ -100,8 +182,15 @@ begin
 			NEW.instrument, NEW.dataset, NEW.param, NEW.use;
 		end if;
 
+		-- New for v0.5: Allow a calibration to turn a scalar into a vector so the
+		-- number of entries can be *more* then the number of components.
+		-- possible mappings are:
+		--
+		-- 1 input  -> N cals -> N outputs
+		-- N inputs -> 1 cal  -> N outputs
+
 		nNewComp = array_length(NEW.caldata, 1);
-		if ((nNewComp <> 1) and (nComp <> nNewComp)) then
+		if ((nNewComp <> 1) and (nComp <> 1) and (nComp <> nNewComp)) then
 			raise exception 
 			'For parameter %, caldata array outer size is neither number of components (%), or 1',
 			NEW.param, nComp

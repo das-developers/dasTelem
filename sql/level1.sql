@@ -92,7 +92,7 @@ drop table if exists prop_t;
 create table prop_t (
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 	unique(pname)
@@ -102,18 +102,17 @@ comment on table prop_t is
 'Properties to attach to all streams for the mission project';
 
 create table aprop_t (
-	host varchar(12) not null,
-	ttbeg bigint not null,
+	assembly varchar(16) not null references assembly_t(assembly),
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
-	unique(host, ttbeg, pname)
+	unique(assembly, pname)
 );
 
 comment on table aprop_t is 
-'Properties to attache to all streams for a given instrument host/assembly';
+'Properties to attach to all streams for a given instrument host/assembly';
 
 
 create table iprop_t (
@@ -121,7 +120,7 @@ create table iprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -135,12 +134,12 @@ comment on table iprop_t is
 'Properties to attach to any stream for an instrument.';
 
 create table mprop_t (
-	instrument varchar(5) not null,
+	instrument varchar(16) not null,
 	model      varchar(3) not null,
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -212,7 +211,7 @@ create table dprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -231,8 +230,9 @@ create table param_t (
 
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
-	param varchar(32) not null,  -- Coordinates have special param names
+	param varchar(32) not null,  
 	frame varchar(32) default null, -- Ref. frame for any vector varibles in param
+	axis varchar(4) default null,   -- If a coordinate, put perferred plot axis here
 
 	pdim varchar(32) not null,
 	coord bool not null,         -- Set automatically by trigger
@@ -255,13 +255,10 @@ as $do$
 declare
 	nMaxSeq int;
 begin
-	if NEW.param in ('x','y','z','r','ρ','θ','φ','t') then
+	if NEW.axis in ('x','y','z','r','ρ','θ','φ','t') then
 		NEW.coord = true;
 		NEW.seq = 0;
 	else
-		if NEW.param is null then
-			NEW.param = NEW.pdim;
-		end if;
 		NEW.coord = false;
 
 		select max(seq) into nMaxSeq from param_t where not coord and
@@ -271,6 +268,11 @@ begin
 		else
 			NEW.seq = nMaxSeq + 1;
 		end if;
+
+	end if;
+	
+	if NEW.param is null then
+		NEW.param = NEW.pdim;
 	end if;
 	
 	return NEW;
@@ -288,7 +290,7 @@ create table pprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','dt','dtr','i','ir', 'r', 'rr','s')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -308,8 +310,7 @@ create table var_t (
 	param varchar(32) not null,
 	use varchar(16) not null default 'center' check(use in ('reference','center','offset','width')),
 	comps smallint not null default 1 check(comps > 0),
-	cnames varchar(32)[] default null,
-
+	
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','pkt')),
 	valtype varchar(8) not null
 		check (valtype in ('bool','int','real','string','datetime')),
@@ -326,8 +327,8 @@ create table var_t (
 	--   variable changes with this index, and index has a fixed range: >0	
 	shape int[] not null default array[-1],
 	
-	-- If more then one component, have a component label
-	check( (comps = 1) or (cnames is not null)),
+	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param)
+		on delete no action on update cascade,
 
 	unique (instrument, dataset, param, use)
 );
@@ -368,14 +369,14 @@ begin
 		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
 	end if;
 
-	insert into param_t (instrument, dataset, param, pdim) values
-		(sInst, sDs, sAxis, 'time');
+	insert into param_t (instrument, dataset, param, pdim, axis) values
+		(sInst, sDs, 'time', 'time', sAxis);
 
 	insert into pprop_t (instrument, dataset, param, pname, pval) values
-		(sInst, sDs, sAxis, 'label', 'UTC');
+		(sInst, sDs, 'time', 'label', 'UTC');
 
 	insert into var_t (instrument, dataset, param, datasrc, valtype, units) values
-		(sInst, sDs, sAxis, 'pkt', 'datetime', 'TT2000');
+		(sInst, sDs, 'time', 'pkt', 'datetime', 'TT2000');
 end
 $do$ language plpgsql;
 
@@ -739,14 +740,21 @@ $do$ language plpgsql;
 create trigger trig_chan before insert or update on chan_t
 	for each row execute function trig_chan();
 
+-- Old 0.4 version, drop it if it's still around
 drop procedure if exists chan_time(
-	bit(12), varchar(5), varchar(16), varchar(32),
-	int, varchar(16), int, varchar(6)
+	bit(12), varchar(5), varchar(16), varchar(32), int, varchar(16), int, varchar(6)
 );
 
+drop procedure if exists chan_time(
+	bit(12), varchar(5), varchar(16), int, varchar(16), int, varchar(6)
+);
+
+
+-- Assumes parameter name is time for the associated variable.  Defaults to
+-- center times.  Suppose could default to begin times!
 create procedure chan_time(
-	xPktId bit(12), sInst varchar(5), sDs varchar(16), sParam varchar(32),
-	nItems int, sIncrement varchar(16), nBytes int, sEnc varchar(6)
+	xPktId bit(12), sInst varchar(5), sDs varchar(16), nItems int, 
+	sIncrement varchar(16), nBytes int, sEnc varchar(6)
 ) as $do$
 declare
 	nPktId int;
@@ -756,13 +764,13 @@ begin
 		insert into chan_t (
 			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
 		) values (
-			nPktId, sInst, sDs, sParam, nItems, true, array['pkttime'], null, nBytes, sEnc
+			nPktId, sInst, sDs, 'time', nItems, true, array['pkttime'], null, nBytes, sEnc
 		);
 	else
 		insert into chan_t (
 			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
 		) values (
-			nPktId, sInst, sDs, sParam, nItems, true, array['pkttime'], array[sIncrement],
+			nPktId, sInst, sDs, 'time', nItems, true, array['pkttime'], array[sIncrement],
 			nBytes, sEnc
 		);
 	end if;	

@@ -32,6 +32,8 @@ drop table if exists param_t;
 drop table if exists dprop_t;
 drop table if exists dataset_t;
 drop table if exists time_seg_t;
+drop table if exists aprop_t;
+drop table if exists member_t;
 drop table if exists assembly_t;
 drop table if exists mprop_t;
 drop table if exists model_t;
@@ -42,6 +44,7 @@ drop table if exists inst_t;
 drop table if exists prop_t;
 drop table if exists field_t;
 drop table if exists header_t;
+drop table if exists version_t;
 
 -- Permissions and Roles ------------------------------------------------------
 -- There are basically to levels of access/permissions
@@ -155,6 +158,13 @@ create table inst_t(
 	sci_email text    -- instead
 );
 
+-- Make the base schema queriable ----------------------------------------- --
+create table version_t (
+	item varchar(32) not null primary key,
+	applies varchar(32) default null,
+	version varchar(16) not null,
+	revdate timestamp without time zone not null
+);
 
 -- Telemetry Headers ----------------------------------------------------- --
 
@@ -303,32 +313,35 @@ comment on table model_t is
 -- Often you want to know what sets of instruments were connected at the
 -- same time.  That is the purpose of the assembly table.  It relates 
 -- groups of instruments and a CDPU to a platform.
---
--- The most important assemblies are Tracers-A and Tracers-B, but we won't
--- know those until mission simulation.
---
--- TODO: Change this to a many-to-many map to inst_t and remove the 
---       TRACERS specific columns
+
 create table assembly_t (
-	host varchar(12) not null,
-	ttbeg  bigint not null,
-	ttend  bigint,
-	cdpu  varchar(3), -- All may be null since not all instruments 
-	ace   varchar(3), -- are always attached.
-	aci   varchar(3),
-	efi   varchar(3),
-	mag   varchar(3),
-	msc   varchar(3),
-	magic varchar(3),
-	notes text,
-	primary key (host, ttbeg)
+	assembly varchar(16) not null primary key,  -- a short token
+	l0id smallint,                              -- an ID that may appear in packets
+	notes text
 );
 
 comment on table assembly_t is 
-'A record of which hardware instances are on which spacecraft at which time.
-This can be used to set the model number';
+'A collection of instrument models, such as a spacecraft or
+instrument suite.  In this version of the dastelem schema,
+assemblies are not nestable.';
 
-create or replace function trig_assembly() returns trigger 
+create table member_t (
+	assembly   varchar(16) not null references assembly_t(assembly),
+	instrument varchar(16) not null,
+	model      varchar(3) not null,
+	-- When model became a member of an assembly in tt2k units
+	ttbeg      bigint not null, 
+	 -- When model was removed from an assembly, if it was removed
+	ttend      bigint not null default 2951350269184000000,  -- A 90th birthday
+);
+
+comment on table member_t is 
+'A member of an assembly over a defined time range.
+Instrument models may move among assemblies during the
+build phase of a mission.
+';
+
+create or replace function trig_member() returns trigger 
 as $do$
 declare
 	rtup RECORD;
@@ -336,10 +349,9 @@ declare
 	new_end bigint;
 begin
 	for rtup in
-		select * from assembly_t where
-			cdpu = NEW.cdpu or ace = NEW.ace or aci = NEW.aci
-			or efi = NEW.efi or mag = NEW.mag or msc = NEW.msc
-			or magic = NEW.magic
+		select assembly,ttbeg,ttend from member_t where
+			instrument = NEW.instrument and model = NEW.model and
+			assembly <> NEW.assembly
 		order by ttbeg
 	loop
 		-- check for null begin times
@@ -347,12 +359,8 @@ begin
 			raise exception 'NEW ttbeg can not be null';
 		end if;
 
-		-- Assmue null end times run VERY far into the future
-		if rtup.ttend is null then
-			old_end = 2951350269184000000;  -- A 90th birthday
-		else
-			old_end = rtup.ttend;
-		end if;
+		old_end = rtup.ttend;
+		
 		if NEW.ttend is null then
 			new_end = 2951350269184000000;  -- A 90th birthday
 		else
@@ -361,10 +369,11 @@ begin
 
 		-- Check for overlaps
 		raise notice 'new time (%,%) old time (%,%)', NEW.ttbeg, NEW.ttend, rtup.ttbeg, rtup.ttend;
+		
 		if NEW.ttBeg < old_end and new_end > rtup.ttbeg then
 			raise exception 
-				'An instrument model is already part of another assembly starting at % (%)',
-				rtup.ttbeg, from_tt2k(rtup.ttbeg);
+				'An instrument model is already part of assembly % starting at % (%)',
+				rtup.assembly, rtup.ttbeg, from_tt2k(rtup.ttbeg);
 			return null;
 		end if;
 	end loop;
@@ -373,8 +382,8 @@ begin
 end;
 $do$ language plpgsql;
 
-create trigger trig_assembly before insert or update on assembly_t
-	for each row execute function trig_assembly();
+create trigger trig_member before insert or update on member_t
+	for each row execute function trig_member();
 
 -- Here is an example L0 instrument data table. These are created, typically
 -- by the tlm_logger using the "security definer" function makel0table().
