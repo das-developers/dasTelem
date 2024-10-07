@@ -10,15 +10,17 @@ import std.algorithm: canFind, map, sum;
 import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
+import std.exception: enforce;
 import std.json:      JSONValue, parseJSON;
 import std.range:     chunks, ElementType, isInputRange;
 import std.stdio:     stderr;
-import std.string:    join, representation, startsWith, toUpper;
+import std.string:    indexOf, join, representation, split, startsWith, toUpper;
 import std.typecons:  tuple, Tuple;
 
 import das2.log:      debugf, warnf, errorf;
-import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
+import das2.producer: Frame, PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHeader, ProdException, StreamExc;
+import das2.time:     DasTime;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
@@ -34,6 +36,127 @@ private alias rep = representation;  // Just a style thing
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON;
 
+// Create a property and substitute in any needed parameters 
+// The substitution strings look like this:
+//
+// value = "#[PROP_NAME]"  <-- direct substitution
+// value = "#[PROP_NAME|key1:val1|key2:val2|...]"  <-- dictionary relpace
+//
+private void _valSubstitute(Property[] pProps, Property[] pSubst = [] )
+{
+	if(pSubst.length == 0)
+		pSubst = pProps;
+
+	foreach(ref Property pProp; pProps){
+		pProp.value = _valReplace(pProp.name, pProp.value, pSubst);
+	}
+}
+
+// sPropName just used for error reports
+private string[string] _buildDict(string sString, string sPropName)
+{
+	string[string] mDict;
+	foreach(sPair; sString.split("|")){
+		string[] pPair = sPair.split(":");
+		if(pPair.length != 2)
+			throw new ProdException(StreamExc.Server, format!(	
+				"In property %s, malformed replacement dictionary \"%s\" entry"
+			)(sPropName, sPair));
+		mDict[pPair[0]] = pPair[1];
+	}
+	return mDict;
+}
+
+private ptrdiff_t _getPropIndex(Property[] pProps, string sName)
+{
+	foreach(i, ref Property pProp; pProps)
+		if(pProp.name == sName)
+			return i;
+	
+	return -1;
+}
+
+// sName = name of the property, for error reports
+// sValue = value of the property, may have substitutions inside
+// pSubst = the source for the substitution data
+private string _valReplace(string sName, string sValue, Property[] pSubst){
+	auto i = sValue.indexOf("#[");
+	if(i < 0) return sValue;
+
+	string[] pOut; 
+	pOut ~= sValue[0..i]; // prefix part
+
+	auto k = sValue[i+2..$].indexOf("]");
+	if(k <= 0) 
+		throw new ProdException(StreamExc.Server, format!(
+			"Unclosed value replacment macro for property %s at \"%s\"", 
+		)(sName, sValue[i..$]));
+
+	k += i+2; // get back to abs position
+
+	string sSubst = sValue[i+2..k];
+
+	// See if we have a replacement dictionary, if make sure it's not zero len
+	auto j = sSubst.indexOf("|");
+	if((j == 0)||(j == (sSubst.length - 1))){
+		throw new ProdException(StreamExc.Server, format!(
+			"Malformed value replacement macro dictionary for property %s in \"%s\"",
+		)(sName, sSubst));
+	}
+	string sKey = (j < 0) ? sSubst : sSubst[0..j];
+
+	// Get the value for a property with this key.  Linear seach ...ugh.
+	auto iProp = _getPropIndex(pSubst, sKey);
+	if(iProp < 0){
+		throw new ProdException(StreamExc.Server, format!(
+			"In replacement macro for %s: no property named \"%s\" found"
+		)(sName, sKey));
+	}
+
+	// Now either sub-in the value of the key, or it's replacement
+	string sReplace = pSubst[iProp].value;
+	if(j > 0){
+		string sDict = sSubst[j+1..$];
+		string[string] mDict = _buildDict(sDict, sName);
+		if(!(sReplace in mDict))
+			throw new ProdException(StreamExc.Server, format!(
+				"For marco substitution in %s: Value \"%s\" not found in dictionary: \"%s\"",
+			)(sName, sReplace, sDict));
+		sReplace = mDict[sReplace];
+	}
+	
+	// Avoid stack overflow
+	if(sReplace.indexOf("#[") > 0)
+		throw new ProdException(StreamExc.Server, format!(
+			"Recursive replacement not supported, value substituted into %s contains"~
+			"it's own replacement."
+		)(sName));
+	pOut ~= sReplace;           // replacement part
+
+	pOut ~= sValue[k+1..$];
+	string sOut = pOut.join();  // trailing part
+
+	// handle further replacements in same value
+	return _valReplace(sName, sOut, pSubst);
+}
+
+private bool _hasAxisCoord(string sAxis, ref JsonValue jvCoords){
+	foreach(ref JsonValue jvCoord; jvCoords.object.values){
+		if(("axis" in jvCoord)&&(jvCoord["axis"].str == sAxis))
+			return true;
+	}
+	return false;
+}
+
+private string _getAxisCoord(string sAxis, ref JsonValue jvCoords){
+	foreach(sParam; jvCoords.object.keys){
+		if(("axis" in jvCoords[sParam])&&(jvCoords[sParam]["axis"].str == sAxis))
+			return sParam;
+	}
+	enforce(false, "Call _hasAxisCoord first!");
+	return ""; // okay compiler
+}
+
 /* ************************************************************************* */
 
 /++ Make a stream codec input range object using a JSON definition.
@@ -44,14 +167,21 @@ alias parseJson = parseJSON;
  +              or it's equivalent
  +    bCalib  = Transform L1 data to L2 using calibration information in the
  +              config
+ +    dtBeg = Begin coverage period for the codec.  Some output of the codec
+ +            might be time dependent.
+ +
+ +    dtEnd = Exclusive upper bound on the coverage period for the codec.
+ +            Some output of the codec might be time dependent.
+ +
  +    bAllHdrs = Always output headers for all datasets, even if no packets
  +               of the associated output types are provided.  This is 
  +               typically invoked as a debug option.
  +/
 public StreamCodec!(SF, PR) streamCodec(StreamFmt SF, PR)(
-	PR packets, JsonValue jvConf, bool bCalib, Property[] pExtra, bool bAllHdrs
+	PR packets, JsonValue jvConf, bool bCalib, Property[] pExtra, DasTime dtBeg,
+	DasTime dtEnd, bool bAllHdrs
 ){
-	return StreamCodec!(SF, PR)(packets, jvConf, bCalib, pExtra, bAllHdrs);
+	return StreamCodec!(SF, PR)(packets, jvConf, bCalib, pExtra, dtBeg, dtEnd, bAllHdrs);
 }
 
 public struct StreamCodec(StreamFmt SF, PR)
@@ -61,13 +191,20 @@ public struct StreamCodec(StreamFmt SF, PR)
 	
 // The constructor and range functions are the extent of the public interface
 public:
-	this(PR packets, JsonValue jvConf, bool bCalib, Property[] pExtra, bool bAllHdrs)
-	{
+	this(
+		PR packets, JsonValue jvConf, bool bCalib, Property[] pExtra, DasTime dtBeg,
+		DasTime dtEnd, bool bAllHdrs
+	){
 		_packets = packets;
 		_inst = propVal(jvConf["properties"], "instrument", "unknown");
 		_outBuf.clear();
 		_quickLook = bCalib;
 		_uL0IdLen = 0;
+		_dtBeg = dtBeg;
+		_dtEnd = dtEnd;
+
+		_copyPropsInRange(jvConf, _dtBeg, _dtEnd);
+		_setHeader(jvConf, pExtra, bAllHdrs);  // Set any stream properties
 
 		// Loop over all the datasets creating decoders
 		_dsCodecs.reserve = jvConf["datasets"].object.length;
@@ -75,7 +212,7 @@ public:
 		foreach(string sDs; jvConf["datasets"].object.byKey()){
 			string sDsPath = format!"%s/%s"(_inst, sDs);
 			_dsCodecs ~= [ 
-				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath, bCalib) 
+				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath, bCalib, _streamProps) 
 			];
 
 			// Also save off a list of which L0 packet IDs I can parse
@@ -86,8 +223,6 @@ public:
 					++_uL0IdLen;
 				}
 		}
-
-		_setHeader(jvConf, pExtra, bAllHdrs);  // Set any stream properties
 	}
 
 	@property ubyte[] front(){ return _outBuf[]; }
@@ -107,12 +242,40 @@ private:
 	Appender!(ubyte[]) _outBuf;    // Heap based output buffer
 
 	bool    _quickLook;            // If true, calibrate data
+	DasTime _dtBeg, _dtEnd;        // The coverage range.  Some properties are coverage dependent
 
 	L0PKT[][int] _segSet;          // Accumlator for segmented data
 	DsCodec!(L0PKT,SF)[] _dsCodecs;  // One codec for each interleaved dataset
 
 	int[MAX_L0IDS] _aL0Ids;
 	int _uL0IdLen;
+
+	Property[] _streamProps;
+
+	// Some properties are time dependent.  Reduce these to a single value over
+	// our coverage period.
+	void _copyPropsInRange(ref JsonValue jvConf, DasTime dtCovBeg, DasTime dtCovEnd)
+	{
+		if(!("timedProps" in jvConf))  // Nothing to do
+			return;
+
+		if(!("properties" in jvConf))
+			jvConf["properties"] = parseJson(`[]`);
+
+		foreach(ref JsonValue jvProp; jvConf["timedProps"].array){
+			DasTime dtPropBeg = DasTime(jvProp["begin"].str);
+			DasTime dtPropEnd = DasTime(jvProp["end"].str);
+
+			// Property begins before coverage ends and ends after coverage begins
+			// it applies.
+			if((dtPropBeg < dtCovEnd)&&(dtPropEnd > dtCovBeg))
+				jvConf["properties"].array ~= [
+					parseJson(format!`{"name":"%s", "value":"%s"}`(
+						jvProp["name"].str, jvProp["value"].str
+					))
+				];
+		}
+	}
 
 	void _setFront(){
 		_outBuf.clear();
@@ -198,27 +361,49 @@ private:
 	// Loop through the properties and output a stream header
 	void _setHeader(ref JsonValue jvConf, Property[] pExtra, bool bAllHdrs)
 	{
-		Property[] pProp;
 		if("properties" in jvConf){
-			pProp = jvConf["properties"].array.map!(j => Property(j)).array;
+
+			/* 
+			foreach(ref jv; jvConf["properties"].array){
+				stderr.writeln(format!"%s\n"(jv));
+			}
+			*/
+			_streamProps = jvConf["properties"].array.map!(j => Property(j)).array;
 		}
 
 		// And now for the gift that keeps on giving... the timeoffset kludge
 		// from das2. (Ugh, this one of many expediant, and BAD, ideas in das2)
 		static if(SF == StreamFmt.v22){
 			foreach(sDs; jvConf["datasets"].object.byKey()){
-				if("x" in jvConf["datasets"][sDs]["coords"]){
-					if("offset" in jvConf["datasets"][sDs]["coords"]["x"]["vars"]){
-						pProp ~= Property("renderer","waveform");
+				if("time" in jvConf["datasets"][sDs]["coords"]){
+					if("offset" in jvConf["datasets"][sDs]["coords"]["time"]["vars"]){
+						_streamProps ~= Property("renderer","waveform");
 						break;
 					}
 				}
 			}
 		}
 
-		pProp ~= pExtra;  // Add in any extra properties
+		_streamProps ~= pExtra;  // Add in any extra properties
 
-		writeStreamHeader!SF(_outBuf, pProp);
+		// Go through and handle property substitutions if any are present.
+		// We just substitute from ourselves in this version
+		_valSubstitute(_streamProps);
+
+		// We need to allow from frames as well...
+		Frame[] pFrame;
+		if("frames" in jvConf){
+			foreach(ref jv; jvConf["frames"].object.byValue()){
+				pFrame ~= [Frame(
+					jv["name"].str, 
+					("refBody" in jv)   ? jv["refBody"].str : "",
+					("bodyFixed" in jv) ? jv["bodyFixed"].boolean : false,
+					("summary" in jv) ? [Property("summary","s", jv["summary"].str)] : []
+				)];
+			}
+		}
+
+		writeStreamHeader!SF(_outBuf, _streamProps, pFrame);
 
 		if(bAllHdrs){
 			foreach(ref codec; _dsCodecs){
@@ -251,7 +436,7 @@ public struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 {
 
 private:
-	static const string[] aCoOrder = ["x","y","ρ","r","θ","φ","z"];
+	static const string[] aCoOrder = ["x","y","ρ","r","θ","φ","z","a"];
 
 	string  _name; // remember my path for debug purposes
 	ubyte[] _pHeader;
@@ -265,26 +450,28 @@ private:
 	// Only params with packet data matter after the header is constructed.
 	VarEncoder[] _varEncoders;
 
-	public this(ref JsonValue jvDs, string sConfPath, bool bCalib)
+	public this(ref JsonValue jvDs, string sConfPath, bool bCalib, Property[] pSubst)
 	{
 		_name = sConfPath;
 		_headerSet = false;
 		_pktId = to!ushort(jvDs["pktId"].str);
 		_calib = bCalib;
 
-		_mkHeader(jvDs, bCalib);
+		_mkHeader(jvDs, pSubst, bCalib);
 
 		// Make codecs for each variable that has packet data 
 		// This needs to be done *in order*
 		
 		foreach(sAxis; aCoOrder){
-			if(!(sAxis in jvDs["coords"])) continue;
-			JsonValue jvParam = jvDs["coords"][sAxis];
+			if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
+			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
+			JsonValue jvParam = jvDs["coords"][sParam];
 
 			foreach(sUse; jvParam["vars"].object.byKey())
-				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sAxis, sUse], COORD);
+				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sParam, sUse], COORD);
 		}
 
+		// Note: coordinates can have calibrations too
 		if("data" in jvDs){
 			foreach(jv; jvDs["order"].array){
 				string sParam = jv.str;
@@ -478,7 +665,7 @@ static if(SF == StreamFmt.v30){
 	//                        das3 headers                                    //
 	////////////////////////////////////////////////////////////////////////////
 
-	void _mkHeader(ref JsonValue jvDs, bool bCalib){
+	void _mkHeader(ref JsonValue jvDs, Property[] pSubst, bool bCalib){
 
 		PktBuf!(USE_HEAP, SF) packet;
 		packet.tag(TagType.Hx, _pktId);
@@ -494,17 +681,24 @@ static if(SF == StreamFmt.v30){
 		if("properties" in jvDs){
 			packet.write("  <properties>\n".rep);
 
-			foreach(ref JsonValue jvProp; jvDs["properties"].array)
-				packet.writef!"%s%s\n"("    ", Property(jvProp).toXmlStr!SF());
+			Property[] pProps = jvDs["properties"].array.map!(jv => Property(jv)).array;
+			_valSubstitute(pProps, pSubst);
+
+			foreach(ref prop; pProps)
+				packet.writef!"%s%s\n"("    ", prop.toXmlStr!SF());
 
 			packet.write("  </properties>\n".rep);
 		}
 
 		// 3: Write coordinates in order
-		foreach(sParam; aCoOrder){
+		foreach(sAxis; aCoOrder){
+			if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
+			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
+
 			if(sParam in jvDs["coords"])
 				_makeParam(
-					COORD, [_name, "coords", sParam], jvDs["coords"][sParam], packet
+					COORD, [_name, "coords", sParam], jvDs["coords"][sParam], packet,
+					pSubst
 				);
 		}
 
@@ -513,7 +707,7 @@ static if(SF == StreamFmt.v30){
 			foreach(jv; jvDs["order"].array)
 				_makeParam(
 					DATA, [_name, "data", jv.str], jvDs["data"][jv.str], packet,
-					bCalib
+					pSubst, bCalib
 				);
 		}
 
@@ -527,17 +721,24 @@ static if(SF == StreamFmt.v30){
 
 	void _makeParam(PK)(
 		bool bCoord, string[] pPath, ref JsonValue jvParam, ref PK packet, 
-		bool bCalib = false
+		Property[] pSubst, bool bCalib = false
 	){
 		string sPhysDim = jvParam["physDim"].str;
+
+		string sFrmPart = ("frame" in jvParam) ? 
+			format!"frame=\"%s\" "(jvParam["frame"].str) : "";
 
 		string sParam = pPath[$-1];
 		
 		// Write the header for this parameter
-		if(bCoord)
-			packet.writef!"  <coord axis=\"%s\" physDim=\"%s\" >\n"(sParam, sPhysDim);	
+		if(bCoord){
+			string sAxis = jvParam["axis"].str;
+			packet.writef!"  <coord axis=\"%s\" name=\"%s\" physDim=\"%s\" %s>\n"(
+				sAxis, sParam, sPhysDim, sFrmPart
+			);	
+		}
 		else
-			packet.writef!"  <data name=\"%s\" physDim=\"%s\" >\n"(sParam, sPhysDim);
+			packet.writef!"  <data name=\"%s\" physDim=\"%s\" %s>\n"(sParam, sPhysDim, sFrmPart);
 
 		// TODO: handle the case where center is calibrated but the center 
 		//       varible dosen't exist.  Since we can't garuntee that
@@ -547,17 +748,17 @@ static if(SF == StreamFmt.v30){
 
 		// Write the properties
 		if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
+			Property[] pProps = jvParam["properties"].array.map!(jv => Property(jv)).array;
+			_valSubstitute(pProps, pSubst);
+
 			// Use less space if only one property
 			if(jvParam["properties"].array.length == 1){
-				packet.writef!"    <properties>%s</properties>\n"(
-					Property(jvParam["properties"].array[0]).toXmlStr!(StreamFmt.v30)
-				);
+				packet.writef!"    <properties>%s</properties>\n"(pProps[0].toXmlStr!(StreamFmt.v30));
 			}
 			else{
 				packet.write("    <properties>\n      ".rep);
 				packet.write( 
-					jvParam["properties"].array
-						.map!(jv => Property(jv))
+					pProps
 						.map!(p => p.toXmlStr!(StreamFmt.v30))
 						.join("\n      ").rep
 				);
@@ -570,19 +771,31 @@ static if(SF == StreamFmt.v30){
 			JsonValue jvCal;  // starts as null DON'T use jvCal = null
 			                  // because that changes the type to .object (tag 0x6)
 
+			bool bScalar = (jvVar["varType"].str == "scalar");
+			int nComp = 1;
+			if("components" in jvVar) nComp = jvVar["components"].array.length.to!int;
+
 			// Select things that change based on quicklook, or not quicklook
 			string sUnits = jvVar["units"].str;
 			string sValType = jvVar["semantic"].str;
+			string sSystem = "cartesian";
+			string sDirs;
 			if(bCalib){
 				if(("cals" in jvParam)&&(sUse in jvParam["cals"])){
 					jvCal = jvParam["cals"][sUse];
 					sUnits = jvCal["units"].str;
 					sValType = jvCal["semantic"].str;
+					sSystem = jvCal["system"].str;
+					if(!bScalar){
+						nComp = jvCal["components"].array.length.to!int;
+						sDirs = jvCal["components"]
+							.array
+							.map!(jv => to!string(jv["dir"].integer))
+							.array
+							.join(";");
+					}
 				}
 			}
-
-			bool bScalar = (jvVar["varType"].str == "scalar");
-			int nComp = 1;
 
 			// Look ahead and see with we're going to need to state how to store text items
 			string sStorage="";
@@ -596,15 +809,15 @@ static if(SF == StreamFmt.v30){
 				);
 			}
 			else{
+				sSystem=format!"system=\"%s\""(sSystem);
+				sDirs=format!"sysorder=\"%s\""(sDirs);
+
 				packet.writef!(
-					"    <vector use=\"%s\" vecClass=\"cartesian\" semantic=\"%s\" %s %s units=\"%s\">\n"
+					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" %s %s %s %s units=\"%s\">\n"
 				)(
-					sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), sUnits
+					nComp, sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), 
+					sSystem, sDirs, sUnits
 				);
-				foreach(jvComp; jvVar["components"].array){
-					packet.writef!"      <component name=\"%s\"/>\n"(jvComp["name"].str);
-				}
-				nComp = to!int(jvVar["components"].array.length);
 			}
 
 			// Data can be header values, a sequence, or packet data
@@ -673,8 +886,9 @@ else{
 	////////////////////////////////////////////////////////////////////////////
 	//                        das2 headers                                    //
 	////////////////////////////////////////////////////////////////////////////
+
 	
-	void _mkHeader(ref JsonValue jvDs, bool bCalib){
+	void _mkHeader(ref JsonValue jvDs, Property[] pSubst, bool bCalib){
 
 		// The codec definition to das2 logic:
 		//   The codec max dataset rank is 2
@@ -700,13 +914,13 @@ else{
 			)(_name, pDsShape.length));
 		}
 
-		foreach(sAx; jvDs["coords"].object.keys()){
-			if(["z","ρ","θ","r","φ"].canFind(sAx)){
+		foreach(ref jvCoord; jvDs["coords"].object.values()){
+			if(["z","ρ","θ","r","φ","a"].canFind(jvCoord["axis"].str)){
 				throw new ProdException(StreamExc.Server, format!(
 					"'%s' coordinate present, codec output is not das2 compatable."~
 					" For das2 clients, run das3 output through a coordinate "~
 					"reduction program first."
-				)(sAx));
+				)(jvCoord["axis"].str));
 			}
 		}
 
@@ -718,9 +932,10 @@ else{
 	
 		// <x><y> Coord output: Needs an X or Y center or reference variable
 		foreach(sAxis; ["x","y"]){
-			if(!(sAxis in jvDs["coords"])) continue;
 
-			JsonValue jvAx = jvDs["coords"][sAxis];
+			if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
+			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
+			JsonValue jvAx = jvDs["coords"][sParam];
 
 			if(("center" in jvAx["vars"])||("reference" in jvAx["vars"])){
 				string sUse = ("center" in jvAx["vars"]) ? "center" : "reference";
@@ -735,7 +950,7 @@ else{
 					continue;
 				
 				Encoding encCent = valEncode!(StreamFmt.v22)(
-					chanEncode(jvCent, [_name, "coords", sAxis, sUse])
+					chanEncode(jvCent, [_name, "coords", sParam, sUse])
 				);
 				
 				string sUnits = jvCent["units"].str;
@@ -747,7 +962,7 @@ else{
 	
 				// If I have any properties, write them
 				if("properties" in jvAx){
-					string sProps = legacyProps(jvAx["properties"], sAxis, "    ");
+					string sProps = legacyProps(jvAx["properties"], sParam, pSubst, "    ");
 					if(sProps.length > 0){
 						packet.write(sProps.rep);
 					}
@@ -762,9 +977,10 @@ else{
 		string sYScanCoords;
 		Property[] pYProps;
 		foreach(sAxis; ["x","y"]){
-			if(!(sAxis in jvDs["coords"])) continue;
+			if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
+			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
 
-			JsonValue jvAx = jvDs["coords"][sAxis];
+			JsonValue jvAx = jvDs["coords"][sParam];
 
 			JsonValue jvTags;
 			string sUse;
@@ -899,10 +1115,14 @@ else{
 
 					// a VAR_ITEM_LEN (-1) in the 1st shape position means the Y's vary 
 					// with this data item, so the item must be a 'z' axis item.
-					string sAxis = 
-						("y" in jvDs["coords"]) && ("center" in jvDs["coords"]["y"]["vars"]) &&
-						(jvDs["coords"]["y"]["vars"]["center"]["shape"][0].integer == VAR_ITEM_LEN) ? 
-						"z" : "y";
+					string sAxis = "y";
+					if(_hasAxisCoord("y", jvDs["coords"])){
+						string sYParam = _getAxisCoord("y", jvDs["coords"]);
+						if(("center" in jvDs["coords"][sYParam]["vars"]) &&
+							(jvDs["coords"][sYParam]["vars"]["center"]["shape"][0].integer == VAR_ITEM_LEN)){
+							sAxis = "z";
+						}
+					}
 					
 					// Single "item" per packet, but if vector split into components
 					if("components" in jvCent){
@@ -925,7 +1145,7 @@ else{
 									}
 								}
 						
-								string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
+								string sProps = legacyProps(jvParam["properties"], sAxis, pSubst, "    ");
 								if(sProps.length > 0)
 									packet.write(sProps.rep);
 							}
@@ -938,7 +1158,7 @@ else{
 						);
 
 						if("properties" in jvParam){
-							string sProps = legacyProps(jvParam["properties"], sAxis, "    ");
+							string sProps = legacyProps(jvParam["properties"], sAxis, pSubst, "    ");
 							if(sProps.length > 0)
 								packet.write(sProps.rep);
 						}
@@ -1175,15 +1395,16 @@ string legacyUnits(string sUnits){
 /++ Turn a json properties array into a legacy properties string 
  + Also maps some common codec property names to das property names
  +/
-string legacyProps(ref JsonValue jvProps, string sAxis, string sIndent)
+string legacyProps(ref JsonValue jvProps, string sAxis, Property[] pSubst, string sIndent)
 {
 	
 	if(jvProps.array.length == 0)
 		return "";
 
-	auto rStrings = jvProps
-		.array
-		.map!(jv => Property(jv))
+	Property[] pProps = jvProps.array.map!(jv => Property(jv)).array;
+	_valSubstitute(pProps, pSubst);
+
+	auto rStrings = pProps
 		.map!(p => _addAxis(p, sAxis))
 		.map!(p => _info2Summary(p))
 		.map!(p => p.toXmlStr!(StreamFmt.v22));

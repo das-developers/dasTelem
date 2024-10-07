@@ -310,6 +310,7 @@ create table var_t (
 	param varchar(32) not null,
 	use varchar(16) not null default 'center' check(use in ('reference','center','offset','width')),
 	comps smallint not null default 1 check(comps > 0),
+	cnames varchar(32)[] default null,
 	
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','pkt')),
 	valtype varchar(8) not null
@@ -327,6 +328,9 @@ create table var_t (
 	--   variable changes with this index, and index has a fixed range: >0	
 	shape int[] not null default array[-1],
 	
+	-- If more then one component, have a component label
+	check( (comps = 1) or (cnames is not null)),
+
 	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param)
 		on delete no action on update cascade,
 
@@ -344,8 +348,13 @@ of its indexes are indicated in the "shape" column.';
 comment on column var_t.comps is 
 'Number of components at each full index of the variable.
 A value of 1 indicates a scalar, > 1 indicates a vector.
-All vectors are assumed to be cartesian vectors at this
-time.';
+';
+
+comment on column var_t.cnames is
+'Even before vector components are associated with a
+coordinate systems at the QL level, they need a name so
+that we can refer to them in error messages if nothing 
+else.';
 
 comment on column var_t.shape is
 'The index space for the variable.  Not that all variables

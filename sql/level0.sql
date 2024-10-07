@@ -332,7 +332,7 @@ create table member_t (
 	-- When model became a member of an assembly in tt2k units
 	ttbeg      bigint not null, 
 	 -- When model was removed from an assembly, if it was removed
-	ttend      bigint not null default 2951350269184000000,  -- A 90th birthday
+	ttend      bigint not null default 2951350269184000000  -- A 90th birthday
 );
 
 comment on table member_t is 

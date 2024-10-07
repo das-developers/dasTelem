@@ -6,7 +6,7 @@ import std.algorithm: all, canFind, map, sort;
 import std.array:     array;
 import std.conv:      to;
 import std.exception: enforce;
-import std.datetime:  Date;
+import std.datetime:  Date, DateTime;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
 import std.string:    join, toLower, toUpper, replace, split;
@@ -15,6 +15,7 @@ import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
 
 import das2.log:  debugf, infof, warnf, errorf;
+import das2.producer: stdAxisSymbol;
 
 private alias JsonValue = JSONValue;  // Just a style thing
 private alias parseJson = parseJSON; 
@@ -30,12 +31,56 @@ private void _initValType(){
 	];
 }
 
-// TODO: (hack) The proper way to do this would be to pass down context
-//       dictionaries to provide value substitutions.  Do this later
-//       for now, just look for a couple substitutions we know and 
-//       substitute them
-private string _valSubstitute(string sTplt){
-	return sTplt.replace("#[aprop:short_token]","TS1").replace("#[cmd:ql#l1b#l1a]","l1a");
+private JsonValue[] _getVersionProps(ref Connection pConn, string sInst)
+{
+	JsonValue[] pRet;
+
+	string _sInst = sInst.toUpper();
+	QueryParams p; 
+	p.sqlCommand = "select item,version,revdate from version_t where "~
+	"applies is null or applies = $1 order by revdate asc";
+
+	p.argsVariadic(sInst);
+
+	foreach(mRow; pConn.execParams(p).rangify()){
+		string sItem = mRow["item"].as!string;
+
+		string sProp = format!(`{"name":"%sVersion", "value":"%s"}`)(sItem, mRow["version"].as!string);
+		JsonValue jvVerProp = parseJson(sProp);
+
+		DateTime dt = mRow["revdate"].as!DateTime;
+		JsonValue jvDateProp = parseJson(format!(
+			`{"name":"%sRevDate", "type":"datetime", "value":"%s"}`
+		)(sItem, dt.date.toISOExtString()));
+
+		pRet ~= [jvVerProp, jvDateProp];
+	}
+	return pRet;
+}
+
+private JsonValue _assemblyProps(ref Connection pConn, string sInst, string sModel)
+{
+	JsonValue jvRet = parseJson(`[]`);
+	QueryParams p; 
+	p.sqlCommand = "select pname,from_tt2k(ttbeg) as dtbeg, from_tt2k(ttend) as dtend ,pval "~
+	"from member_t join aprop_t using (assembly) "~
+	"where instrument = $1 and model = $2 and ptype = 's' "~
+	"order by pname, ttbeg asc";
+
+	p.argsVariadic(sInst, sModel);
+
+	foreach(mRow; pConn.execParams(p).rangify()){
+		string sProp = mRow["pname"].as!string;
+		string sBeg = mRow["dtbeg"].as!DateTime.date.toISOExtString();
+		string sEnd = mRow["dtend"].isNull() ?  "2093-07-10" : mRow["dtend"].as!(DateTime).date.toISOExtString();
+
+		string sTimeProp = format!`{"name":"%s", "begin":"%s", "end":"%s", "value":"%s"}`(
+			sProp, sBeg, sEnd, mRow["pval"].isNull() ? "" : mRow["pval"].as!string
+		);
+		JsonValue jvTimeProp = parseJson(sTimeProp);
+		jvRet.array ~= [jvTimeProp];
+	}
+	return jvRet;
 }
 
 private JsonValue _mkProp(ref Row mRow, string sPrefix)
@@ -57,12 +102,8 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 				mProp["type"] = g_mDbToDasType[sTmp];
 			break;
 		case "pval":
-			// TODO: (Hack) The proper way to do this would be to pass down context
-			//       dictionaries to provide value substitutions.  Do this later
-			//       for now, just look for a couple substitutions we know and 
-			//       substitute them
-
-			mProp["value"] = _valSubstitute(mRow[sCol].as!string);
+			// Delay values substitutions until a data read request is issued
+			mProp["value"] = mRow[sCol].as!string;
 			break;
 		case "punits":
 			sTmp = mRow[sCol].as!string;
@@ -72,10 +113,6 @@ private JsonValue _mkProp(ref Row mRow, string sPrefix)
 		default:  enforce(false, "Unrecognized DB Schema change"); break;
 		}
 	}
-
-	// TODO: Remove this Hack after the workshop!
-	if(mProp["name"] == "cdfName")
-		mProp["value"] = mProp["value"].toLower();
 
 	return JsonValue(mProp);
 }
@@ -149,10 +186,13 @@ private JsonValue _pgAryToJv(T)(immutable(Value) pgVal)
 }
 
 private JsonValue _mkParam(
-	string sDataset, string sParam, string sPhysDim, ref immutable(Answer) mProps
+	string sDataset, string sParam, string sPhysDim, ref immutable(Answer) mProps,
+	string sAxis = ""
 ){
 	JsonValue jv = parseJson(format!`{"physDim":"%s", "properties":[], "vars":{}}`(sPhysDim));
 	_addProps(jv["properties"], "", mProps, sDataset, sParam);
+	if(sAxis.length > 0)
+		jv["axis"] = sAxis;
 	return jv;
 }
 
@@ -292,6 +332,7 @@ private string _recPlotScheme(string[] pAxes){
 
 	string sBase;
 	if(      ["r","θ","φ"].map!(s => pAxes.canFind(s)).all) sBase = "spherical";
+	else if( ["ϕ","θ","a"].map!(s => pAxes.canFind(s)).all) sBase = "spherical";
 	else if( ["ρ","φ","z"].map!(s => pAxes.canFind(s)).all) sBase = "cylindrical";
 	else if( ["r","φ"    ].map!(s => pAxes.canFind(s)).all) sBase = "polar";
 	else if( ["x","y","z"].map!(s => pAxes.canFind(s)).all) sBase = "cartesian3d";
@@ -361,7 +402,18 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		`{"properties":[{"name":"instrument", "value":"%s"}], "datasets":{}}`
 	)(sINST));
 
-	// Add Mission, Instrument and Model Properties
+	// Save off the cal level
+	jvConf["properties"].array ~= [parseJson(format!`{"name":"cal", "value":"%s"}`(
+		bCalib ? "1" : "0"
+	))];
+
+	// Get the schema version 
+	jvConf["properties"].array ~= _getVersionProps(pConn, sInst);
+
+	// Add Mission, Assembly Instrument and Model Properties
+	string[string][string] mReplace;
+	jvConf["timedProps"] = _assemblyProps(pConn, sINST, sModel);
+
 	_addProps(jvConf["properties"], "",      pConn, "prop_t");
 	_addProps(jvConf["properties"], "inst",  pConn, "iprop_t", ["instrument":sINST]);
 	_addProps(jvConf["properties"], "model", pConn, "mprop_t", 
@@ -420,7 +472,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 		// Get all the params and variables for this dataset
 		sQuery = format!("select "~
-		"instrument,dataset,param,pdim,use,coord,comps,cnames::text[] as cnames"~
+		"instrument,dataset,param,pdim,axis,use,coord,comps,cnames::text[] as cnames"~
 		",datasrc,valtype,vardata::text[] as vardata,units,shape,seq "~
 		"from param_t left join var_t using (instrument,dataset,param) "~
 		"where instrument = '%s' and dataset = '%s'")(sINST, sDs);
@@ -442,7 +494,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			JsonValue jvParam;
 			if( mVarRow["coord"].as!bool == true){
-				string sCoordKey;
+
+				string sAxis = mVarRow["axis"].as!string;
+				/* string sCoordKey;
 				switch(sParam){
 					case "t":
 					case "x":
@@ -457,13 +511,14 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					case "phi":   sCoordKey = "φ"; break;
 					default:  enforce(false, format!"Unknown coordinate: '%s'"(sParam));
 				}
+				*/
 
-				if(!(sCoordKey in jvDs["coords"])){
-					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps);
-					jvDs["coords"][sCoordKey] = jvParam;
-					if(!pAxes.canFind(sParam)) pAxes ~= [sParam];
+				if(!(sParam in jvDs["coords"])){
+					jvParam = _mkParam(sDs, sParam, sPhysDim, mPProps, sAxis);
+					jvDs["coords"][sParam] = jvParam;
+					if(!pAxes.canFind(sAxis)) pAxes ~= [sAxis];
 				}
-				jvParam = jvDs["coords"][sCoordKey];
+				jvParam = jvDs["coords"][sParam];
 			}
 			else{
 				// Loop over data list and find this parameter, if it exists
@@ -542,11 +597,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			// If this item is a vector add the component defintions
 			short nComps = mVarRow["comps"].as!short;
-			jvVar["comps"] = nComps;
 			if(nComps != 1){
 				jvVar["varType"]  = "vector";
-				jvVar["vecClass"] = "cartesian";
-
 				if(mVarRow["cnames"].asArray.length != nComps){
 					enforce(false, format!"%s/%s Expected %d vector component names"(
 						sParam, sUse, nComps
@@ -657,7 +709,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	//return jvConf;
 
-	// STAGE 3: Attach calibration data if this is quicklook.  
+	// STAGE 3: Attach calibration data if this is quicklook.  Some calibrations
+	//   reference a coordinate frame.  Generate top-level coordinate frames as
+	//   encountered.
+	// 
 	//   Try for a model specific calibration if present, if not get a default
 	//   version with model == null
 
@@ -667,11 +722,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	if(g_mDbToDasType.length == 0)
 		_initValType();
 
+	JsonValue jvFrames = parseJson(`{}`);
 
 	sQuery = format!(
-		"select model, dataset, param, use, physdim, caltype, "~
-		"caldata::text[][] as caldata, array_length(caldata, 1) as ncomp, "~
-		"units, valtype, extsrc, extdate from cal_t where instrument = '%s'"
+		"select model, dataset, param, use, physdim, caltype, frame, compsys, dirs,"~
+		"caldata::text[][] as caldata, array_length(dirs, 1) as ncomp, "~
+		"units, valtype, extsrc, extdate, refbody, bodyfixed, summary as fsummary "~
+		"from cal_t left join frame_t using(frame) where instrument = '%s'"
 	)(sINST);
 	if(sModel.length > 0)
 		sQuery ~= format!" and ((model is null) or (model = '%s'))"(sModel);
@@ -739,40 +796,44 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		(*pParam)["cals"][sUse] = [
 			"units": mCal["units"].as!string, "semantic": sValType,  "calType": sCalType
 		];
+
+		JsonValue* pVarCal = &((*pParam)["cals"][sUse]);
 		if(bNullModel)
-			(*pParam)["cals"][sUse]["calModel"] = null;
+			(*pVarCal)["calModel"] = null;
 		else
-			(*pParam)["cals"][sUse]["calModel"] = mCal["model"].as!string;
+			(*pVarCal)["calModel"] = mCal["model"].as!string;
 
 		// Now create either a polynomial or map item for each component
-		int nComps = mCal["ncomp"].as!int;
+		int nComps = mCal["ncomp"].isNull ? 1 : mCal["ncomp"].as!int;
 
 		// If this is a vector, we're going to need a component list
-		string[] pComp;
-		if(nComps > 1){
+		if(!mCal["compsys"].isNull){
 			infof("Vector cal");
-			JsonValue jvVarComps = (*pParam)["vars"][sUse]["components"];
-			foreach(i; 0..jvVarComps.array.length)
-				pComp ~= [jvVarComps[i]["name"].str];
+			(*pVarCal)["system"] = mCal["compsys"].as!string;
 
-			(*pParam)["cals"][sUse]["components"] = parseJson(format!`[%s]`(
-				pComp.map!(s => format!`{"name":"%s"}`(s) ).join(", ")
-			));
+			JsonValue jvVarComps = parseJson(`[]`);
+			int[] pDirs = mCal["dirs"].as!(int[]);
+			foreach(i; 0..pDirs.length){
+				jvVarComps.array ~= parseJson(format!`{"dir":%d,"name":"%s"}`(
+					pDirs[i], stdAxisSymbol(mCal["compsys"].as!string, pDirs[i])
+				));
+			}
+			(*pVarCal)["components"] = jvVarComps;
 		}
 
 		string[][] pCalData = mCal["caldata"].as!(string[][]);
 		foreach(iComp; 0..nComps){
 			// What to attach it to
-			JsonValue* pCal;
+			JsonValue* pCompCal;
 			if(nComps > 1)
-				pCal = &((*pParam)["cals"][sUse]["components"][iComp]);
+				pCompCal = &((*pVarCal)["components"][iComp]);
 			else
-				pCal = &((*pParam)["cals"][sUse]);
+				pCompCal = &((*pParam)["cals"][sUse]);
 
 
 			// Convert string calibration data into the right json type
 			if(sCalType != "poly")
-				(*pCal)["map"] = parseJson(`{}`);
+				(*pCompCal)["map"] = parseJson(`{}`);
 
 			switch(sCalType){
 
@@ -781,45 +842,45 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					enforce(false, format!(
 						"Polynomial calibrations required real value outputs, not %s"
 					)(sValType));
-				(*pCal)["polynomial"] = pCalData[iComp].map!(s => to!double(s)).array;
+				(*pCompCal)["polynomial"] = pCalData[iComp].map!(s => to!double(s)).array;
 				break; 
 
 			case "map":   // map cals work for many types of outputs
 				switch(sValType){
 					case "real":
-						(*pCal)["map"]["values"] = pCalData[iComp].map!(s => to!double(s)).array;
+						(*pCompCal)["map"]["values"] = pCalData[iComp].map!(s => to!double(s)).array;
 						break;
 					case "int":
 					case "unit":
-						(*pCal)["map"]["values"] = pCalData[iComp].map!(s => to!int(s)).array;
+						(*pCompCal)["map"]["values"] = pCalData[iComp].map!(s => to!int(s)).array;
 						break;
 					default:
-						(*pCal)["map"]["values"] = pCalData[iComp];
+						(*pCompCal)["map"]["values"] = pCalData[iComp];
 				}
-				(*pCal)["map"]["offset"] = 0;
+				(*pCompCal)["map"]["offset"] = 0;
 				break;
 
 			case "map_t": // A mapping too large to fit in a single column
 				switch(sValType){
 					case "real":{
 						auto calMap = _getCalMap!double(pConn, pCalData[iComp][0], DENSE);
-						(*pCal)["map"]["values"] = calMap.calib;
-						(*pCal)["map"]["offset"] = calMap.offset;  // aka val of first index
+						(*pCompCal)["map"]["values"] = calMap.calib;
+						(*pCompCal)["map"]["offset"] = calMap.offset;  // aka val of first index
 					}
 					break;
 
 					case "int":
 					case "unit":{
 						auto calMap = _getCalMap!int(pConn, pCalData[iComp][0], DENSE);
-						(*pCal)["map"]["values"] = calMap.calib;
-						(*pCal)["map"]["offset"] = calMap.offset;
+						(*pCompCal)["map"]["values"] = calMap.calib;
+						(*pCompCal)["map"]["offset"] = calMap.offset;
 					}
 					break;
 
 					default:{
 						auto calMap = _getCalMap!string(pConn, pCalData[iComp][0], DENSE);
-						(*pCal)["map"]["values"] = calMap.calib;
-						(*pCal)["map"]["offset"] = calMap.offset;
+						(*pCompCal)["map"]["values"] = calMap.calib;
+						(*pCompCal)["map"]["offset"] = calMap.offset;
 					}
 					break;
 				}
@@ -840,13 +901,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 						pRaw[iSet] = to!int(l[0]);
 						pCalib[iSet] = to!double(l[1]);
 					}
-					(*pCal)["map"]["values"] = pCalib;
-					(*pCal)["map"]["indexes"] = pRaw;
+					(*pCompCal)["map"]["values"] = pCalib;
+					(*pCompCal)["map"]["indexes"] = pRaw;
 				}
 				else{
 					auto calMap = _getCalMap!double(pConn, pCalData[iComp][0], SPARSE);
-					(*pCal)["map"]["values"] = calMap.calib;
-					(*pCal)["map"]["indexes"] = calMap.raw;  // aka val of first index
+					(*pCompCal)["map"]["values"] = calMap.calib;
+					(*pCompCal)["map"]["indexes"] = calMap.raw;  // aka val of first index
 				}
 				break;
 
@@ -854,7 +915,42 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				enforce(false, format!"Unknown calibration type: %s"(sCalType));
 			}
 		}
+
+		// Add frame info if defined.  All vars in a dimension must be in
+		// the same frame
+		if(!(mCal["frame"].isNull)){
+			string sFrame = mCal["frame"].as!string;
+
+			// If previous var cal in this parameter added a frame, make sure it
+			// was the same one.
+			if("frame" in *pParam){
+				bool bSame = ((*pParam)["frame"].str == sFrame);
+				enforce( bSame, format!(
+					"Reference frame changes between two variables in the same "~
+					"parameter.  In %s both %s and %s are given."
+					)(sParam, (*pParam)["frame"].str, sFrame)
+				);
+			}
+
+			(*pParam)["frame"] = mCal["frame"].as!string;
+
+			// Lazy add of vector frame definition
+			if(!(sFrame in jvFrames)){
+				jvFrames[sFrame] = JsonValue(["name":sFrame]);
+
+				// Go to loop over a dict if more items are added 
+				if(!mCal["bodyfixed"].isNull)
+					jvFrames[sFrame]["bodyFixed"] = mCal["bodyfixed"].as!bool;
+				if(!mCal["fsummary"].isNull)
+					jvFrames[sFrame]["summary"] = mCal["fsummary"].as!string;
+				if(!mCal["refbody"].isNull)
+					jvFrames[sFrame]["refBody"] = mCal["refbody"].as!string;
+			}
+		}
 	}
+
+	if(jvFrames.object.length > 0)
+		jvConf["frames"] = jvFrames;
 
 	return jvConf;
 }

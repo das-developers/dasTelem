@@ -109,8 +109,12 @@ create table cal_t (
 	use varchar(16) not null default 'center',
 	physdim varchar(32) not null default '',
 
+	-- You can leave this null if desired,  The presense of compsys makes this a vector
+	-- even if there is only one component.
 	frame varchar(32) default null references frame_t (frame),
-	compsys   varchar(32) default 'cartesian' references compsys_t (compsys),
+
+	-- If following is not null, a theoretical isVector() function should return true
+	compsys   varchar(32) default null references compsys_t (compsys),
 	dirs  int[] default null,
 
 	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t')),
@@ -129,12 +133,6 @@ create table cal_t (
 
 	unique(instrument, model, dataset, param, use),
 
-	-- Checking vector frame references
-	check (
-		(frame is null     and  dirs is     null) or
-		(frame is not null and  dirs is not null)
-	),
-
 	check (array_length(dirs, 1) < 4)
 );
 
@@ -144,6 +142,10 @@ in a single dataset in a single instrument. Notice
 that the value type of a param can change due to
 calibration.';
 
+comment on column cal_t.compsys is
+'If the data calibrate to geometric vectors, this field
+indicates the component system (typically cartesian)';
+
 comment on column cal_t.extsrc is 
 'External source of the calibration information,
 preferrably a docid number or nextcloud link.';
@@ -151,6 +153,7 @@ preferrably a docid number or nextcloud link.';
 comment on column cal_t.extdate is
 'The date on which the calibration information 
 was copied out of the external source.';
+
 
 create or replace function trig_cal() returns trigger
 as $do$
