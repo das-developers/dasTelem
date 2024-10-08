@@ -796,6 +796,9 @@ static if(SF == StreamFmt.v30){
 					}
 				}
 			}
+			else{
+				nComp = jvVar["components"].array.length.to!int;
+			}
 
 			// Look ahead and see with we're going to need to state how to store text items
 			string sStorage="";

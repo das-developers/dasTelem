@@ -62,7 +62,7 @@ drop table if exists prop_t;
 --         reshaped to rank 2 to keep the index space of the dataset
 --         consistent.  If the dataset is already rank 
 --
--- To get the values for an item, some funciton are needed
+-- To get the values for an item, some functions are needed
 --
 -- Here's some examples:
 --
@@ -77,15 +77,6 @@ drop table if exists prop_t;
 --
 --  *But* All L0 packets have a fixed length and so the non variable
 --  coordinates can be pre-computed.
---
---  The only variable coordinates in the entire tracers L0 dataset 
---  are Time, and Memory Read-out Address, both are encoded in packet
---  structures.
---  
---  For memory read out we have:
---  
---  address = pkt_addr + offset - 192
---
 
 
 -- Level one data constructs ----------------------------------------------- --

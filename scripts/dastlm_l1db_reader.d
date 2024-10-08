@@ -61,13 +61,13 @@ private alias parseJson = parseJSON;
 version(das2){
 	immutable(StreamFmt) DASVER = StreamFmt.v22;
 
-	const string PROG = "dastlm_l0db_reader2";
+	const string PROG = "dastlm_l1db_reader2";
 	const string STREAM_VER = "v2.2";
 }
 version(das3){
 	immutable(StreamFmt) DASVER = StreamFmt.v30;
 
-	const string PROG = "dastlm_l0db_reader";
+	const string PROG = "dastlm_l1db_reader";
 	const string STREAM_VER = "v3.0";
 }
 
@@ -254,6 +254,7 @@ int main(string[] argv){
 	char[3]  aModel;
 	ubyte    iModel;
 	long     ttBeg, ttEnd;
+	DasTime  dtBeg, dtEnd;
 	string[] pSets;
 	ushort[] pL0Ids;
 
@@ -308,8 +309,10 @@ int main(string[] argv){
 		if(!bPrnConf){
 			// Time padding 
 			long nPad = to!long(fabs(rPad)*1e9);
-			ttBeg = cast(long) UNIT_TT2000.convert(DasTime(sBeg)) - nPad;
-			ttEnd = cast(long) UNIT_TT2000.convert(DasTime(sEnd)) + nPad;
+			dtBeg = DasTime(sBeg);
+			dtEnd = DasTime(sEnd);
+			ttBeg = cast(long) UNIT_TT2000.convert(dtBeg) - nPad;
+			ttEnd = cast(long) UNIT_TT2000.convert(dtEnd) + nPad;
 		}
 	}
 	catch(Exception ex){
@@ -326,7 +329,7 @@ int main(string[] argv){
 		else
 			sSuffix = "";
 		
-		string sDataLevel = "L1a";
+		string sDataLevel = "Level 1";
 		if(bQuicklook) sDataLevel = "QuickLook";
 		sTitle = format!"%s %s - %s %s"(
 			sInst.toUpper(), sModel.toUpper(), sDataLevel, sSuffix
@@ -383,7 +386,7 @@ int main(string[] argv){
 		lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, !bAllPkts)
 			.plugDecomp(plugins)
 			.unsegment(jvUsegConf)
-			.streamCodec!(DASVER)(jvChanConf, bQuicklook, decompProps(), bAllHdrs)
+			.streamCodec!(DASVER)(jvChanConf, bQuicklook, decompProps(), dtBeg, dtEnd, bAllHdrs)
 			//.map!(row => data = row.pkt.data[0 .. row.pkt.valid])
 			.tee!(_ => uPktsOut++)
 			.flushBinWriter();
