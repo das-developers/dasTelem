@@ -61,7 +61,7 @@ create table fprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',	
 
@@ -82,7 +82,7 @@ create table cprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 

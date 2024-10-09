@@ -9,6 +9,7 @@ import std.exception: enforce;
 import std.datetime:  Date, DateTime;
 import std.format:    format;
 import std.json:      JSONValue, parseJSON;
+import std.stdio:     stderr;
 import std.string:    join, toLower, toUpper, replace, split;
 
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
@@ -26,8 +27,9 @@ string[string] g_mDbToDasType;
 
 private void _initValType(){
 	g_mDbToDasType = [
-		"b":"bool", "dt":"datetime", "dtr":"datetimeRange", "i":"int", 
-		"ir":"intRange", "r":"real", "rr":"realRange", "s":"string"
+		"b":"bool", "ba":"boolArray", "dt":"datetime", "dtr":"datetimeRange", 
+		"dta":"datetimeArray", "i":"integer", "ir":"integerRange", "ia":"integerArray", 
+		"r":"real", "rr":"realRange", "ra":"realArray", "s":"string", "sa":"stringArray"
 	];
 }
 
@@ -273,16 +275,16 @@ struct CalMap(T){
  +                
  +/
 private CalMap!T _getCalMap(T)(ref Connection pConn, string sTable, bool bDense)
-	if(is(T : double) || is(T : int) || is(T : string))
+	if(is(T == double) || is(T == int) || is(T == string))
 {
 	string sQuery;
-	static if(is(T: double)){
+	static if(is(T == double)){
 		sQuery = format!"select from_int,to_real::double precision from \"%s\" order by from_int;"(sTable);
 	}
-	else if(is(T: int)){
+	else if(is(T == int)){
 		sQuery = format!"select from_int,to_int from \"%s\" order by from_int;"(sTable);
 	}
-	else if(is(T: string)){
+	else if(is(T == string)){
 		sQuery = format!"select from_int,to_string from \"%s\" order by from_int;"(sTable);
 	}
 	else{
@@ -765,6 +767,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// Calibration can change the physical dimension
 		(*pParam)["physDim"] = mCal["physdim"].as!string;
 
+		// TODO: Calibration can also change the dataset axes!!!!
+		//       Wow, that's a pain
+
 		// Add properties for the calibration data source and when it was refereneced
 		if(!mCal["extsrc"].isNull){
 
@@ -806,9 +811,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// Now create either a polynomial or map item for each component
 		int nComps = mCal["ncomp"].isNull ? 1 : mCal["ncomp"].as!int;
 
+		// Copy over the variable varType as a default
+		(*pVarCal)["varType"] = (*pParam)["vars"][sUse]["varType"].str;
+
 		// If this is a vector, we're going to need a component list
 		if(!mCal["compsys"].isNull){
 			infof("Vector cal");
+			(*pVarCal)["varType"] = "vector";
 			(*pVarCal)["system"] = mCal["compsys"].as!string;
 
 			JsonValue jvVarComps = parseJson(`[]`);
@@ -819,6 +828,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				));
 			}
 			(*pVarCal)["components"] = jvVarComps;
+		}
+		else{
+			(*pVarCal)["varType"] = "scalar";
 		}
 
 		string[][] pCalData = mCal["caldata"].as!(string[][]);
@@ -890,7 +902,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			case "linerp":
 				if(sValType != "real")
 					enforce(false, format!(
-						"Polynomial calibrations required real value outputs, not %s"
+						"Linear interpolations required real value outputs, not %s"
 					)(sValType));
 
 				if(sCalType == "linerp"){

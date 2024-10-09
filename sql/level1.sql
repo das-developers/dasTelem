@@ -83,7 +83,7 @@ drop table if exists prop_t;
 create table prop_t (
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 	unique(pname)
@@ -96,7 +96,7 @@ create table aprop_t (
 	assembly varchar(16) not null references assembly_t(assembly),
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 	unique(assembly, pname)
@@ -111,7 +111,7 @@ create table iprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -130,7 +130,7 @@ create table mprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -202,7 +202,7 @@ create table dprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 
@@ -281,7 +281,7 @@ create table pprop_t (
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ir', 'r','rr','ra','s','sa')),
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
 	punits text not null default '',
 

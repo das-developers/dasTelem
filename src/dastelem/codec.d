@@ -107,14 +107,16 @@ private string _valReplace(string sName, string sValue, Property[] pSubst){
 
 	// Get the value for a property with this key.  Linear seach ...ugh.
 	auto iProp = _getPropIndex(pSubst, sKey);
+	/*
 	if(iProp < 0){
 		throw new ProdException(StreamExc.Server, format!(
 			"In replacement macro for %s: no property named \"%s\" found"
 		)(sName, sKey));
 	}
+	*/
 
 	// Now either sub-in the value of the key, or it's replacement
-	string sReplace = pSubst[iProp].value;
+	string sReplace = (iProp >= 0) ? pSubst[iProp].value : "unk";
 	if(j > 0){
 		string sDict = sSubst[j+1..$];
 		string[string] mDict = _buildDict(sDict, sName);
@@ -698,7 +700,7 @@ static if(SF == StreamFmt.v30){
 			if(sParam in jvDs["coords"])
 				_makeParam(
 					COORD, [_name, "coords", sParam], jvDs["coords"][sParam], packet,
-					pSubst
+					pSubst, bCalib
 				);
 		}
 
@@ -785,8 +787,13 @@ static if(SF == StreamFmt.v30){
 					jvCal = jvParam["cals"][sUse];
 					sUnits = jvCal["units"].str;
 					sValType = jvCal["semantic"].str;
-					sSystem = jvCal["system"].str;
+
+					// Calibration can turn a scalar into a set of vectors!!!
+					stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
+					bScalar = (jvCal["varType"].str == "scalar");
+
 					if(!bScalar){
+						sSystem = jvCal["system"].str;
 						nComp = jvCal["components"].array.length.to!int;
 						sDirs = jvCal["components"]
 							.array
@@ -797,7 +804,8 @@ static if(SF == StreamFmt.v30){
 				}
 			}
 			else{
-				nComp = jvVar["components"].array.length.to!int;
+				if(!bScalar)
+					nComp = jvVar["components"].array.length.to!int;
 			}
 
 			// Look ahead and see with we're going to need to state how to store text items
@@ -824,6 +832,10 @@ static if(SF == StreamFmt.v30){
 			}
 
 			// Data can be header values, a sequence, or packet data
+
+			// Calibration can convert values lists and sequences on the spot!
+			TODO: Start_here_and_calib_header_vals;
+
 			if("values" in jvVar){
 				
 				packet.write("      <values>\n".rep);
