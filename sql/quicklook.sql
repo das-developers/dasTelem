@@ -144,7 +144,8 @@ calibration.';
 
 comment on column cal_t.compsys is
 'If the data calibrate to geometric vectors, this field
-indicates the component system (typically cartesian)';
+indicates the component system (typically cartesian).
+If null, data are a scalar and ncomp should be 1';
 
 comment on column cal_t.extsrc is 
 'External source of the calibration information,

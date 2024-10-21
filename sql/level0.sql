@@ -168,14 +168,14 @@ create table version_t (
 
 -- Telemetry Headers ----------------------------------------------------- --
 
-create table header_t(
+create table conv_t(
 	convention varchar(16) not null,
 	base varchar(16) check(base in ('ccsds')), -- only understands one base convention for now
 	info text not null,
 	primary key (convention)
 );
 
-comment on table header_t is 
+comment on table conv_t is 
 'Defines an L0 packet header convention so that fields
 for a particular header type may be grouped together';
 
@@ -200,9 +200,10 @@ for a particular header type may be grouped together';
 -- 
 -- SCLK -> Defines the partition and units for the SCLK
 -- ASSEMBLY -> Defines the observing platform
--- 
+-- SYNC -> Defines any sync bytes that proceed packets
+-- CRC -> Defines any trailing bytes that contain a encoding check
 
-create table field_t(
+create table header_t(
 	convention varchar(16) not null,
 	field varchar(16) not null, -- the name of a header field
 	info text not null,
@@ -217,18 +218,18 @@ create table field_t(
 
 	-- Expected value (for fixed regions)
 
-	foreign key (convention) references header_t(convention),
+	foreign key (convention) references conv_t(convention),
 	primary key (convention, field)
 );
 
-comment on table field_t is 
+comment on table header_t is 
 'Extra header fields critical to Level 0 handling not defined by
 the base specification';
 
-comment on column field_t.field is 
+comment on column header_t.field is 
 'The name of this field defined by this row, unlike most names,
 these have special meanings and are thus CAPITOLs.  Currently
-understood ones are SCLK_*, and ASSEMBLY';
+understood ones are ASSEMBLY, CRC, SCLK_*, and SYNC';
 
 
 -- Telemetry Packets ------------------------------------------------------ --
@@ -236,7 +237,7 @@ understood ones are SCLK_*, and ASSEMBLY';
 create table packet_t(
 	-- Instead of using fields from the header_t to define the packet ID etc, use
 	-- one of the compiled in defaults.
-	convention varchar(16) not null references header_t(convention) on update cascade,
+	convention varchar(16) not null references conv_t(convention) on update cascade,
 
 	l0id smallint not null primary key,
 	instrument varchar(16) not null references inst_t (instrument) on update cascade,
@@ -688,6 +689,50 @@ comment on function to_tt2k(timestamp) is
 	of +/- 500 nanoseconds.';
 
 grant execute on function to_tt2k(timestamp) to tlm_read;
+
+-- Get a quick status report on bulk table storage ------------------------ --
+
+create or replace function inventoryl0() returns table(
+  tbl_name varchar(32), 
+  tbl_length integer, 
+  first_packet timestamp without time zone, 
+  last_packet timestamp without time zone, 
+  last_modified timestamp without time zone
+) as $do$
+declare
+  rec record;
+begin
+	raise notice 'This is a slow function. It will take a few minutes. Progress will be reported.';
+	for rec in (
+      select t.table_name as the_table from information_schema.tables t
+      where table_schema = 'public' and t.table_name like 'l0%' order by t.table_name
+	) loop
+      raise notice 'Checking %', rec.the_table;
+      execute format(
+'select '
+'''%s'' as tbl_name, count(*), max(mtime), from_tt2k(min(tt2k)), from_tt2k(max(tt2k)) '
+'from '
+'%s', rec.the_table, rec.the_table)
+      into
+         tbl_name, tbl_length, first_packet, last_packet, last_modified;
+		return next;
+	end loop;
+end;
+$do$ language plpgsql;
+
+create or replace function update_inventory() returns int as
+$do$
+declare
+	npkts integer;
+begin
+	raise notice 'Replacing inventory_t content with current inventory';
+	drop table if exists inventory_t;
+	create table inventory_t as select * from inventoryl0();
+	select sum(tbl_length) into npkts from inventory_t;
+	return npkts;
+end;
+$do$ language plpgsql;
+
 
 -- ------------------------------------------------------------------------ --
 -- L0 Structural data follow                                                --

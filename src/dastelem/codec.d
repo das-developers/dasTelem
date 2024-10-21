@@ -26,7 +26,7 @@ import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
 import dastelem.dtypes: jval, Encoding;
 import dastelem.calib:  VarCalib;
-import dastelem.item:   VAR_ITEM_LEN;
+import dastelem.item:   Item, VAR_ITEM_LEN;
 
 // TODO: Remove these
 enum MAX_SEGMENTS = 16;
@@ -144,7 +144,8 @@ private string _valReplace(string sName, string sValue, Property[] pSubst){
 
 private bool _hasAxisCoord(string sAxis, ref JsonValue jvCoords){
 	foreach(ref JsonValue jvCoord; jvCoords.object.values){
-		if(("axis" in jvCoord)&&(jvCoord["axis"].str == sAxis))
+		string sCoordAxis = jvCoord["axis"].str;
+		if(("axis" in jvCoord)&&(sCoordAxis == sAxis))
 			return true;
 	}
 	return false;
@@ -157,6 +158,70 @@ private string _getAxisCoord(string sAxis, ref JsonValue jvCoords){
 	}
 	enforce(false, "Call _hasAxisCoord first!");
 	return ""; // okay compiler
+}
+
+// TODO: Update das-stream spec to handle sequences of vectors or 
+//       other types with an internal shape.
+double[] _genSequence(ref JsonValue jvSeq, ref JsonValue jvShape)
+{
+	long nIter = 1;
+	foreach(ref jv; jvShape.array){
+		long n = jv.integer;
+		if(n > 0) nIter *= n;
+	}
+	double fMinVal = jvSeq["minval"].floating;
+	double fInterVal = jvSeq["interval"].floating;
+	double[] pVals;
+	pVals.length = nIter;
+	foreach(i; 0..nIter)
+		pVals[i] = fMinVal + i*fInterVal;
+	return pVals;
+}
+
+// The trick here, is if the values are a vector we need to know the 
+// number of components to calibrate at a time.
+
+string[] _calHdrValues(string[] pConfPath, ref JsonValue jvVar, ref JsonValue jvCal, double[] pVals = [])
+{
+	string[] pRet;
+
+	int nComp = ("components" in jvVar) ? jvVar["components"].array.length.to!int : 1;
+	VarCalib calibrator = VarCalib(jvCal, pConfPath.join("/"));
+
+	// Direct conversion
+	if(pVals.length == 0){
+		auto ary = jvVar["values"].array;
+		long nVals = ary.length;
+		if(nVals == 0) return [];
+
+		for(long i = 0; i < nVals; i += nComp){
+			Item gzin = Item(ary[i..i+nComp]);
+			Item gzout = calibrator.calibrate(gzin); // Vectors calibrate as a unit
+
+			foreach(j; 0..nComp){ 
+				string sVal = gzout.as!string(j);
+				pRet ~= [sVal];
+			}
+		}
+	}
+	else{
+		long nVals = pVals.length;
+		if(nVals == 0) return [];
+
+		for(long i = 0; i < nVals; i += nComp){
+			Item gzin;
+			gzin = pVals[i..i+nComp];
+
+			Item gzout = calibrator.calibrate(gzin); // Vectors calibrate as a unit
+
+			foreach(j; 0..nComp){ 
+				string sVal = gzout.as!string(j);
+				pRet ~= [sVal];
+			}
+		}	
+	}
+	
+	return pRet;
 }
 
 /* ************************************************************************* */
@@ -438,7 +503,7 @@ public struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 {
 
 private:
-	static const string[] aCoOrder = ["x","y","ρ","r","θ","φ","z","a"];
+	static const string[] aCoOrder = ["x","y","ρ","r","θ","ϕ","z","a"];
 
 	string  _name; // remember my path for debug purposes
 	ubyte[] _pHeader;
@@ -692,16 +757,25 @@ static if(SF == StreamFmt.v30){
 			packet.write("  </properties>\n".rep);
 		}
 
-		// 3: Write coordinates in order
+		// 3: Write coordinates in order, make sure all coordinates are written
+		long nCoords = jvDs["coords"].object.length;
+		long nCoMade = 0;
 		foreach(sAxis; aCoOrder){
 			if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
 			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
 
-			if(sParam in jvDs["coords"])
+			if(sParam in jvDs["coords"]){
 				_makeParam(
 					COORD, [_name, "coords", sParam], jvDs["coords"][sParam], packet,
 					pSubst, bCalib
 				);
+				++nCoMade;
+			}
+		}
+		if(nCoMade != nCoords){
+			throw new ProdException(StreamExc.Server, format!(
+				"Dataset %s has %d coordinates, but only %d were written"
+			)(_name, nCoords, nCoMade));
 		}
 
 		// 4: Write the data in order
@@ -723,7 +797,7 @@ static if(SF == StreamFmt.v30){
 
 	void _makeParam(PK)(
 		bool bCoord, string[] pPath, ref JsonValue jvParam, ref PK packet, 
-		Property[] pSubst, bool bCalib = false
+		Property[] pSubst, bool bTryCalib = false
 	){
 		string sPhysDim = jvParam["physDim"].str;
 
@@ -773,6 +847,8 @@ static if(SF == StreamFmt.v30){
 			JsonValue jvCal;  // starts as null DON'T use jvCal = null
 			                  // because that changes the type to .object (tag 0x6)
 
+			bool bCalib = bTryCalib && ("cals" in jvParam) && (sUse in jvParam["cals"]);
+
 			bool bScalar = (jvVar["varType"].str == "scalar");
 			int nComp = 1;
 			if("components" in jvVar) nComp = jvVar["components"].array.length.to!int;
@@ -783,24 +859,22 @@ static if(SF == StreamFmt.v30){
 			string sSystem = "cartesian";
 			string sDirs;
 			if(bCalib){
-				if(("cals" in jvParam)&&(sUse in jvParam["cals"])){
-					jvCal = jvParam["cals"][sUse];
-					sUnits = jvCal["units"].str;
-					sValType = jvCal["semantic"].str;
+				jvCal = jvParam["cals"][sUse];
+				sUnits = jvCal["units"].str;
+				sValType = jvCal["semantic"].str;
 
-					// Calibration can turn a scalar into a set of vectors!!!
-					stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
-					bScalar = (jvCal["varType"].str == "scalar");
+				// Calibration can turn a scalar into a set of vectors!!!
+				stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
+				bScalar = (jvCal["varType"].str == "scalar");
 
-					if(!bScalar){
-						sSystem = jvCal["system"].str;
-						nComp = jvCal["components"].array.length.to!int;
-						sDirs = jvCal["components"]
-							.array
-							.map!(jv => to!string(jv["dir"].integer))
-							.array
-							.join(";");
-					}
+				if(!bScalar){
+					sSystem = jvCal["system"].str;
+					nComp = jvCal["components"].array.length.to!int;
+					sDirs = jvCal["components"]
+						.array
+						.map!(jv => to!string(jv["dir"].integer))
+						.array
+						.join(";");
 				}
 			}
 			else{
@@ -833,17 +907,22 @@ static if(SF == StreamFmt.v30){
 
 			// Data can be header values, a sequence, or packet data
 
-			// Calibration can convert values lists and sequences on the spot!
-			TODO: Start_here_and_calib_header_vals;
-
 			if("values" in jvVar){
 				
 				packet.write("      <values>\n".rep);
 
-				string[] pVals = jvVar["values"].array
+				string[] pVals;
+				if(bCalib){
+					pVals = _calHdrValues(
+						pPath ~[sUse], jvParam["vars"][sUse], jvParam["cals"][sUse]
+					);
+				}
+				else{
+					pVals = jvVar["values"].array
 					.map!(jv => jv.floating)
 					.map!(f =>  format!"%.6e"(f))
 					.array;
+				}
 
 				packet.writef!"        %s\n"(   // Make a nice number of values per row.
 					pVals.chunks(6)
@@ -854,10 +933,27 @@ static if(SF == StreamFmt.v30){
 				packet.write("      </values>\n".rep);
 			}
 			else if ("sequence" in jvVar){
-				packet.writef!("      <sequence minval=\"%s\" interval=\"%s\" />\n")(
-					jvVar["sequence"]["minval"].jval!string, 
-					jvVar["sequence"]["interval"].jval!string
-				);
+				if(bCalib){
+					double[] pRVals = _genSequence(jvVar["sequence"], jvVar["shape"]);
+					string[] pVals = _calHdrValues(
+						pPath ~[sUse], jvParam["vars"][sUse], 
+						jvParam["cals"][sUse], pRVals
+					);
+
+					packet.write("      <values>\n".rep);
+					packet.writef!"        %s\n"(   // Make a nice number of values per row.
+					pVals.chunks(6)
+						.map!(a => a.join("; "))
+						.join(";\n        ")
+					);
+					packet.write("      </values>\n".rep);
+				}
+				else{
+					packet.writef!("      <sequence minval=\"%s\" interval=\"%s\" />\n")(
+						jvVar["sequence"]["minval"].jval!string, 
+						jvVar["sequence"]["interval"].jval!string
+					);
+				}
 			}
 			else{
 

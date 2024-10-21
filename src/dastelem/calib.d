@@ -149,6 +149,11 @@ struct LinerpMap{
 
 		double[3] aOut;
 
+		//TODO: Handle case where the number of components in the output is
+		//      larger then the number of the input.  This is going to raise
+		//      hell with the axis values in param_t.  Not sure how to bump
+		//      them.
+
 		foreach(int i;0..cast(int)input.comps){
 			int nRaw = input.as!int(i);
 			auto pIndex = assumeSorted(_raw[i]);
@@ -193,7 +198,7 @@ struct LinerpMap{
 		}
 
 		Item output;
-			
+		
 		if(_doubleOut){
 			output = aOut[0..input.comps];
 		}
@@ -369,7 +374,7 @@ public:
 
 	@property short sizeEach(){ return _encLenOut; }
 
-	this(ref JsonValue jvCal, string sConfPath, Encoding srcEnc)
+	this(ref JsonValue jvCal, string sConfPath, Encoding srcEnc = Encoding("utf8",0))
 	{
 		_identity = false;
 

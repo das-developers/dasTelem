@@ -3,13 +3,20 @@ module dastelem.item;
 
 import core.exception: RangeError;
 
+import std.algorithm: map;
+import std.array:     array;
 import std.conv:      to;
 import std.format:    format;
+import std.json:      JSONType, JSONValue, parseJSON;
 import std.range:     ElementType;
 import std.sumtype:   SumType, MatchException, match;
 import std.traits:    isArray;
 
 import dastelem.dtypes: EncodingType, toString;
+
+alias JsonValue = JSONValue;  // Prefer less vocal type names 
+alias parseJson = parseJSON;
+alias JsonType  = JSONType;
 
 enum VAR_ITEM_LEN = -1;
 
@@ -22,6 +29,9 @@ alias ItemVal = SumType!(
 	float[3], double[3],   // Floating types
 	string[3], ubyte[][3]  // string-of-data types
 );
+
+private string g_sTooManyComp = "Minkowski space not supported, max number of vector components is 3";
+
 
 /++ Represents one item (aka scalar or vector) that is read or emitted 
  +
@@ -52,6 +62,19 @@ struct Item {
 	ItemVal values;
 	size_t comps;   // 0 to 3 always
 
+	this(T)(T thing){
+		static if(is(T == Item)){
+			values = thing.values;
+			comps  = thing.comps;
+		}
+		else{
+			Item temp;
+			temp = thing; // Uses opAssign below.
+			values = temp.values;
+			comps  = temp.comps;
+		}
+	}
+
 	/++ Redirect value assigment to internal storage 
 	 +
 	 + The other item can be a single value, which is automatically put in 
@@ -61,27 +84,117 @@ struct Item {
 	 +   item[i] = other 
 	 + style assignements.  
 	 +/
-	Item opAssign(T)(T thing)
-		if(!is(T : Item)){
-		static if(isArray!T){
+	Item opAssign(T)(T thing) if(!is(T : Item)){
+
+		// Slice of json values
+		static if( is(T == JsonValue[]) ){
+			if(thing.length > 3)  throw new RangeError(g_sTooManyComp);
+			comps = thing.length;
+
+			// Assumes all elements are the same type
+			JsonType et = thing[0].type;
+			switch(et){
+			case JsonType.string:
+				string[3] aS; 
+				aS[0..comps] = thing.map!(jv => jv.str).array;
+				values = aS;
+				break;
+
+			case JsonType.integer:
+				long[3] aI;
+				aI[0..comps] = thing.map!(jv => jv.integer).array;
+				values = aI;
+				break;
+
+			case JsonType.uinteger: 
+				ulong[3] aU;
+				aU[0..comps] = thing.map!(jv => jv.uinteger).array;
+				values = aU; 
+				break;
+
+			case JsonType.float_:   
+				double[3] aD;
+				aD[0..comps] = thing.map!(jv => jv.floating).array;
+				values = aD;
+				break;
+
+			case JsonType.true_: .. 
+			case JsonType.false_:   
+				ubyte[3] aB;
+				aB[0..comps] = thing.map!(jv => jv.boolean ? ubyte(1) : ubyte(0)).array;
+				values = aB;
+				break;
+
+			default: 
+				 throw new MatchException(format!"Unconvertable JsonType '%s'"(et) );
+			}
+		}
+		// A json value (which may be an array)
+		else static if( is(T == JsonValue) ){
+			// Is a json value, have to make run-time decisions
+			switch(thing.type){
+			case JsonType.array:
+				comps = thing.array.length;
+				if(comps == 0) break;    // Init nothing
+				if(comps > 3)  throw new RangeError(g_sTooManyComp);
+
+				// Assumes all elements are the same type
+				JsonType et = thing.array[0].type;
+				switch(et){
+				case JsonType.string:   values = thing.jval!(string[]); break;
+				case JsonType.integer:  values = thing.jval!(long[]); break;
+				case JsonType.uinteger: values = thing.jval!(ulong[]); break;
+				case JsonType.float_:   values = thing.jval!(double[]); break;
+				case JsonType.true_: .. 
+				case JsonType.false_:   values = thing.jval!(bool[]); break;
+				default:
+					enforce(false, format!"Unknown JsonType '%s'"(et) );
+				}
+				break;
+
+			case JsonType.object:
+				throw new MatchException("JSON Objects can't be converted to calibration Items");
+
+			case JsonType.null_:
+				// Successfully do nothing, leave in .init state.
+				break;
+
+			default:
+				comps = 1;
+				JsonType et = thing.type;
+				switch(et){
+				case JsonType.string:   values = thing.jval!(string); break;
+				case JsonType.integer:  values = thing.jval!(long); break;
+				case JsonType.uinteger: values = thing.jval!(ulong); break;
+				case JsonType.float_:   values = thing.jval!(double); break;
+				case JsonType.true_: .. 
+				case JsonType.false_:   values = thing.jval!(bool); break;
+				default:
+					enforce(false, format!"Unknown JsonType '%s'"(et) );
+				}
+				break;
+			}
+		}
+		// direct dtypes array 
+		else static if(isArray!T){
 			ElementType!T[3] a;
 			if(thing.length > 3){
-				throw new RangeError("General relativity not supported, max number of vector components is 3");
+				throw new RangeError(g_sTooManyComp);
 			}
 			comps = thing.length;
  			a[0..comps] = thing;
 			values = a;
 		}
-		else{
-			static if(is(T :void*)){
+		
+		// Finally just a single dtype
+		else static if(is(T :void*)){
 				values = null;
 				comps = 0;
-			}
-			else{
-				T[3] a; a[0] = thing;
-				values = a;
-				comps = 1;
-			}
+		}
+		else{
+			T[3] a; a[0] = thing;
+			values = a;
+			comps = 1;
 		}
 		return this;
 	}

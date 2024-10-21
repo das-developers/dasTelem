@@ -234,7 +234,7 @@ create table param_t (
 );
 
 comment on table param_t is
-'Individual parameter dimenions for a dataset.  An
+'Individual parameter dimensions for a dataset.  An
 example is time.  A values may be associate with a 
 center point in time, a width in time or a reference
 and offset in time.  Each of these is a variable 
@@ -246,7 +246,7 @@ as $do$
 declare
 	nMaxSeq int;
 begin
-	if NEW.axis in ('x','y','z','r','ρ','θ','φ','t') then
+	if NEW.axis is not null then
 		NEW.coord = true;
 		NEW.seq = 0;
 	else

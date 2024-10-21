@@ -13,7 +13,7 @@ import std.system:    Endian;
 import std.traits:    isArray;
 import std.typecons:  Tuple;
 
-alias JsonValue = JSONValue;  // Just a style thing, don't like screaming vars
+alias JsonValue = JSONValue;  // Just a style thing, not a fan of shouting type names 
 alias parseJson = parseJSON;
 alias JsonType  = JSONType;
 

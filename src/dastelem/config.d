@@ -837,7 +837,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		foreach(iComp; 0..nComps){
 			// What to attach it to
 			JsonValue* pCompCal;
-			if(nComps > 1)
+			if(!mCal["compsys"].isNull)
 				pCompCal = &((*pVarCal)["components"][iComp]);
 			else
 				pCompCal = &((*pParam)["cals"][sUse]);
@@ -1025,7 +1025,7 @@ JsonValue unsegConfig(ref Connection pConn, const(ushort[]) pL0Id)
 "select\n"~
 "   convention, base, l0id, segments, max_bytes\n"~
 "from\n"~
-"   packet_t left join header_t using (convention)\n"~
+"   packet_t left join conv_t using (convention)\n"~
 "where\n"~
 "   segments = 0 or segments > 1 and l0id in (\n"~
 "      " ~ pL0Id.map!(n => to!string(n)).join(", ") ~ "\n"~

@@ -44,7 +44,7 @@ $(INST_NAT_BIN)/%:scripts/%
 	install -D -m 775 $< $@
 
 $(BD)/%:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=all $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
