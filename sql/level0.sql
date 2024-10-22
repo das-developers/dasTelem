@@ -42,8 +42,8 @@ drop table if exists iprop_t;
 drop table if exists apid_t;
 drop table if exists inst_t;
 drop table if exists prop_t;
-drop table if exists field_t;
 drop table if exists header_t;
+drop table if exists conv_t;
 drop table if exists version_t;
 
 -- Permissions and Roles ------------------------------------------------------

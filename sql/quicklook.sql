@@ -47,11 +47,11 @@ specification systems.
 
 insert into compsys_t (compsys,dirs,needref,summary) values
 	('cartesian',   '{"x","y","z"}', false, 'Standard 3-axis system, the basis for other systems'),
-	('cylindrical', '{"ρ","ϕ","z"}', false, 'ρ radial dir. in x,y plane, ϕ = angle from X axis in x,y plane, z unchanged'),
-	('spherical',   '{"r","θ","ϕ"}', false, 'r is radial out,  θ = colatitude ("north pole" is at 0°), ϕ angle from X axis in x,y'),
-	('centric',     '{"r","ϕ","θ"}', false, 'Same as spherical, but θ = latitude (equater is at 0°)'),
-	('detic',       '{"ϕ","θ","a"}', true,  'Elliptical system θ = latitude (equater is at 0°) and  a = +alt outside reference ellipsoid'),
-	('graphic',     '{"ϕ","θ","a"}', true,  'Tied to a reference ellipsoid, ϕ = +long to WEST, θ = lat, a = +alt outside)')
+	('cylindrical', '{"ρ","φ","z"}', false, 'ρ radial dir. in x,y plane, φ = angle from X axis in x,y plane, z unchanged'),
+	('spherical',   '{"r","θ","φ"}', false, 'r is radial out,  θ = colatitude ("north pole" is at 0°), φ angle from X axis in x,y'),
+	('centric',     '{"r","φ","θ"}', false, 'Same as spherical, but θ = latitude (equater is at 0°)'),
+	('detic',       '{"φ","θ","a"}', true,  'Elliptical system θ = latitude (equater is at 0°) and  a = +alt outside reference ellipsoid'),
+	('graphic',     '{"φ","θ","a"}', true,  'Tied to a reference ellipsoid, φ = +long to WEST, θ = lat, a = +alt outside)')
 ;
 
 -- ------------------------------------------------------------------------- --

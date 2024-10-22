@@ -503,7 +503,7 @@ public struct DsCodec(L0PKT, StreamFmt SF = StreamFmt.v30)
 {
 
 private:
-	static const string[] aCoOrder = ["x","y","ρ","r","θ","ϕ","z","a"];
+	static const string[] aCoOrder = ["x","y","ρ","r","θ","φ","z","a"];
 
 	string  _name; // remember my path for debug purposes
 	ubyte[] _pHeader;
@@ -864,7 +864,7 @@ static if(SF == StreamFmt.v30){
 				sValType = jvCal["semantic"].str;
 
 				// Calibration can turn a scalar into a set of vectors!!!
-				stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
+				// stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
 				bScalar = (jvCal["varType"].str == "scalar");
 
 				if(!bScalar){

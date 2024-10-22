@@ -222,7 +222,6 @@ create table param_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 	param varchar(32) not null,  
-	frame varchar(32) default null, -- Ref. frame for any vector varibles in param
 	axis varchar(4) default null,   -- If a coordinate, put perferred plot axis here
 
 	pdim varchar(32) not null,

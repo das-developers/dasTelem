@@ -334,7 +334,7 @@ private string _recPlotScheme(string[] pAxes){
 
 	string sBase;
 	if(      ["r","θ","φ"].map!(s => pAxes.canFind(s)).all) sBase = "spherical";
-	else if( ["ϕ","θ","a"].map!(s => pAxes.canFind(s)).all) sBase = "spherical";
+	else if( ["φ","θ","a"].map!(s => pAxes.canFind(s)).all) sBase = "spherical";
 	else if( ["ρ","φ","z"].map!(s => pAxes.canFind(s)).all) sBase = "cylindrical";
 	else if( ["r","φ"    ].map!(s => pAxes.canFind(s)).all) sBase = "polar";
 	else if( ["x","y","z"].map!(s => pAxes.canFind(s)).all) sBase = "cartesian3d";
