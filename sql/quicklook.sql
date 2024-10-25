@@ -117,10 +117,10 @@ create table cal_t (
 	compsys   varchar(32) default null references compsys_t (compsys),
 	dirs  int[] default null,
 
-	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t')),
+	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t','idxpoly_t')),
 	caldata text[][] not null,
 	units text not null,
-	valtype varchar(8) not null check (valtype in ('bool','int','real','string','datetime')),
+	valtype varchar(8) not null check (valtype in ('bool','integer','real','string','datetime')),
 
 	extsrc text,
 	extdate date,
@@ -154,6 +154,15 @@ preferrably a docid number or nextcloud link.';
 comment on column cal_t.extdate is
 'The date on which the calibration information 
 was copied out of the external source.';
+
+comment on column cal_t.caltype is
+'Of the cabration function types, "idxpoly_t" is the most
+complex.  It is a polynomial calibration where the index
+is of the data value to be calibrated determines the 
+polynomial coefficent set.  Optionally the index can be
+divided by a number or the modulus of a number to make
+the associated coeffecient tables smaller and easier to
+fit into CPU cache memory.';
 
 
 create or replace function trig_cal() returns trigger

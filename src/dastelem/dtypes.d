@@ -115,8 +115,8 @@ EncodingType encodingType(string sEncoding){
 		case "ubyte":  return EncodingType.UBYTE; 
 
 		// Synonyms for the above
-		case "int":    return EncodingType.BYTE;   // A 1-byte signed integer
-		case "uint":   return EncodingType.UBYTE;  // A 1-byte unsigned integer
+		// case "int":    return EncodingType.BYTE;   // A 1-byte signed integer
+		// case "uint":   return EncodingType.UBYTE;  // A 1-byte unsigned integer
 		
 		case "utf8":   return EncodingType.UTF8;  // strings
 

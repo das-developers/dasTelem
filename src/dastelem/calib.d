@@ -264,7 +264,7 @@ private:
 				_encTypeOut = EncodingType.BYTE;
 				_encLenOut = 1;
 				break;
-			case "int":
+			case "integer":
 				version(LittleEndian){ _encTypeOut = EncodingType.LE_INT; }
 				version(BigEndian){    _encTypeOut = EncodingType.BE_INT; }
 				// This is unlikely to come up.  Just lock to 4-bytes for now.

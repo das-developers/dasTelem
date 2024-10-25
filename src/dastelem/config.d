@@ -561,8 +561,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				// Handle real, integer, string etc. differently;
 				Value pData = mVarRow["vardata"];
 				switch(sValType){
-				case "int":  jvVar["values"] = _pgAryToJv!int(pData);    break;
-				case "uint": jvVar["values"] = _pgAryToJv!uint(pData);   break;
+				case "integer":  jvVar["values"] = _pgAryToJv!int(pData);    break;
 				case "real": jvVar["values"] = _pgAryToJv!real(pData);   break;
 				case "bool": jvVar["values"] = _pgAryToJv!bool(pData);   break;
 				default:     jvVar["values"] = _pgAryToJv!string(pData); break;
@@ -572,7 +571,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				Array pData = mVarRow["vardata"].asArray;
 				string[] pStr = [pData[0].as!string, pData[1].as!string];
 				switch(sValType){
-				case "int":
+				case "integer":
 					jvVar["sequence"] = ["minval":to!long(pStr[0]), "interval":to!long(pStr[1])
 					];
 					break;
@@ -862,8 +861,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					case "real":
 						(*pCompCal)["map"]["values"] = pCalData[iComp].map!(s => to!double(s)).array;
 						break;
-					case "int":
-					case "unit":
+					case "integer":
 						(*pCompCal)["map"]["values"] = pCalData[iComp].map!(s => to!int(s)).array;
 						break;
 					default:
@@ -881,7 +879,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					}
 					break;
 
-					case "int":
+					case "integer":
 					case "unit":{
 						auto calMap = _getCalMap!int(pConn, pCalData[iComp][0], DENSE);
 						(*pCompCal)["map"]["values"] = calMap.calib;
@@ -922,6 +920,17 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					(*pCompCal)["map"]["indexes"] = calMap.raw;  // aka val of first index
 				}
 				break;
+
+			case "idxpoly_t": // A twist on polynomials, where the coefficent set
+			                  // is a function of data value index in the packet
+			   if(sValType != "real"){
+			   	enforce(false, format!(
+			   		"Indexed polynomial coefficents must be real value outputs not %s",
+			   	)(sValType));
+			   }
+			   
+			   enforce(false, "Handling calibration type idxpoly_t is not yet implemented");
+			   break;
 
 			default:
 				enforce(false, format!"Unknown calibration type: %s"(sCalType));
