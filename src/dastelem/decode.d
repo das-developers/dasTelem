@@ -74,7 +74,8 @@ package struct ChanDecoder {
 
 	// flat array for all extracted items.  Data are stored here byte aligned
 	// Total size is bytes_each * components * items
-	ubyte[] _data;
+
+	ubyte[] _data;  // <-- Punt this for small vectors, it uses the heap!
 
 	// flat array for all extracted sub-comm IDs.  
 	// Total size is bytes_each * sub-occurs, where bytes_each == 2

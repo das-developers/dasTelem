@@ -10,7 +10,7 @@ import std.format:    format;
 import std.json:      JSONValue;
 import std.range:     chunks, takeExactly;
 import std.string:    representation;
-import std.system:    Endian;
+import std.system:    Endian, endian;
 import std.typecons:  Tuple;
 
 alias rep = representation;
@@ -156,6 +156,8 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 /* ************************************************************************* */
 
+enum ColumnSel {NONE=0, TT2K, EPHEM}; // column select, if in use
+
 /++ A codec for a set of channels that all feed into the same variable
  +
  + This structure is *not* repsponible for a header, it only cares about
@@ -168,9 +170,14 @@ struct VarEncoder
 private:
 	string _name;     // remember my path for debug purposes
 	int[] _pL0Ids;
-	ChanDecoder[int] _channels;
+	ChanDecoder[int] _channels; // Will be zero for columns
 	int _curChan;
 	string _units;
+	ColumnSel _colSel = ColumnSel.NONE;
+
+	// Flat array for extracted DB column data (akay L0PKT returns) normally
+	// data are held in ChanDecoder._data, but column data have no decoder.
+	ubyte[8] _colData;
 
 	int _comps;             // number of components in each item
 	EncodingType _encType;  // The output encoding of each item
@@ -183,7 +190,7 @@ private:
 
 	ubyte[] _fill;         // My fill value, as a byte buffer
 
-	int _itemsPerPkt = 1;
+	int _itemsPerPkt;
 
 	bool _isCoord;  // True if var is part of a coordinate parameter
 
@@ -200,6 +207,56 @@ public:
 		_encType = encodingType(sEnc);
 		_encLen  = uLen;
 		_calibrator = calib;
+		_bPassThru = false;
+		_itemsPerPkt = 1;
+
+		// Figure out how many items to write per packet
+		long[] pShape = jvVar["shape"].jval!(long[]);
+		foreach(i; 0..pShape.length){
+			if(pShape[i] < 0){
+				throw new ProdException(StreamExc.Server, format!(
+					"%s: Variable length packets not supported *yet*, but are needed "~
+					"and will be added."
+				)(_name));
+			}
+
+			// Some index dimensions may not affect this item and are thus 0
+			if(pShape[i] > 0)
+				_itemsPerPkt *= pShape[i];
+		}
+
+		_units = jvVar["units"].str;
+		_fill = fillBytes(jvVar, sEnc, uLen);
+
+		_comps = 1;
+		if(jvVar["varType"].str == "vector"){
+			_comps = to!int(jvVar["components"].array.length);
+			if(_comps > 3){
+				throw new ProdException(StreamExc.Server, format!(
+					"VarCodec limited to 3 vector components can not handle %d"
+				)(_comps));
+			}
+		}
+
+		// Per-packet data can come from a channel (the most common) or a db column
+		// db columns are easy, they just pass through
+
+		// TODO: Make column appear in components as well if ever needed
+		_colSel = ColumnSel.NONE;
+		if("column" in jvVar){
+			string sCol = jvVar["column"]["name"].str;
+			switch(sCol){
+			case "tt2k": _colSel = ColumnSel.TT2K; break;
+			case "ephem": _colSel = ColumnSel.EPHEM; break;
+			default:
+				throw new ProdException(StreamExc.Server, format!(
+					"VarCodec does not know how to handle DB column %s"
+				)(sCol));
+			}
+			_bPassThru = true;
+			return;
+		}
+
 		
 		ulong uReserve = jvVar["packet"]["channels"].object.length;
 		_pL0Ids.reserve = uReserve;
@@ -218,37 +275,6 @@ public:
 			_channels[uId] = ChanDecoder(jvChan, [_name, "packet", "channels", sId]);
 		}
 
-		_comps = 1;
-		if(jvVar["varType"].str == "vector"){
-			_comps = to!int(jvVar["components"].array.length);
-			if(_comps > 3){
-				throw new ProdException(StreamExc.Server, format!(
-					"VarCodec limited to 3 vector components can not handle %d"
-				)(_comps));
-			}
-		}
-
-		_bPassThru = false;
-
-		// Figure out how many items to write per packet
-		long[] pShape = jvVar["shape"].jval!(long[]);
-
-		foreach(i; 1..pShape.length){
-
-			if(pShape[i] == -1){
-				throw new ProdException(StreamExc.Server, format!(
-					"%s: Variable length packets not supported *yet*, but are needed "~
-					"and will be added."
-				)(_name));
-			}
-
-			if(pShape[i] > 0)
-				_itemsPerPkt *= pShape[i];
-		}
-
-		_units = jvVar["units"].str;
-
-		_fill = fillBytes(jvVar, sEnc, uLen);
 	}
 
 	@property string name(){return _name;}
@@ -266,6 +292,9 @@ public:
 	 + Not a single var encoder only writes it's section of the packet. 
 	 +/
 	int readyPackets(){
+		if(_colSel != ColumnSel.NONE) 
+			return 1;
+
 		// The number of items to output per packet is based off of my shape.
 		if(_curChan < 0) return 0;
 
@@ -283,6 +312,16 @@ public:
 	// it could have got something had the right sub-com ID been present.
 	bool readPkt(L0PKT)(ref L0PKT l0Pkt)
 	{
+		switch(_colSel){
+		case ColumnSel.TT2K:  
+			_colData[].write!(long, endian)(l0Pkt.ttScet(), 0); 
+			return true;
+		case ColumnSel.EPHEM:
+			throw new ProdException(StreamExc.Server, "SPICE J2000 Time base not yet supported");
+		default:
+			break;
+		}
+
 		try{
 			_curChan = -1;
 			int nId = l0Pkt.id();
@@ -503,27 +542,29 @@ public:
 	}
 
 	/++ encode the requested number of component sets to a packet buffer.  Always
-	 + write, even if you have to output fill.
+	 + write, even if you have to output fill. 
+	 +
 	 + Returns the number of non-fill items written to the output
 	 +/
-	int encode(StreamFmt SF, L1PKT)(ref L1PKT packet, ulong uPackets){
+	int encode(StreamFmt SF, L1PKT)(ref L1PKT packet){
 
 		ubyte[] pSrc;
 		int nValid = 0;
 		
-		Item item;
-
-		ulong uItems = _itemsPerPkt * uPackets;
-
 		// Inner item loop with most decisions removed...
-		for(ulong i = 0; i < uItems; ++i){
+		for(ulong i = 0; i < _itemsPerPkt; ++i){
 	
 			// Skip all conversions if there's no need to translate the bytes
-			if((_curChan < 0)||
-				((pSrc = _channels[_curChan].nextItemBytes()).length == 0))
-			{  
-				packet.write(_fill);
-				continue;
+			if(_colSel == ColumnSel.NONE){
+				if((_curChan < 0)||
+					((pSrc = _channels[_curChan].nextItemBytes()).length == 0))
+				{  
+					packet.write(_fill);
+					continue;
+				}
+			}
+			else{
+				pSrc = _colData;
 			}
 
 			if(_bPassThru){
@@ -536,7 +577,7 @@ public:
 			//ulong uEnd = uBeg + _srcLen*_comps;
 
 			//item = _getItem(pSrc[uBeg .. uEnd], _comps, _srcType, _srcLen);
-			item = _getItem(pSrc, _comps, _srcType, _srcLen);
+			Item item = _getItem(pSrc, _comps, _srcType, _srcLen);
 
 			// Calibrate the vector here if desired...
 			// Converting to a different time standard for das2 is a hard-coded calibration

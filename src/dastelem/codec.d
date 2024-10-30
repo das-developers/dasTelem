@@ -11,7 +11,7 @@ import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
 import std.exception: enforce;
-import std.json:      JSONValue, parseJSON;
+import std.json:      JSONType, JSONValue, parseJSON;
 import std.range:     chunks, ElementType, isInputRange;
 import std.stdio:     stderr;
 import std.string:    indexOf, join, representation, split, startsWith, toUpper;
@@ -35,6 +35,7 @@ enum MAX_L0IDS    = 32;
 private alias rep = representation;  // Just a style thing
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON;
+alias JsonType  = JSONType;
 
 // Create a property and substitute in any needed parameters 
 // The substitution strings look like this:
@@ -511,6 +512,11 @@ private:
 	ushort  _pktId;
 	bool    _calib;  // If true output quicklook data
 
+	// If this is true, the encoders can send everything they have for 
+	// a channel (except for the i = 0 coordinate, which only sends the
+	// first value)
+	/* bool    _refAndOffset0; */
+
 	enum COORD = true;
 	enum DATA  = false;
 
@@ -524,6 +530,11 @@ private:
 		_pktId = to!ushort(jvDs["pktId"].str);
 		_calib = bCalib;
 
+		// For das3 this means waveform vectors can use offset + reference
+		// times.  For das2 only single channel waveforms can use offset + reference
+		
+		/* _refAndOffset0 = _canRefAndOffset0(jvDs); */
+
 		_mkHeader(jvDs, pSubst, bCalib);
 
 		// Make codecs for each variable that has packet data 
@@ -534,6 +545,8 @@ private:
 			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
 			JsonValue jvParam = jvDs["coords"][sParam];
 
+			// Note, coordinate headers can now be calibrated, but the values
+			// can't yet.
 			foreach(sUse; jvParam["vars"].object.byKey())
 				_codecMaybe(jvParam["vars"][sUse], [_name, "coords", sParam, sUse], COORD);
 		}
@@ -574,6 +587,19 @@ private:
 	 +/
 	public string header(){return cast(string)_pHeader;}
 
+
+	// Find out if we can send less data in each packet using references and offsets.
+	// For this to work:
+	//
+	//  1. One of the coordinates must be a sequence
+	//
+	//
+
+/*	private bool _canRefAndOffset0(ref JsonValue jvDs)
+	{
+
+	}
+*/
 	private void _calCodecMaybe(
 		ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
 	){
@@ -606,8 +632,11 @@ private:
 		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
 			return;
 
-		// If I don't have a channel then I can't convert packet data
-		if(!("packet" in jvVar) || !("channels" in jvVar["packet"]))
+		// If I don't have a channel then I can't convert packet data, and
+		// if I don't have a DB column then I can report per-packet data either
+		if(!("column" in jvVar) && (
+			!("packet" in jvVar) || !("channels" in jvVar["packet"]))
+		)
 			return;
 
 		string sConfPath = pPath.join("/");
@@ -710,7 +739,7 @@ private:
 				//  needed and _mkHeader would have to be altered.
 				// 
 				//  For now, just output one channel item per packet 
-				if( (var.encode!SF(packet, 1) > 0) && var.isData)
+				if( (var.encode!SF(packet) > 0) && var.isData)
 					bHasNonFillData = true;
 			}
 
@@ -878,19 +907,36 @@ static if(SF == StreamFmt.v30){
 				}
 			}
 			else{
-				if(!bScalar)
+				if(!bScalar){
 					nComp = jvVar["components"].array.length.to!int;
+					foreach(i;0..nComp){
+						if(i > 0) sDirs ~= ";";
+						sDirs ~= format!"%d"(i);
+					}
+				}
 			}
 
 			// Look ahead and see with we're going to need to state how to store text items
 			string sStorage="";
-			if(("values" in jvVar)||("sequence" in jvVar)){
+			if("values" in jvVar){
 				sStorage="storage=\"float\"";
+			}
+			else if("sequence" in jvVar){
+				switch(jvVar["sequence"]["minval"].type){
+					case JSONType.integer:  goto case;
+					case JSONType.uinteger: sStorage="storage=\"long\""; break;
+					case JSONType.float_:   sStorage="storage=\"double\""; break;
+					default:
+						throw new ProdException(StreamExc.Server, format!(
+							"Sequence %s/%s is defined by an unsupporte JSON type in the dataset "~
+							"codec configuration "
+						)(pPath.join("/").array, sUse));
+				}
 			}
 
 			if(bScalar){
 				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" %s %s units=\"%s\">\n"(
-					sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), sUnits
+					sUse, sValType, sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
 			else{
@@ -900,7 +946,7 @@ static if(SF == StreamFmt.v30){
 				packet.writef!(
 					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" %s %s %s %s units=\"%s\">\n"
 				)(
-					nComp, sUse, _fixUintType(sValType), sStorage, _shape(jvVar["shape"]), 
+					nComp, sUse, sValType, sStorage, _shape(jvVar["shape"]), 
 					sSystem, sDirs, sUnits
 				);
 			}
@@ -977,8 +1023,11 @@ static if(SF == StreamFmt.v30){
 				// most clients
 				if(sEnc[0..2] == "BE")
 					sEnc = "LE" ~ sEnc[2..$];
+
+				long nItems = ("packet" in jvVar) ? jvVar["packet"]["numItems"].integer : 1;
+
 				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\" %s/>\n")(
-					jvVar["packet"]["numItems"].integer * nComp, encoding[1], encoding[0], sFill
+					nItems * nComp, encoding[1], encoding[0], sFill
 				);
 			}
 
@@ -1302,14 +1351,6 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
 	return missing;
 }
 
-
-// Little helper, das variable value types aren't unsigned
-// TODO: Remove
-string _fixUintType(string sValType)
-{
-	return (sValType == "uint") ? "int" : sValType;
-}
-
 /++ Get the channel data encoding for packet data in a variable
  + 
  + Returns: (encoding, bytes/item )
@@ -1321,6 +1362,23 @@ Encoding chanEncode(ref JsonValue jvVar, string[] pPath){
 	short nByte;
 	string sL0Id;
 	int nChans = 0;
+
+
+	// if("sequence" in jvVar){
+	//	sEnc = "LEint";  // <-- TODO: Have var_t.vardata include the encoding
+	//	                 //           for values and sequence types
+	//	nByte = 8;
+	//	++nChans;
+	//}
+	
+	// Only DB columns and packet extraction return per/packet data
+	if("column" in jvVar){
+		sEnc = jvVar["column"]["enc"].str;
+		nByte = jvVar["column"]["bytes"].integer.to!short;
+		++nChans;
+		return tuple(sEnc, nByte);
+	}
+	
 	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
 		++nChans;
 
@@ -1408,7 +1466,7 @@ Encoding calEncode(
 
 		// Int conversions are almost never going to come up.  Just hard lock
 		// to 4-bytes for now
-		case "int":
+		case "integer":
 			version(LittleEndian){ sEnc = "LEint"; }
 			version(BigEndian){    sEnc = "BEint"; }
 			nSize = 4;

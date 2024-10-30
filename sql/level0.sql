@@ -369,7 +369,7 @@ begin
 		end if;
 
 		-- Check for overlaps
-		raise notice 'new time (%,%) old time (%,%)', NEW.ttbeg, NEW.ttend, rtup.ttbeg, rtup.ttend;
+		--raise notice 'new time (%,%) old time (%,%)', NEW.ttbeg, NEW.ttend, rtup.ttbeg, rtup.ttend;
 		
 		if NEW.ttBeg < old_end and new_end > rtup.ttbeg then
 			raise exception 

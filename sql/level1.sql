@@ -302,21 +302,20 @@ create table var_t (
 	comps smallint not null default 1 check(comps > 0),
 	cnames varchar(32)[] default null,
 	
-	datasrc varchar(16) not null check (datasrc in ('seq','vals','pkt')),
+	datasrc varchar(16) not null check (datasrc in ('seq','vals','col','pkt')),
 	valtype varchar(8) not null
 		check (valtype in ('bool','integer','real','string','datetime')),
 
 	-- For sequence and val types, the data are just contained here
+	-- TODO: Fix the broken symmetry with chan_t.seqbeg, chan_t.seqinc!  
+	--       Those allow for one entry per component!  This only has a 
+	--       single entry for all components.
 	vardata text[] default null,
 
 	units varchar(32) not null default '',
-	-- Wanted to use a string array here, but downstream programs work better
-	-- with an int array instead (I'm looking at you dpq2).  Here's what the 
-	-- values mean:
-	--   variable does not change when changing this index:              0
-	--   variable changes with this index, and index range is variable: -1
-	--   variable changes with this index, and index has a fixed range: >0	
-	shape int[] not null default array[-1],
+	-- Define the shape of a variable per packet.  Thus if only one 
+	-- value is emitted per packet the shape is: [1]
+	shape int[] not null default array[1],
 	
 	-- If more then one component, have a component label
 	check( (comps = 1) or (cnames is not null)),
@@ -346,18 +345,40 @@ coordinate systems at the QL level, they need a name so
 that we can refer to them in error messages if nothing 
 else.';
 
-comment on column var_t.shape is
-'The index space for the variable.  Not that all variables
-in a dataset must have a compatable shape.  This means that
-if a variable is a function of an index, it must have the
-same index range as all other varibles in the dataset for 
-that index.  (The special values -1 and -3 are used as 
-follows.  -1 = Variable length in dimesion (var), -3 no
-length in dimension (n/a).  The following shapes are all
-compatable:  {-1,10,20}  {0,10,20} {-1,0,0} 
-{var,n/a,20} the following shapes are NOT compatable: 
-{var,10,20} {10,null,null} {var, null, 30}';
+comment on column var_t.datasrc is
+'Where does the data for this variable come from. It
+can be one of: (seq)uence, (val)ues, a database (col)umn
+or embedded in the binar packet (pkt).';
 
+comment on column var_t.shape is
+'The index space for the variable.  Note that all variables
+in a dataset must have a compatable shape.  There are two
+special values, 0 = no extent in this index, -1 = variable
+extent in this index.';
+
+
+-- TODO: Add this, make var names changes noted in: das3_cdf:DasVar_cdfType
+-- create table vprop_t (
+-- 	instrument varchar(5) not null,
+-- 	dataset varchar(16) not null,
+-- 	param varchar(32) not null,
+-- 	use varchar(16) not null,
+-- 
+-- 	pname varchar(32) not null check(char_length(pname) > 0),
+-- 	ptype varchar(3) not null default 's'
+-- 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
+-- 	pval text not null,
+-- 	punits text not null default '',
+-- 
+-- 	foreign key (instrument, dataset, param, use) references var_t (instrument, dataset, param, use) 
+-- 		on delete no action on update cascade,
+-- 
+-- 	unique(instrument,dataset,param,use,pname)
+-- );
+-- 
+-- comment on table vprop_t is
+-- 'Properties attached to a particular variable in a dimension';
+-- 
 
 create or replace procedure coord_time(
 	sInst varchar(5), sDs varchar(16), sAxis varchar(32)

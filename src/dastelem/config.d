@@ -418,7 +418,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	_addProps(jvConf["properties"], "",      pConn, "prop_t");
 	_addProps(jvConf["properties"], "inst",  pConn, "iprop_t", ["instrument":sINST]);
-	_addProps(jvConf["properties"], "model", pConn, "mprop_t", 
+	_addProps(jvConf["properties"], "InstModel", pConn, "mprop_t", 
 		["instrument":sInst, "model":sModel]
 	);
 
@@ -445,6 +445,19 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// ahead we let QL properties override L1 properties and model QL override
 		// general QL propertes
 		QueryParams p;
+
+		// TODO: 
+		//   Introduce vprop_t and put all the properties in there.  While you're
+		//   at it do the following table name changes:
+		//
+		//     dataset_t -> ds_t
+		//     dprop_t ->   ds_prop_t
+		//     param_t ->   dim_t
+		//     pprop_t ->   dim_prop_t
+		//     cprop_t ->   dim_cprop_t
+		//     vprop_t ->   var_prop_t
+		//                  var_cprop_t
+
 
 		if(!bCalib){
 			p.sqlCommand = "select dataset, param, pname, ptype, pval, punits from "~
@@ -533,9 +546,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 
 			// Similar items for vectors or scalars
-			string sValType = mVarRow["valtype"].as!string;
+			string sSemantic = mVarRow["valtype"].as!string;
 			string sUnits   = mVarRow["units"].as!string;
-			string sSemantic = sUnits == "TT2000" ? "datetime" : sValType;
+			sSemantic = (sUnits == "TT2000") ? "datetime" : sSemantic;
 			JsonValue jvVar = ["semantic": sSemantic, "units":mVarRow["units"].as!string];
 			
 			int[] pShape = mVarRow["shape"].as!(int[]);
@@ -557,35 +570,66 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			// Handle the packet, sequence or values sub-element
 			string sDataSrc = mVarRow["datasrc"].as!string;
-			if(sDataSrc == "vals"){
+			switch(sDataSrc){
+
+			case "vals":
+			{
 				// Handle real, integer, string etc. differently;
 				Value pData = mVarRow["vardata"];
-				switch(sValType){
+				switch(sSemantic){
 				case "integer":  jvVar["values"] = _pgAryToJv!int(pData);    break;
 				case "real": jvVar["values"] = _pgAryToJv!real(pData);   break;
 				case "bool": jvVar["values"] = _pgAryToJv!bool(pData);   break;
 				default:     jvVar["values"] = _pgAryToJv!string(pData); break;
 				}
 			}
-			else if(sDataSrc == "seq"){
+			break;
+			
+			case "seq":
+			{
 				Array pData = mVarRow["vardata"].asArray;
-				string[] pStr = [pData[0].as!string, pData[1].as!string];
-				switch(sValType){
+				string[] pStr = [
+					pData[0].as!(string).replace("_",""), pData[1].as!(string).replace("_","")
+				];
+				switch(sSemantic){
 				case "integer":
 					jvVar["sequence"] = ["minval":to!long(pStr[0]), "interval":to!long(pStr[1])
 					];
-					break;
-				case "unit":
-					jvVar["sequence"] = ["minval":to!ulong(pStr[0]), "interval":to!ulong(pStr[1])];
 					break;
 				case "real":
 					jvVar["sequence"] = ["minval":to!double(pStr[0]), "interval":to!double(pStr[1])];
 					break;
 				default:
-					enforce(false, format!"Unsupported semantic for sequence '%s'"(sValType));
+					enforce(false, format!"Unsupported semantic for sequence '%s'"(sSemantic));
 				}
 			}
-			else {
+			break;
+
+			case "col":
+			{
+				Array pData = mVarRow["vardata"].asArray;
+				string sCol = pData[0].as!string;
+				switch(sCol){
+				// The available L0 accessors are hard-coded for now, could make metadata for this
+				case "tt2k":
+					jvVar["column"] = parseJson(`{"name":"tt2k","enc":"LEint","bytes":8}`);	
+					break;
+				case "ephem":
+					jvVar["column"] = parseJson(`{"name":"ephem","enc":"LEreal","bytes":8}`);	
+					break;
+				break;
+				default:
+					enforce(false,format!(
+						"Can't provide DB column '%s'. Only the time columns 'tt2k' and 'ephem'"~
+						"are currently supported"
+					)(sCol));
+				break;
+				}
+			}
+			break;
+
+			case "pkt":
+			{
 				int nItems = 1;
 				if(pShape.length > 1) 
 					foreach(i; 1..pShape.length) 
@@ -594,6 +638,14 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 				// Leave an empty hole where the channels will drop into a L0 PktId dictionary
 				jvVar["packet"] = parseJson(format!`{"numItems":%d, "channels":{}}`(nItems));
+			}
+			break;
+
+			default:
+				enforce(false, format!"Unknown datasource '%s' for variable %s:%s"(
+					sDataSrc, sParam, sUse
+				));
+				break;
 			}
 
 			// If this item is a vector add the component defintions
@@ -796,9 +848,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			(*pParam)["cals"] = parseJson(`{}`);
 
 		string sCalType = mCal["caltype"].as!string;
-		string sValType = mCal["valtype"].as!string;
+		string sSemantic = mCal["valtype"].as!string;
 		(*pParam)["cals"][sUse] = [
-			"units": mCal["units"].as!string, "semantic": sValType,  "calType": sCalType
+			"units": mCal["units"].as!string, "semantic": sSemantic,  "calType": sCalType
 		];
 
 		JsonValue* pVarCal = &((*pParam)["cals"][sUse]);
@@ -849,15 +901,15 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			switch(sCalType){
 
 			case "poly":   // Poly cals only work for real value outputs
-				if(sValType != "real")
+				if(sSemantic != "real")
 					enforce(false, format!(
 						"Polynomial calibrations required real value outputs, not %s"
-					)(sValType));
+					)(sSemantic));
 				(*pCompCal)["polynomial"] = pCalData[iComp].map!(s => to!double(s)).array;
 				break; 
 
 			case "map":   // map cals work for many types of outputs
-				switch(sValType){
+				switch(sSemantic){
 					case "real":
 						(*pCompCal)["map"]["values"] = pCalData[iComp].map!(s => to!double(s)).array;
 						break;
@@ -871,7 +923,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				break;
 
 			case "map_t": // A mapping too large to fit in a single column
-				switch(sValType){
+				switch(sSemantic){
 					case "real":{
 						auto calMap = _getCalMap!double(pConn, pCalData[iComp][0], DENSE);
 						(*pCompCal)["map"]["values"] = calMap.calib;
@@ -898,10 +950,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			case "linerp_t": // Linear interpolations
 			case "linerp":
-				if(sValType != "real")
+				if(sSemantic != "real")
 					enforce(false, format!(
 						"Linear interpolations required real value outputs, not %s"
-					)(sValType));
+					)(sSemantic));
 
 				if(sCalType == "linerp"){
 					int[] pRaw;       pRaw.reserve = pCalData[iComp].length;
@@ -923,10 +975,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			case "idxpoly_t": // A twist on polynomials, where the coefficent set
 			                  // is a function of data value index in the packet
-			   if(sValType != "real"){
+			   if(sSemantic != "real"){
 			   	enforce(false, format!(
 			   		"Indexed polynomial coefficents must be real value outputs not %s",
-			   	)(sValType));
+			   	)(sSemantic));
 			   }
 			   
 			   enforce(false, "Handling calibration type idxpoly_t is not yet implemented");
