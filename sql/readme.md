@@ -90,7 +90,7 @@ mission specifc examples.  The parsing tables are:
   data from binary level 0 packets.  This is the fundamental connection
   between datasets and packets.
 
-**Quicklook calibration tables are held in:**
+**Quicklook calibration rules for Level 1 packets are held in:**
 * `cal_compsys_t` A general set of vector component systems that can
   be used for calibrated geometrical vector data.
 * `cal_frame_t` Each row here defines one vector coordinate frame and
@@ -101,7 +101,7 @@ mission specifc examples.  The parsing tables are:
 * `cal_var_t` Provides calibration rules for a variable that gathers
   data from a particular packet type for a particular instrument model.
   This is the fundamental conversion from Level 1 to Quicklook data.
-* `cal_var_prop_t` Overrides *das_var_prop_t* properties for calibrated
+* `cal_var_prop_t` Overrides *ds_var_prop_t* properties for calibrated
   parameters.
 
 ### Mission Level Tables
