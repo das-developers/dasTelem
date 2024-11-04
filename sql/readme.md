@@ -45,7 +45,7 @@ On order to create mission specific data files, developers need to know the
 dasTelem schema.  This section provides an overview of the schema with 
 mission specifc examples.  The parsing tables are:
 
-**Mission wide data are held in:**
+**Mission wide metadata are held in:**
 * `version_t` Stores version strings
 * `prop_t`    Stores mission wide property strings
 
