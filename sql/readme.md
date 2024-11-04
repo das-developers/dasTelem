@@ -46,17 +46,17 @@ dasTelem schema.  This section provides an overview of the schema with
 mission specifc examples.  The parsing tables are:
 
 **Mission wide metadata are held in:**
-* `version_t` Stores version strings
-* `prop_t`    Stores mission wide property strings
+* `mis_ver_t` Stores version strings for sub-components
+* `mis_prop_t` Stores mission wide property strings
 
-**Hardware definitions are held in:**
+**Instrument definitions are held in:**
 * `inst_t`    One row corresponds to one instrument
 * `inst_prop_t`  Stores instrument wide property strings
 * `inst_model_t` Stores one instrument harware instance.  An engineering 
   model and a flight model would be two instances of the same instrument.
 * `inst_model_prop_t` Stores model specific property strings
 
-**Instrument collections are held in:**
+**Instrument assemblies are held in:**
 * `asm_t` One row corresponds to one collection of instruments.  For
   a multi-spacecraft mission there could be one row for each spacecraft
 * `asm_prop_t` Property strings for an instrument assembly.
