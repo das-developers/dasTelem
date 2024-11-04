@@ -82,10 +82,11 @@ mission specifc examples.  The parsing tables are:
   dimensions such as time, or electric field.
 * `ds_dim_prop_t` This table provides property strings for variable
   groups.
-* `ds_var_t` This table defines parameters within a parameter group and
-  correspond to CDF variables when streams are written to CDF format.
+* `ds_var_t` This table define each parameter within a parameter group. 
+  Entries in this table correspond to CDF variables when streams are
+  written to CDF format.
 * `ds_var_prop_t` Provides property strings (such as labels) far a
-  single variable.
+  single parameter.
 * `ds_var_chan_t` Provides the parsing rules for gathering parameter
   data from binary level 0 packets. 
   *This is the fundamental connection between datasets and packets.*
