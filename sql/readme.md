@@ -121,13 +121,13 @@ are placed in stream headers by `dastlm_l1db_reader`.
 The general property types are defined below.  This check 
 constraint applied to all property tables throughout the 
 database.
-| ptype   | Meaning      | Example |
-|---------|--------------|---------|
+| ptype   | Meaning      | pval Example |
+|---------|--------------|--------------|
 | **b**   |Boolean       | `true`  |
-| **ba**  |Boolean Array | `true;false;true`|
+| **ba**  |Boolean Array | `true;false;true` or `1;0;1`|
 | **dt**  |Datetime      | `2024-11-03T23:50` |
 | **dtr** |Datetime Range| `2024-11-03 to 2024-11-07` |
-| **dta** |Datetime Arary| `2024-11-03T14:00;2024-11-04;2024-11-05` |
+| **dta** |Datetime Array| `2024-11-03T14:00;2024-11-04;2024-11-05` |
 | **i**   |Integer       | `117` |
 | **ir**  |Integer Range | `0 to 14` |
 | **ia**  |Integer Array | `2;3;4;0` |
