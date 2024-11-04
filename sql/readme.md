@@ -39,70 +39,70 @@ The basic assumption is that:
 
 >  1 Database <--corresponds-to--> 1 Mission
 
-To handle multiple missions, create more then one PostgreSQL database.
+To handle multiple missions, *create more than one PostgreSQL database*.
 
 On order to create mission specific data files, developers need to know the
 dasTelem schema.  This section provides an overview of the schema with 
 mission specifc examples.  The parsing tables are:
 
-Mission wide data are held in:
-* `version_t` - Stores version strings
-* `prop_t`    - Stores mission wide property strings
+**Mission wide data are held in:**
+* `version_t` Stores version strings
+* `prop_t`    Stores mission wide property strings
 
-Hardware definitions are held in:
-* `inst_t` - One row corresponds to one instrument
-* `inst_prop_t` - Stores instrument wide property strings
-* `inst_model_t` - Stores one instrument harware instance.  An engineering 
-  model and a flight model would be two instance of the same instrument.
-* `inst_model_prop_t` - Stores model specific property strings
+**Hardware definitions are held in:**
+* `inst_t`    One row corresponds to one instrument
+* `inst_prop_t`  Stores instrument wide property strings
+* `inst_model_t` Stores one instrument harware instance.  An engineering 
+  model and a flight model would be two instances of the same instrument.
+* `inst_model_prop_t` Stores model specific property strings
 
-Instrument collections are held in:
-* `asm_t` - One row corresponds to one collection of instruments.  For
+**Instrument collections are held in:**
+* `asm_t` One row corresponds to one collection of instruments.  For
   a multi-spacecraft mission there could be one row for each spacecraft
-* `asm_prop_t` - Property strings for an instrument assembly.
-* `asm_member_t` - Ties one instrument model to one instrument assembly for 
+* `asm_prop_t` Property strings for an instrument assembly.
+* `asm_member_t` Ties one instrument model to one instrument assembly for 
   a defined time period.
 
-Input packet definitions are held in:
-* `pkt_base_t` - Each row defines a packet convention and ties that 
-  convention to a larger base packet type such as `CCSDS`.
-* `pkt_hdr_t` - Each row defines a header field common to all packets
+**Input packet definitions are held in:**
+* `pkt_base_t` Each row defines a packet convention and ties that 
+  convention to a larger base packet type such as CCSDS.
+* `pkt_hdr_t` Each row defines a header field common to all packets
   following a given convention, such as an Appliction ID (APID), or 
   a spacecraft clock (SCLK) counter.
-* `pkt_type_t` - A derived form of the base packet.  One row here
+* `pkt_type_t` A derived form of the base packet.  One row here
   corresponds to packet ID and ties that ID to a base convention.
-* `pkt_subcom_t` - Some packets are further sub-commutated.  Each entry
+* `pkt_subcom_t` Some packets are further sub-commutated.  Each entry
   here defines a sub-commutation ID with a particular packet type.
 
-Level 1 output packet definitions are held in:
-* `ds_t` - Each row in here defines a dasStream dataset.
-* `ds_prop_t` - Each row here provides a property string for a dataset.
-* `ds_dim_t` - Each row here defines one parameter group within a 
+**Level 1 output packet definitions are held in:**
+* `ds_t` Each row in here defines a dasStream dataset.
+* `ds_prop_t` Each row here provides a property string for a dataset.
+* `ds_dim_t` Each row here defines one parameter group within a 
   dataset.  Parameter groups we're designed to correspond with physical
   dimensions such as time, or electric field.
-* `ds_dim_prop_t` - This table provides property strings for variable
+* `ds_dim_prop_t` This table provides property strings for variable
   groups.
-* `ds_var_t` - This table defines parameters within a parameter group and
+* `ds_var_t` This table defines parameters within a parameter group and
   correspond to CDF variables when streams are written to CDF format.
-* `ds_var_prop_t` - Provides property strings (such as labels) far a
+* `ds_var_prop_t` Provides property strings (such as labels) far a
   single variable.
-* `ds_var_chan_t` - Provides the parsing rules for gathering parameter
+* `ds_var_chan_t` Provides the parsing rules for gathering parameter
   data from binary level 0 packets.  This is the fundamental connection
   between datasets and packets.
 
-Quicklook calibration tables are held in:
-* `cal_compsys_t` - A general set of vector component systems that can
+**Quicklook calibration tables are held in:**
+* `cal_compsys_t` A general set of vector component systems that can
   be used for calibrated geometrical vector data.
-* `cal_frame_t` - Each row here defines one vector coordinate frame and
+* `cal_frame_t` Each row here defines one vector coordinate frame and
   corresponds to a SPICE coordinate frame if the mission uses the 
   JPL SPICE library.
-* `cal_frame_prop_t` - Property strings that can be attached to coordiante
+* `cal_frame_prop_t` Property strings that can be attached to coordiante
   frames.
-* `cal_var_t` - Provides calibration rules for a variable that gathers
+* `cal_var_t` Provides calibration rules for a variable that gathers
   data from a particular packet type for a particular instrument model.
   This is the fundamental conversion from Level 1 to Quicklook data.
-* `cal_var_prop_t` - Provides overrides for `das_var_prop_t` strings that
-  are be applied to calibrated parameter data.
+* `cal_var_prop_t` Overrides *das_var_prop_t* properties for calibrated
+  parameters.
 
 ### Mission Level Tables
 
