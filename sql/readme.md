@@ -75,7 +75,7 @@ mission specifc examples.  The parsing tables are:
   here defines a sub-commutation ID with a particular packet type.
 
 **Level 1 output packet definitions are held in:**
-* `ds_t` Each row in here defines a dasStream dataset.
+* `ds_t` Each row in here defines a *dasStream* dataset for an instrument.
 * `ds_prop_t` Each row here provides a property string for a dataset.
 * `ds_dim_t` Each row here defines one parameter group within a 
   dataset.  Parameter groups we're designed to correspond with physical
@@ -87,8 +87,8 @@ mission specifc examples.  The parsing tables are:
 * `ds_var_prop_t` Provides property strings (such as labels) far a
   single variable.
 * `ds_var_chan_t` Provides the parsing rules for gathering parameter
-  data from binary level 0 packets.  This is the fundamental connection
-  between datasets and packets.
+  data from binary level 0 packets. 
+  *This is the fundamental connection between datasets and packets.*
 
 **Quicklook calibration rules for Level 1 packets are held in:**
 * `cal_compsys_t` A general set of vector component systems that can
@@ -100,7 +100,7 @@ mission specifc examples.  The parsing tables are:
   frames.
 * `cal_var_t` Provides calibration rules for a variable that gathers
   data from a particular packet type for a particular instrument model.
-  This is the fundamental conversion from Level 1 to Quicklook data.
+  *These are the fundamental conversion rules for Quicklook values.*
 * `cal_var_prop_t` Overrides *ds_var_prop_t* properties for calibrated
   parameters.
 
