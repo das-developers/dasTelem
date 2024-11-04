@@ -79,9 +79,9 @@ detail on each table with examples follows.
 * `ds_t` Each row defines a *dasStream* dataset for an instrument.
 * `ds_prop_t` Each row provides a property string for a dataset.
 * `ds_dim_t` Each row defines one parameter group within a 
-  dataset.  Parameter groups we're designed to correspond with physical
+  dataset.  Parameter groups were designed to correspond with physical
   dimensions such as time, or electric field.
-* `ds_dim_prop_t` This table provides property strings for variable
+* `ds_dim_prop_t` This table provides property strings for parameter
   groups.
 * `ds_var_t` Each row defines a parameter within a parameter group. 
   Entries in this table correspond to CDF variables when streams are
