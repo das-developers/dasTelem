@@ -1,37 +1,24 @@
--- Multi-mission schema for converting CCSDS packets to semantic data streams
+-- Copyright (C) 2024 Chris Piker <chris-piker@uiowa.edu>
 --
--- Load to a defined database using
---
---   psql -U postgres -d [YOUR_DB] -h localhost -1 -f level1.sql
---
--- *after* loading level0.sql.
---
--- USAGE NOTE: 
---   The contents of this file may be dropped and re-created anytime the DB
---   is not in use without affecting bulk data storage.  (yay!)
---
--- This file is provides definitions of L1 data datasets and params 
--- (variables). These tables are read by instbldr.d create das2 & das3 streams.
+-- This file is part of dasTelem, a space mission telemetry handling system
+-- 
+-- Licensed under the Apache License, Version 2.0 (the "License");
+-- you may not use this file except in compliance with the License.
+-- You may obtain a copy of the License at
+-- 
+--    http://www.apache.org/licenses/LICENSE-2.0
+-- 
+-- Unless required by applicable law or agreed to in writing, software
+-- distributed under the License is distributed on an "AS IS" BASIS,
+-- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+-- See the License for the specific language governing permissions and
+-- limitations under the License.
 
--- FORMAT NOTE: 
---    Use short lines (~52 chars) with DB comments (aka 'comment on' commands)
---    because the comment display functionality in psql preserves newlines in
---    the source.
+-- For Usage see notes in the adjacent "common.sql" file.
 
-drop table if exists cal_t;
-drop table if exists cprop_t;
-
-drop table if exists subcom_t;
-drop table if exists chan_t;
-drop table if exists var_t;
-drop table if exists pprop_t;
-drop table if exists param_t;
-drop table if exists dprop_t;
-drop table if exists dataset_t;
-drop table if exists iprop_t;
-drop table if exists mprop_t;
-drop table if exists aprop_t;
-drop table if exists prop_t;
+-- ------------------------------------------------------------------------- --
+-- Level1 Conversion: Packets -> Das Datasets                                --
+-- ------------------------------------------------------------------------- --
 
 -- Paramaters ("variables" in CDF) within a dataset 
 
@@ -80,70 +67,8 @@ drop table if exists prop_t;
 
 
 -- Level one data constructs ----------------------------------------------- --
-create table prop_t (
-	pname varchar(32) not null check(char_length(pname) > 0),
-	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
-	pval text not null,
-	punits text not null default '',
-	unique(pname)
-);
 
-comment on table prop_t is 
-'Properties to attach to all streams for the mission project';
-
-create table aprop_t (
-	assembly varchar(16) not null references assembly_t(assembly),
-	pname varchar(32) not null check(char_length(pname) > 0),
-	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
-	pval text not null,
-	punits text not null default '',
-	unique(assembly, pname)
-);
-
-comment on table aprop_t is 
-'Properties to attach to all streams for a given instrument host/assembly';
-
-
-create table iprop_t (
-	instrument varchar(5) not null references inst_t (instrument) on update cascade,
-
-	pname varchar(32) not null check(char_length(pname) > 0),
-	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
-	pval text not null,
-	punits text not null default '',
-
-	foreign key (instrument) references inst_t (instrument) 
-		on delete no action on update cascade,
-
-	unique(instrument, pname)
-);
-
-comment on table iprop_t is 
-'Properties to attach to any stream for an instrument.';
-
-create table mprop_t (
-	instrument varchar(16) not null,
-	model      varchar(3) not null,
-
-	pname varchar(32) not null check(char_length(pname) > 0),
-	ptype varchar(3) not null default 's'
-		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
-	pval text not null,
-	punits text not null default '',
-
-	foreign key(instrument, model) references model_t(instrument, model),
-	unique(instrument, model, pname)
-);
-
-comment on table mprop_t is 
-'Properties to attach to all streams for an instrument
-model';
-
-
-create table dataset_t (
+create table ds_t (
 	seq int not null, -- Set by trigger below
 	instrument varchar(5) not null references inst_t (instrument) on update cascade,
 	dataset varchar(16) not null,
@@ -159,7 +84,7 @@ create table dataset_t (
 	primary key (instrument, dataset)
 );
 
-comment on table dataset_t is 
+comment on table ds_t is 
 'Datasets by instrument, this is what readers produce.  
 A dataset may contain many variables, but all must be
 coincident in coordinate space.  In CDF terms this would
@@ -180,7 +105,7 @@ declare
 begin
 
 	if NEW.seq is null then
-		select max(seq) into nMaxSeq from dataset_t where instrument = NEW.instrument;
+		select max(seq) into nMaxSeq from ds_t where instrument = NEW.instrument;
 		if (not found) or (nMaxSeq is null) then
 			NEW.seq = 1;
 		else
@@ -192,11 +117,11 @@ begin
 end
 $do$ language plpgsql;
 
-create trigger trig_dataset before insert or update on dataset_t
+create trigger trig_dataset before insert or update on ds_t
 	for each row execute function trig_dataset();
 
 
-create table dprop_t (
+create table ds_prop_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 
@@ -206,17 +131,17 @@ create table dprop_t (
 	pval text not null,
 	punits text not null default '',
 
-	foreign key (instrument, dataset) references dataset_t (instrument, dataset) 
+	foreign key (instrument, dataset) references ds_t (instrument, dataset) 
 		on delete no action on update cascade,
 
 	unique(instrument,dataset,pname)
 );
 
-comment on table dprop_t is
+comment on table ds_prop_t is
 'Properties to attached to the dataset on stream out.'
 ;
 
-create table param_t (
+create table ds_dim_t (
 	seq int not null,
 
 	instrument varchar(5) not null,
@@ -232,7 +157,7 @@ create table param_t (
 	primary key (instrument, dataset, param)
 );
 
-comment on table param_t is
+comment on table ds_dim_t is
 'Individual parameter dimensions for a dataset.  An
 example is time.  A values may be associate with a 
 center point in time, a width in time or a reference
@@ -251,7 +176,7 @@ begin
 	else
 		NEW.coord = false;
 
-		select max(seq) into nMaxSeq from param_t where not coord and
+		select max(seq) into nMaxSeq from ds_dim_t where not coord and
 			instrument = NEW.instrument and dataset = NEW.dataset;
 		if (not found) or (nMaxSeq is null) then
 			NEW.seq = 1;
@@ -269,11 +194,11 @@ begin
 end
 $do$ language plpgsql;
 
-create trigger trig_param before insert or update on param_t
+create trigger trig_param before insert or update on ds_dim_t
 	for each row execute function trig_param();
 
 
-create table pprop_t (
+create table ds_dim_prop_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 	param varchar(32) not null,
@@ -284,17 +209,17 @@ create table pprop_t (
 	pval text not null,
 	punits text not null default '',
 
-	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param) 
+	foreign key (instrument, dataset, param) references ds_dim_t (instrument, dataset, param) 
 		on delete no action on update cascade,
 
 	unique(instrument,dataset,param,pname)
 );
 
-comment on table dprop_t is
+comment on table ds_dim_prop_t is
 'Properties to attached to a parameter on stream out.';
 
 
-create table var_t (
+create table ds_var_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 	param varchar(32) not null,
@@ -303,11 +228,11 @@ create table var_t (
 	cnames varchar(32)[] default null,
 	
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','col','pkt')),
-	valtype varchar(8) not null
-		check (valtype in ('bool','integer','real','string','datetime')),
+	semantic varchar(8) not null
+		check (semantic in ('bool','integer','real','string','datetime')),
 
 	-- For sequence and val types, the data are just contained here
-	-- TODO: Fix the broken symmetry with chan_t.seqbeg, chan_t.seqinc!  
+	-- TODO: Fix the broken symmetry with ds_var_chan_t.seqbeg, ds_var_chan_t.seqinc!  
 	--       Those allow for one entry per component!  This only has a 
 	--       single entry for all components.
 	vardata text[] default null,
@@ -320,13 +245,13 @@ create table var_t (
 	-- If more then one component, have a component label
 	check( (comps = 1) or (cnames is not null)),
 
-	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param)
+	foreign key (instrument, dataset, param) references ds_dim_t (instrument, dataset, param)
 		on delete no action on update cascade,
 
 	unique (instrument, dataset, param, use)
 );
 
-comment on table var_t is 
+comment on table ds_var_t is 
 'A var(able) contains a single set of values, typically
 transmitted in data packets.  It represents one aspect
 of a parameter, be it the center point, the width, a
@@ -334,23 +259,23 @@ bin-min, a bin-max or an offest.  The purpose of the
 variable is indicated in the "use" column, the extents
 of its indexes are indicated in the "shape" column.';
 
-comment on column var_t.comps is 
+comment on column ds_var_t.comps is 
 'Number of components at each full index of the variable.
 A value of 1 indicates a scalar, > 1 indicates a vector.
 ';
 
-comment on column var_t.cnames is
+comment on column ds_var_t.cnames is
 'Even before vector components are associated with a
 coordinate systems at the QL level, they need a name so
 that we can refer to them in error messages if nothing 
 else.';
 
-comment on column var_t.datasrc is
+comment on column ds_var_t.datasrc is
 'Where does the data for this variable come from. It
 can be one of: (seq)uence, (val)ues, a database (col)umn
 or embedded in the binar packet (pkt).';
 
-comment on column var_t.shape is
+comment on column ds_var_t.shape is
 'The index space for the variable.  Note that all variables
 in a dataset must have a compatable shape.  There are two
 special values, 0 = no extent in this index, -1 = variable
@@ -358,54 +283,56 @@ extent in this index.';
 
 
 -- TODO: Add this, make var names changes noted in: das3_cdf:DasVar_cdfType
--- create table vprop_t (
--- 	instrument varchar(5) not null,
--- 	dataset varchar(16) not null,
--- 	param varchar(32) not null,
--- 	use varchar(16) not null,
+create table ds_var_prop_t (
+	instrument varchar(5) not null,
+	dataset varchar(16) not null,
+	param varchar(32) not null,
+	use varchar(16) not null,
+
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
+	pval text not null,
+	punits text not null default '',
+
+	foreign key (instrument, dataset, param, use) references ds_var_t (instrument, dataset, param, use) 
+		on delete no action on update cascade,
+
+	unique(instrument,dataset,param,use,pname)
+);
+
+comment on table ds_var_prop_t is
+'Properties attached to a particular variable 
+in a dataset physical dimension';
+
+
+-- This needs to be re-thought 
+-- create or replace procedure coord_time(
+-- 	sInst varchar(5), sDs varchar(16), sAxis varchar(32)
+-- ) as $do$
+-- begin
+-- 	
+-- 	if sAxis not in ('x','y','z','r','ρ','θ','φ') then
+-- 		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
+-- 	end if;
 -- 
--- 	pname varchar(32) not null check(char_length(pname) > 0),
--- 	ptype varchar(3) not null default 's'
--- 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
--- 	pval text not null,
--- 	punits text not null default '',
+-- 	insert into ds_dim_t (instrument, dataset, param, pdim, axis) values
+-- 		(sInst, sDs, 'time', 'time', sAxis);
 -- 
--- 	foreign key (instrument, dataset, param, use) references var_t (instrument, dataset, param, use) 
--- 		on delete no action on update cascade,
+-- 	insert into ds_dim_prop_t (instrument, dataset, param, pname, pval) values
+-- 		(sInst, sDs, 'time', 'label', 'UTC');
 -- 
--- 	unique(instrument,dataset,param,use,pname)
--- );
+-- 	insert into ds_var_t (instrument, dataset, param, datasrc, semantic, units) values
+-- 		(sInst, sDs, 'time', 'pkt', 'datetime', 'TT2000');
+-- end
+-- $do$ language plpgsql;
 -- 
--- comment on table vprop_t is
--- 'Properties attached to a particular variable in a dimension';
--- 
+-- comment on procedure coord_time is
+-- 'A couple simple inserts for a common situation. Adds a
+-- reference time coordinate that is provided in packet data
+-- with a center variable for the given axis.';
 
-create or replace procedure coord_time(
-	sInst varchar(5), sDs varchar(16), sAxis varchar(32)
-) as $do$
-begin
-	
-	if sAxis not in ('x','y','z','r','ρ','θ','φ') then
-		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
-	end if;
-
-	insert into param_t (instrument, dataset, param, pdim, axis) values
-		(sInst, sDs, 'time', 'time', sAxis);
-
-	insert into pprop_t (instrument, dataset, param, pname, pval) values
-		(sInst, sDs, 'time', 'label', 'UTC');
-
-	insert into var_t (instrument, dataset, param, datasrc, valtype, units) values
-		(sInst, sDs, 'time', 'pkt', 'datetime', 'TT2000');
-end
-$do$ language plpgsql;
-
-comment on procedure coord_time is
-'A couple simple inserts for a common situation. Adds a
-reference time coordinate that is provided in packet data
-with a center variable for the given axis.';
-
-create or replace procedure param_simple(
+create or replace procedure ds_var_simple(
 	sInst varchar(5), sDs varchar(16), sParam varchar(32), sPhysDim varchar(32),  
 	sValType varchar(16), bDefOut bool, sLabel text, sInfo text
 ) 
@@ -417,20 +344,20 @@ begin
 		raise exception 'param_simple can not be used to create coordinate dimenions';
 	end if;
 
-	insert into param_t (instrument, dataset, pdim, param, defout)
+	insert into ds_dim_t (instrument, dataset, pdim, param, defout)
 		values (sInst, sDs, sPhysDim, sParam, bDefOut);
 
 	if sLabel is not null then
-		insert into pprop_t (instrument, dataset, param, pname, pval)
+		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
 			values (sInst, sDs, sParam, 'label', sLabel);
 	end if;
 	if sInfo is not null then
-		insert into pprop_t (instrument, dataset, param, pname, pval)
+		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
 			values (sInst, sDs, sParam, 'title', sInfo);
 	end if;
 
-	insert into var_t (
-		instrument, dataset, param, use, comps, datasrc, valtype, shape
+	insert into ds_var_t (
+		instrument, dataset, param, use, comps, datasrc, semantic, shape
 	) values (
 		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, array[-1]
 	);
@@ -456,20 +383,20 @@ begin
 		raise exception 'param_simple can not be used to create coordinate dimenions';
 	end if;
 
-	insert into param_t (instrument, dataset, pdim, param, defout)
+	insert into ds_dim_t (instrument, dataset, pdim, param, defout)
 		values (sInst, sDs, sPhysDim, sParam, bDefOut);
 
 	if sLabel is not null then
-		insert into pprop_t (instrument, dataset, param, pname, pval)
+		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
 			values (sInst, sDs, sParam, 'label', sLabel);
 	end if;
 	if sInfo is not null then
-		insert into pprop_t (instrument, dataset, param, pname, pval)
+		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
 			values (sInst, sDs, sParam, 'title', sInfo);
 	end if;
 
-	insert into var_t (
-		instrument, dataset, param, use, comps, datasrc, valtype, shape
+	insert into ds_var_t (
+		instrument, dataset, param, use, comps, datasrc, semantic, shape
 	) values (
 		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, aShape
 	);
@@ -507,7 +434,7 @@ are taken from data packets which has no defined units.';
 --  a stream packet row contains all null data (not coordinate) values
 --  the the stream packet is dropped internally and not sent to the client.
 
-create table subcom_t (
+create table pkt_subcom_t (
 	l0id smallint not null,
 	subcom varchar(32) not null,
 	idstart int check (idstart >= 0),
@@ -516,40 +443,40 @@ create table subcom_t (
 	idpad int not null default 0,    -- pad between fields
 	idenc varchar(6) not null default 'ubyte',
 	
-	foreign key (l0id) references packet_t (l0id) on delete no action
+	foreign key (l0id) references pkt_type_t (l0id) on delete no action
 		on update cascade,
 
 	unique(l0id, subcom)
 );
 
-comment on table subcom_t is
+comment on table pkt_subcom_t is
 'Some L0 packets have variable sub regions.  The 
 meaning of the sub-region is identified via a 
 numeric ID, typically read as a big-endian unsigned
 integer.';
 
-comment on column subcom_t.l0id is 
+comment on column pkt_subcom_t.l0id is 
 'The packet id (APID in CCSDS terms) of the L0 packet containing
 this subpkt.';
 
-comment on column subcom_t.subcom is 
+comment on column pkt_subcom_t.subcom is 
 'A name for this subcom field within the overall packet';
 
-comment on column subcom_t.idstart is
+comment on column pkt_subcom_t.idstart is
 'The bit offset where this subcom ID starts';
 
-comment on column subcom_t.idbits is
+comment on column pkt_subcom_t.idbits is
 'The size of the subcom ID field';
 
-comment on column subcom_t.numids is
-'The number of instances of this subcom field
-in the packet. Should be 1 or the same as chan_t.items';
+comment on column pkt_subcom_t.numids is
+'The number of instances of this subcom field in the
+packet. Should be 1 or the same as ds_var_chan_t.items';
 
-comment on column subcom_t.idpad is
+comment on column pkt_subcom_t.idpad is
 'Skip this many bits between each subcom ID read';
 
 
-create table chan_t (
+create table ds_var_chan_t (
 	-- Data destination
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
@@ -587,11 +514,11 @@ create table chan_t (
 	
 	unique(l0id,instrument,dataset,param,use),
 
-	foreign key (l0id) references packet_t (l0id) on delete no action
+	foreign key (l0id) references pkt_type_t (l0id) on delete no action
 		on update cascade,
 
 	foreign key (instrument, dataset, param, use) references 
-		var_t (instrument, dataset, param, use) on delete no action 
+		ds_var_t (instrument, dataset, param, use) on delete no action 
 		on update cascade,
 
 	-- Check constraint to make sure number of reassembled subcom items fits
@@ -599,7 +526,7 @@ create table chan_t (
 	check ((subid is null) or (cardinality(subid)*bits <= bytes*8))
 );
 
-comment on table chan_t is
+comment on table ds_var_chan_t is
 'Each logical data param may be found in more than one 
 L0 packet ID.  In addition, the number of values for a 
 param varies from packet ID to packet ID. This table provides
@@ -609,7 +536,7 @@ packet corresponds to 1-N output packets, thus one
 dataset packets is *not* spread across multiple CCSDS
 packets.';
 
-comment on column chan_t.items is
+comment on column ds_var_chan_t.items is
 'The number of values for each component found in this
 channel.  Often this is greater then the per/packet
 size of the corresponding variable.  Thus each read
@@ -618,46 +545,46 @@ Unless time is separable and the client chooses to
 do rank promotion to the size of the underlying 
 channel.';
 
-comment on column chan_t.start is
+comment on column ds_var_chan_t.start is
 'The first bit on which the data start within 
 the overall input packet, or the sub-packet region.
 ';
 
-comment on column chan_t.bits is
+comment on column ds_var_chan_t.bits is
 'The number of bits to read to extract a value';
 
-comment on column chan_t.pad is 
+comment on column ds_var_chan_t.pad is 
 'The number of bit to skip before extracting the
 next value.';
 
-comment on column chan_t.bytes is
+comment on column ds_var_chan_t.bytes is
 'Each channel presents byte-aligned data on its
 output.  This is the number of bytes for each full
 item.  Not that items which are split across 
 multiple sub-comm IDs take more bytes then the 
 number of bits in a single read';
 
-comment on column chan_t.enc is
+comment on column ds_var_chan_t.enc is
 'Each channel presents byte-aligned data on its
 output.  This is the encoding for each item.';
 
-comment on column chan_t.l0id is
+comment on column ds_var_chan_t.l0id is
 'The packet id in which the channel is defined';
 
-comment on column chan_t.subcom is
+comment on column ds_var_chan_t.subcom is
 'An option sub-packet region with the CCSDS packet in
 which the channel is defined.  Used for sub-commutated
 values.';
 
-comment on column chan_t.subid is
+comment on column ds_var_chan_t.subid is
 'The sub-packet ID set from which the value should be
 drawn.  If the length is more then one, then treat as
 segmented data across multiple sub-packet regions.  
-Note that this requires that subcom_t.numids > 1 as
+Note that this requires that pkt_subcom_t.numids > 1 as
 sub-regions will not be re-combined across outer 
 CCSDS packets.';
 
-comment on column chan_t.seqbeg is
+comment on column ds_var_chan_t.seqbeg is
 'For sequence channels, this is the initial value
 of the sequence for item 0. There are two special
 values "extract" and "pkttime". "extract" - find
@@ -665,7 +592,7 @@ the begin value using the start & bits fields.
 "pkttime" - the start values is the overall 
 packet time.';
 
-comment on column chan_t.seqinc is
+comment on column ds_var_chan_t.seqinc is
 'For sequence channels, this is the amount the
 sequence increments for each item from the 
 channel';
@@ -685,9 +612,9 @@ declare
 begin
 	-- Should be handled automatically by foreign key triggers, but we may run
 	-- before other consistency checks
-	select instrument into sInstPktId from packet_t where packet_t.l0id = NEW.l0id;
+	select instrument into sInstPktId from pkt_type_t where pkt_type_t.l0id = NEW.l0id;
 	if not found then
-		raise exception 'l0id % not present in packet_t', NEW.l0id;
+		raise exception 'l0id % not present in pkt_type_t', NEW.l0id;
 	end if;
 
 	-- And now... the check that matters
@@ -698,7 +625,7 @@ begin
 
 	-- Check that our start array has the same number of componets as
 	-- the parameter.
-	select comps into nComp from var_t where
+	select comps into nComp from ds_var_t where
 		instrument = NEW.instrument and dataset = NEW.dataset and
 		param = NEW.param and use = NEW.use;
 	if not found then
@@ -734,8 +661,8 @@ begin
 
 	-- Check sub-commutation values if appropriate
 	if NEW.subcom is not null then
-		select numids into nNumIds from subcom_t where 
-			subcom_t.l0id = NEW.l0id and subcom_t.subcom = NEW.subcom;
+		select numids into nNumIds from pkt_subcom_t where 
+			pkt_subcom_t.l0id = NEW.l0id and pkt_subcom_t.subcom = NEW.subcom;
 		if not found then
 			raise exception 'Subpacket region % does not exist for L0 Pkt %', NEW.subcom, NEW.l0id;
 		end if;
@@ -744,8 +671,8 @@ begin
 			raise exception 'A subpacket ID must be supplied within a subpacket region';
 		end if;
 
-		-- If more then one chan_t.subid is provided, make sure that the referenced
-		-- subcom_t field has numids >= the number of subid's
+		-- If more then one ds_var_chan_t.subid is provided, make sure that the referenced
+		-- pkt_subcom_t field has numids >= the number of subid's
 		nNewSubIds = array_length(NEW.subid, 1);
 		if (nNumIds is null) or (nNewSubIds > nNumIds) then
 			raise exception 'L0 Pkt %, subcom field % occurs less then % but channel joins subcom fields',
@@ -757,7 +684,7 @@ begin
 end
 $do$ language plpgsql;
 
-create trigger trig_chan before insert or update on chan_t
+create trigger trig_chan before insert or update on ds_var_chan_t
 	for each row execute function trig_chan();
 
 -- Old 0.4 version, drop it if it's still around
@@ -781,13 +708,13 @@ declare
 begin
 	nPktId = xPktId::int;
 	if sIncrement is null then 
-		insert into chan_t (
+		insert into ds_var_chan_t (
 			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
 		) values (
 			nPktId, sInst, sDs, 'time', nItems, true, array['pkttime'], null, nBytes, sEnc
 		);
 	else
-		insert into chan_t (
+		insert into ds_var_chan_t (
 			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
 		) values (
 			nPktId, sInst, sDs, 'time', nItems, true, array['pkttime'], array[sIncrement],

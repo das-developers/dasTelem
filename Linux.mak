@@ -17,7 +17,10 @@ LIB_SRC_FILES=$(patsubst %, src/dastelem/%, $(LIB_SRC))
 
 # What I'm loading ######################################################### #
 
-SQL=level0 level1 quicklook   # Repeated below in init_db rule
+SQL=common hardware level0 level1 quicklook
+SQL_FILES=$(patsubst %, sql/%.sql, $(SQL))
+SQL_ARGS_LIST=$(patsubst %, -f%, $(SQL_FILES))
+
 
 PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
 #PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -v ON_ERROR_STOP=on 
@@ -71,8 +74,8 @@ $(BD):
 	@if [ ! -e "$(BD)" ]; then mkdir $(BD); fi
 
 # Install a small amount of LVPS data to make sure it works
-init_db: sql/level0.sql sql/level1.sql sql/quicklook.sql
-	$(PSQL) -1 -f sql/level0.sql -f sql/level1.sql -f sql/quicklook.sql
+init_db: $(SQL_FILES)
+	$(PSQL) -1 $(SQL_ARGS_LIST)
 
 # Test basic operations, but don't change anything in the database
 test: $(BUILD_BINS) test/ccsds_hello.so

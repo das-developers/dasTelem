@@ -1,181 +1,35 @@
--- Basic packet telemetry database structure.  Run this as the postgres user.
+-- Copyright (C) 2024 Chris Piker <chris-piker@uiowa.edu>
+--
+-- This file is part of dasTelem, a space mission telemetry handling system
 -- 
--- Create with the SQL statement: 
---
---   create database [YOUR_DB] with encoding='UTF8';   
---
--- or the command line:
---
---   createdb -U postgres -h localhost -E UTF8 [YOUR_DB]
---
--- Then load via: 
---
---   psql -U postgres -d [YOUR_DB] -h localhost -1 -f level0.sql
---
--- The -1 is important as it makes the load a single transaction
---
--- This file provides basic user roles, time and model number handling, and a
--- listing of Level 0 packet IDs (called APIDS in CCSDS). The companion file,
--- level1.sql, provides higher level concepts such as data streams and channels.
+-- Licensed under the Apache License, Version 2.0 (the "License");
+-- you may not use this file except in compliance with the License.
+-- You may obtain a copy of the License at
+-- 
+--    http://www.apache.org/licenses/LICENSE-2.0
+-- 
+-- Unless required by applicable law or agreed to in writing, software
+-- distributed under the License is distributed on an "AS IS" BASIS,
+-- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+-- See the License for the specific language governing permissions and
+-- limitations under the License.
 
--- Drop any software operations tables that exist but *DO NOT* drop any 
--- telemetry data tables!!
+-- For Usage see notes in the adjacent "common.sql" file.
 
-drop table if exists cal_t;
-drop table if exists cprop_t;
+-- ------------------------------------------------------------------------- --
+-- Telemetry Headers                                                         --
+-- ------------------------------------------------------------------------- --
 
-drop table if exists subcom_t;
-drop table if exists chan_t;
-drop table if exists var_t;
-drop table if exists pprop_t;
-drop table if exists param_t;
-drop table if exists dprop_t;
-drop table if exists dataset_t;
-drop table if exists time_seg_t;
-drop table if exists aprop_t;
-drop table if exists member_t;
-drop table if exists assembly_t;
-drop table if exists mprop_t;
-drop table if exists model_t;
-drop table if exists packet_t;
-drop table if exists iprop_t;
-drop table if exists apid_t;
-drop table if exists inst_t;
-drop table if exists prop_t;
-drop table if exists header_t;
-drop table if exists conv_t;
-drop table if exists version_t;
+-- Minimum data extraction needed to sort packets by model and packet type
 
--- Permissions and Roles ------------------------------------------------------
--- There are basically to levels of access/permissions
---
---  1. DB admin (postgres) can create structure
---  2. tlm_write can write to input tables (and create tables)
---  3. tlm_read can select from tables
---  4. public can't do anything.
---
-do $do$
-begin
-	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'tlm_write'
-	) then
-		create role tlm_write;  -- not a login role
-	end if;
-end
-$do$;
-
-do $do$
-begin
-	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'tlm_read'
-	) then
-		create role tlm_read;  -- not a login role
-	end if;
-end
-$do$;
-
-do $do$
-begin
-	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'tlm_logger'
-	) then
-		create user tlm_logger;  -- This *is* a login role
-	end if;
-end
-$do$;
-
-do $do$
-begin
-	if not exists (
-		select from pg_catalog.pg_roles where rolname = 'tlm_reader'
-	) then
-		create user tlm_reader;  -- This *is* a login role
-	end if;
-end
-$do$;
-
-
-grant tlm_read to tlm_logger;
-grant tlm_read to tlm_reader;
-
-grant tlm_write to tlm_logger;
-
--- Shutdown other postgres accounts on this server that are not in the telemetry
--- read or write group
-revoke all on schema public from public;
-alter default privileges revoke create on schemas from public;
-alter default privileges revoke execute on functions from public;
-
--- Grant tlm_read group the ability to list tables, functions, etc in the public schema
-grant usage on schema public to tlm_read;
-
--- Grant RO role the ability to select data from all existing public tables
-grant select on all tables in schema public to tlm_read;
-
--- Grant the RO role the ability to select data from any new tables that may
--- be created (and new tables will be created)
-alter default privileges in schema public grant select on tables to tlm_read;
-
--- IMPORTANT:  
---   RW user role is defined below, *after* support tables are created
-
--- Grant the RO role the ability to create temporary tables for intermediate
--- query results
-grant temporary on database tracers_tlm to tlm_read;
-
---alter default privileges grant usage on types to tlm_read;
-
---NOTE: Example of Setting usage for user defined datatypes, if ever needed
---alter default privileges grant usage on types to tlm_read;
-
--- Get the current roles for a user (why is this not already in PostgreSQL?)
-create or replace function roles(suser name default '') 
-	returns table(rolname name) 
-as $do$
-begin
-	if length(suser) = 0 then
-	   return query select pg_roles.rolname as rolname from pg_roles
-		       where pg_has_role(current_user,oid,'member');
-	else
-		return query select pg_roles.rolname as rolname from pg_roles
-		       where pg_has_role(suser,oid,'member');
-	end if;
-end;
-$do$ language plpgsql;
-
--- anyone can see thier own roles, but can't view others (aka no-arg version grant)
-grant execute on function roles(name) to tlm_read;
-
-
--- Instrument Types ------------------------------------------------------- --
-create table inst_t(
-	instrument varchar(16) not null primary key,
-	label text not null,
-	institution text,
-	tech_name text,   -- All these
-	tech_email text,  -- should be
-	sci_name text,    -- in a property
-	sci_email text    -- instead
-);
-
--- Make the base schema queriable ----------------------------------------- --
-create table version_t (
-	item varchar(32) not null primary key,
-	applies varchar(32) default null,
-	version varchar(16) not null,
-	revdate timestamp without time zone not null
-);
-
--- Telemetry Headers ----------------------------------------------------- --
-
-create table conv_t(
+create table pkt_base_t(
 	convention varchar(16) not null,
 	base varchar(16) check(base in ('ccsds')), -- only understands one base convention for now
 	info text not null,
 	primary key (convention)
 );
 
-comment on table conv_t is 
+comment on table pkt_base_t is 
 'Defines an L0 packet header convention so that fields
 for a particular header type may be grouped together';
 
@@ -203,7 +57,7 @@ for a particular header type may be grouped together';
 -- SYNC -> Defines any sync bytes that proceed packets
 -- CRC -> Defines any trailing bytes that contain a encoding check
 
-create table header_t(
+create table pkt_hdr_t(
 	convention varchar(16) not null,
 	field varchar(16) not null, -- the name of a header field
 	info text not null,
@@ -218,26 +72,26 @@ create table header_t(
 
 	-- Expected value (for fixed regions)
 
-	foreign key (convention) references conv_t(convention),
+	foreign key (convention) references pkt_base_t(convention),
 	primary key (convention, field)
 );
 
-comment on table header_t is 
+comment on table pkt_hdr_t is 
 'Extra header fields critical to Level 0 handling not defined by
-the base specification';
+the packte base selection';
 
-comment on column header_t.field is 
-'The name of this field defined by this row, unlike most names,
+comment on column pkt_hdr_t.field is 
+'The name of the field defined by this row, unlike most names,
 these have special meanings and are thus CAPITOLs.  Currently
 understood ones are ASSEMBLY, CRC, SCLK_*, and SYNC';
 
 
--- Telemetry Packets ------------------------------------------------------ --
+-- Specific packet types --------------------------------------------------- --
 
-create table packet_t(
-	-- Instead of using fields from the header_t to define the packet ID etc, use
+create table pkt_type_t(
+	-- Instead of using fields from the pkt_hdr_t to define the packet ID etc, use
 	-- one of the compiled in defaults.
-	convention varchar(16) not null references conv_t(convention) on update cascade,
+	convention varchar(16) not null references pkt_base_t(convention) on update cascade,
 
 	l0id smallint not null primary key,
 	instrument varchar(16) not null references inst_t (instrument) on update cascade,
@@ -249,7 +103,7 @@ create table packet_t(
 
 	segments smallint default 1,    -- max number of segments needed to make a set, 
 	                               -- 0 = variable. 1 = not segmented
-	                               -- It is assumed that header_t an field_t handle the
+	                               -- It is assumed that pkt_hdr_t an field_t handle the
 	                               -- segmentation convention
 	compressed bool default false,
 	dcmp_iface  varchar(32),-- A short exact string denoting the interface standard
@@ -258,133 +112,45 @@ create table packet_t(
 	                        -- information depending on the value in dcmp_iface
 );
 
-comment on table packet_t is 
+comment on table pkt_type_t is 
 'Lists the defined packets for the mission, with details
 on low-level binary processing prior to conversion to 
 level 1 values.';
 
-comment on column packet_t.l0id is 
+comment on column pkt_type_t.l0id is 
 'The Level-0 packet ID for this packet type';
 
-comment on column packet_t.instrument is
+comment on column pkt_type_t.instrument is
 'The instrument within an assembly that produces these packets';
 
-comment on column packet_t.max_bytes is
+comment on column pkt_type_t.max_bytes is
 'Size of internal buffer to allocate for processing these packets
 exact packet size is determined from reading the size bytes';
 
-comment on column packet_t.segments is 
+comment on column pkt_type_t.segments is 
 'Number of segments needed to make a set, 0 = variable';
 
-comment on column packet_t.compressed is 
+comment on column pkt_type_t.compressed is 
 'If true, this packet type must be run through a decompression stage before its
 channels are parsable by rules in table chan_t.';
 
-comment on column packet_t.dcmp_plugin is 
+comment on column pkt_type_t.dcmp_plugin is 
 'The filesystem path to a plugin that handles decompression for this packet type.';
 
-comment on column packet_t.dcmp_iface is 
+comment on column pkt_type_t.dcmp_iface is 
 'The inteface standard used by the plugin, right now only "dastelem-v0.1"
 is supported.  This standard is defined in docs/decomp_plugins.md';
 
-comment on column packet_t.dcmp_extra is
+comment on column pkt_type_t.dcmp_extra is
 'Extra keyword value pairs.  The meaning of these depends on the value in
 dcmp_iface';
 
 
--- Packet tables ---------------------------------------------------------- --
+-- ------------------------------------------------------------------------- --
+-- Bulk Data Storage                                                         --
+-- ------------------------------------------------------------------------- --
 
-create table model_t ( 
-	instrument varchar(16) not null,
-	model      varchar(3) not null,
-	mid        smallint not null check (mid > -1 and mid <= 63),
-	label      text not null,
-	info text not null,
-	
-	foreign key(instrument) references inst_t(instrument),
-	primary key (instrument, model)
-
-);
-
-comment on table model_t is
-'Relates embeddable instrument serial numbers to human readable mnemonics.';
-
--- Assemblies ------------------------------------------------------------- --
-
--- Often you want to know what sets of instruments were connected at the
--- same time.  That is the purpose of the assembly table.  It relates 
--- groups of instruments and a CDPU to a platform.
-
-create table assembly_t (
-	assembly varchar(16) not null primary key,  -- a short token
-	l0id smallint,                              -- an ID that may appear in packets
-	notes text
-);
-
-comment on table assembly_t is 
-'A collection of instrument models, such as a spacecraft or
-instrument suite.  In this version of the dastelem schema,
-assemblies are not nestable.';
-
-create table member_t (
-	assembly   varchar(16) not null references assembly_t(assembly),
-	instrument varchar(16) not null,
-	model      varchar(3) not null,
-	-- When model became a member of an assembly in tt2k units
-	ttbeg      bigint not null, 
-	 -- When model was removed from an assembly, if it was removed
-	ttend      bigint not null default 2951350269184000000  -- A 90th birthday
-);
-
-comment on table member_t is 
-'A member of an assembly over a defined time range.
-Instrument models may move among assemblies during the
-build phase of a mission.
-';
-
-create or replace function trig_member() returns trigger 
-as $do$
-declare
-	rtup RECORD;
-	old_end bigint;
-	new_end bigint;
-begin
-	for rtup in
-		select assembly,ttbeg,ttend from member_t where
-			instrument = NEW.instrument and model = NEW.model and
-			assembly <> NEW.assembly
-		order by ttbeg
-	loop
-		-- check for null begin times
-		if NEW.ttbeg is null then
-			raise exception 'NEW ttbeg can not be null';
-		end if;
-
-		old_end = rtup.ttend;
-		
-		if NEW.ttend is null then
-			new_end = 2951350269184000000;  -- A 90th birthday
-		else
-			new_end = NEW.ttend;
-		end if;
-
-		-- Check for overlaps
-		--raise notice 'new time (%,%) old time (%,%)', NEW.ttbeg, NEW.ttend, rtup.ttbeg, rtup.ttend;
-		
-		if NEW.ttBeg < old_end and new_end > rtup.ttbeg then
-			raise exception 
-				'An instrument model is already part of assembly % starting at % (%)',
-				rtup.assembly, rtup.ttbeg, from_tt2k(rtup.ttbeg);
-			return null;
-		end if;
-	end loop;
-
-	return NEW;
-end;
-$do$ language plpgsql;
-
-create trigger trig_member before insert or update on member_t
-	for each row execute function trig_member();
+-- TODO: Handle other time-base conventions, such as JPL's ephemeris time
 
 -- Here is an example L0 instrument data table. These are created, typically
 -- by the tlm_logger using the "security definer" function makel0table().
@@ -413,9 +179,9 @@ declare
 	sInst  text;
 	nModel smallint;
 begin
-	select instrument into sInst from packet_t where packet_t.l0id = nL0Id;
+	select instrument into sInst from pkt_type_t where pkt_type_t.l0id = nL0Id;
 	if not found then 
-		raise exception 'Packet ID 0x% not found in packet_t', to_hex(nL0Id);
+		raise exception 'Packet ID 0x% not found in pkt_type_t', to_hex(nL0Id);
 	end if;
 
 	select mid into nModel from model_t where 
@@ -446,9 +212,9 @@ declare
 	sModel text;
 	sTable text;
 begin
-	select instrument into sInst from packet_t where packet_t.l0id = nL0Id;
+	select instrument into sInst from pkt_type_t where pkt_type_t.l0id = nL0Id;
 	if not found then 
-		raise exception 'Packet ID 0x% not found in packet_t', to_hex(nL0Id);
+		raise exception 'Packet ID 0x% not found in pkt_type_t', to_hex(nL0Id);
 	end if;
 
 	select model into sModel from model_t where
@@ -553,9 +319,9 @@ declare
 	sModel text;
 	sTable text;
 begin
-	select instrument into sInst from packet_t where packet_t.l0id = nL0Id;
+	select instrument into sInst from pkt_type_t where pkt_type_t.l0id = nL0Id;
 	if not found then 
-		raise exception 'Packet ID 0x% not found in packet_t', to_hex(nL0Id);
+		raise exception 'Packet ID 0x% not found in pkt_type_t', to_hex(nL0Id);
 	end if;
 
 	select model into sModel from model_t where
@@ -573,122 +339,6 @@ $do$ language plpgsql;
 
 grant execute on function makel0table(int, int) to tlm_write;
 
--- Asychronous Notifications ---------------------------------------------- --
-
-create or replace function trig_notify() returns trigger 
-as $do$
-begin
-	execute format('notify %s;', TG_TABLE_NAME);
-	-- the return value of AFTER triggers is ignored, just use null
-	return null;  
-end;
-$do$ language plpgsql;
-
-
-create or replace procedure notifyInsert(sTable text)
-language plpgsql
-as $do$
-begin
-	execute format(
-		'create trigger notify_%s after insert on %I '
-		'for each statement execute function trig_notify();', 
-		sTable, sTable
-	);
-end;
-$do$;
-
-
--- Time Handling ---------------------------------------------------------- --
-
-create table time_seg_t (
-	posix_0 int not null primary key,
-	tt2k_0  bigint not null,
-	utc_0 text not null
-);
-
-comment on table time_seg_t is 
-'Piecewise linear tanslation of POSIX seconds to TT2000 nanoseconds with assumed
-constant slope.  Does not work well for times before 1972-01-01 since the TT to
-UTC mapping did not use discrete leap seconds before that time.';
-
-grant select on time_seg_t to tlm_read;
-
-create or replace function from_tt2k(tt2k bigint) returns timestamp as
-$do$
-declare
-	dBillion double precision;
-	nBillion bigint;
-	dUnix double precision;
-	rec record;
-	tt_first bigint;
-	ts timestamp;
-begin
-	dBillion = 1e9::double precision;
-	nBillion = 1e9::bigint;
-	for rec in
-		-- Last item in table is NOT a leapsecond don't consult it
-		select * from time_seg_t where posix_0 != 0 order by posix_0 desc
-	loop
-		if tt2k >= rec.tt2k_0 then
-			dUnix = ((tt2k - rec.tt2k_0)/dBillion) + rec.posix_0;
-			ts = to_timestamp(dUnix) at time zone 'utc';
-			return ts;
-		-- Less then the base time, make sure it's not the previous leapsecond
-		elsif tt2k >= (rec.tt2k_0 - nBillion) then
-			raise exception 'No corresponding timestamp value for leapsecond at TT2000 %', tt2k;
-		end if;
-	end loop;
-
-	select into tt_first min(tt2k_0) from time_seg_t;
-	dUnix =  (tt2k - tt_first)/dBillion;
-	ts = to_timestamp(dUnix) at time zone 'utc';
-	return ts;
-end;
-$do$ language plpgsql;
-
-grant execute on function from_tt2k(bigint) to tlm_read;
-
-comment on function from_tt2k(bigint) is 
-'Convert from TT2000 nanoseconds since the epoch to a timestamp.  Note
-that the actual leapsecond themselves have no representation in a 
-timestamp and so since 1970-01-01 there are 29 individual seconds that
-will not convert, though the vast majority of times are representable
-as a timestamp.';
-
-create or replace function to_tt2k(ts timestamp) returns bigint stable as
-$do$
-declare
-	rec record;
-	dUnix double precision;
-	dBillion double precision;
-	tt_first bigint;
-	tt2k bigint;
-begin
-	dUnix = extract (epoch from ts);
-	dBillion = 1e9::double precision;
-
-	for rec in 
-		select * from time_seg_t order by posix_0 desc
-	loop
-		if dUnix >= rec.posix_0 then
-			tt2k = ((dUnix - rec.posix_0)*dBillion)::bigint + rec.tt2k_0;
-			return tt2k;
-		end if;
-	end loop;
-
-	select into tt_first min(tt2k_0) from time_seg_t;
-	tt2k = dUnix*dBil::bigint + tt_first;
-	return tt2k;
-end;
-$do$ language plpgsql;
-
-comment on function to_tt2k(timestamp) is 
-	'Given a timestamp without a time zone, convert to nanoseconds since
-	2000-01-01 11:58:55.816.  Note that timestamps in PostgreSQL are only
-	have microseconds precision so the resulting tt2k has an uncertianty
-	of +/- 500 nanoseconds.';
-
-grant execute on function to_tt2k(timestamp) to tlm_read;
 
 -- Get a quick status report on bulk table storage ------------------------ --
 
@@ -732,52 +382,4 @@ begin
 	return npkts;
 end;
 $do$ language plpgsql;
-
-
--- ------------------------------------------------------------------------ --
--- L0 Structural data follow                                                --
--- ------------------------------------------------------------------------ --
-
--- TT2000 Conversions ----------------------------------------------------- --
-
-insert into time_seg_t (posix_0, tt2k_0, utc_0) values 
-	(1483228800,  536500869184000000, '2017-01-01'),
-	(1435708800,  488980868184000000, '2015-07-01'),
-	(1341100800,  394372867184000000, '2012-07-01'),
-	(1230768000,  284040066184000000, '2009-01-01'),
-	(1136073600,  189345665184000000, '2006-01-01'),
-	( 915148800,  -31579135816000000, '1999-01-01'),
-	( 867715200,  -79012736816000000, '1997-07-01'),
-	( 820454400, -126273537816000000, '1996-01-01'),
-	( 773020800, -173707138816000000, '1994-07-01'),
-	( 741484800, -205243139816000000, '1993-07-01'),
-	( 709948800, -236779140816000000, '1992-07-01'),
-	( 662688000, -284039941816000000, '1991-01-01'),
-	( 631152000, -315575942816000000, '1990-01-01'),
-	( 567993600, -378734343816000000, '1988-01-01'),
-	( 489024000, -457703944816000000, '1985-07-01'),
-	( 425865600, -520862345816000000, '1983-07-01'),
-	( 394329600, -552398346816000000, '1982-07-01'),
-	( 362793600, -583934347816000000, '1981-07-01'),
-	( 315532800, -631195148816000000, '1980-01-01'),
-	( 283996800, -662731149816000000, '1979-01-01'),
-	( 252460800, -694267150816000000, '1978-01-01'),
-	( 220924800, -725803151816000000, '1977-01-01'),
-	( 189302400, -757425552816000000, '1976-01-01'),
-	( 157766400, -788961553816000000, '1975-01-01'),
-	( 126230400, -820497554816000000, '1974-01-01'),
-	(  94694400, -852033555816000000, '1973-01-01'),
-	(  78796800, -867931156816000000, '1972-07-01'),
-	(  63072000, -883655957816000000, '1972-01-01'),
-	
-	-- Warning: Mapping is not linear for dates below Jan. 1st, 1972. but we're
-	-- pretending it is. The actual TT2000 value for 1970-01-01 is listed here, 
-	-- but those seconds don't have a slope of 1e9 with tt2000 seconds, so we're
-	-- going to patch in a linear version since there are no mission times
-	-- during 1970-01-01 but we do need to be able to handle that date due to
-	-- errors in the posix time field for some I&T packets.
-	--(       0, -946727959814622001, '1970-01-01')
-
-	(         0, -946727958816000000, '1970-01-01')
-;
 

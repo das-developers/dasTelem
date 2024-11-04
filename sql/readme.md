@@ -1,18 +1,135 @@
-# General L0 to L1 data conversion tables
+# dasTelem Table Schema
+
+## Two categories
+
+There are two basic categories of tables within the dasTelem schema
+
+1. **Bulk storage** - These contain raw binary packet data along with
+   time tags and CRC checks.  Each is indexed on time for fast access 
+   and none of them have foreign key links of any kind.  Though uncommon
+   this design is intentional.  Bulk storage tables have the name 
+   pattern:
+   ```
+   "l0_" instrument_token "_" model_token "_x" packet_id "_t"
+   ```
+
+2. **Parsing Tables** - These contain the rules by which Level 0 packets
+   are stored and how they are to processed from from raw level 0 binary
+   data, through to level 1 integers, and into quicklook calibrated outputs.
 
 ## Reloading defintions
 
-**Don't drop your database** - The operations tables can be reloaded without
-affecting bulk data storage.  To load new versions of the schema issue the
-following commands:
+When updating dasTelem software **Don't drop your database** the parsing
+tables can be reloaded without affecting bulk data storage.  To load new
+versions of the parsing schema issue commands similar to:
 ```bash
 cd sql
-for $file in level0.sql level1.sql quicklook.sql ; do
+for $file in $(ls sql/*.sql) ; do
    psql -U postgres -d YOUR_DB -h localhost -1 -f $file
 done
 ```
-Then go to your mission (or instrument) project directory and reload
-your instrument and codec definitions.
+Then go to your mission (or instrument) project directory and reload your
+instrument and codec definitions.
 
-Where psql options will need to be adjusted for your local database setup
+## Schema Walk Through
 
+The intended use for dasTelem is that the basic table schema is loaded into
+PostgreSQL first and then mission specific data are loaded into these tables.
+The basic assumption is that:
+
+>  1 Database <--corresponds-to--> 1 Mission
+
+To handle multiple missions, create more then one PostgreSQL database.
+
+On order to create mission specific data files, developers need to know the
+dasTelem schema.  This section provides an overview of the schema with 
+mission specifc examples.  The parsing tables are:
+
+Mission wide data are held in:
+* `version_t` - Stores version strings
+* `prop_t`    - Stores mission wide property strings
+
+Hardware definitions are held in:
+* `inst_t` - One row corresponds to one instrument
+* `inst_prop_t` - Stores instrument wide property strings
+* `inst_model_t` - Stores one instrument harware instance.  An engineering 
+  model and a flight model would be two instance of the same instrument.
+* `inst_model_prop_t` - Stores model specific property strings
+
+Instrument collections are held in:
+* `asm_t` - One row corresponds to one collection of instruments.  For
+  a multi-spacecraft mission there could be one row for each spacecraft
+* `asm_prop_t` - Property strings for an instrument assembly.
+* `asm_member_t` - Ties one instrument model to one instrument assembly for 
+  a defined time period.
+
+Input packet definitions are held in:
+* `pkt_base_t` - Each row defines a packet convention and ties that 
+  convention to a larger base packet type such as `CCSDS`.
+* `pkt_hdr_t` - Each row defines a header field common to all packets
+  following a given convention, such as an Appliction ID (APID), or 
+  a spacecraft clock (SCLK) counter.
+* `pkt_type_t` - A derived form of the base packet.  One row here
+  corresponds to packet ID and ties that ID to a base convention.
+* `pkt_subcom_t` - Some packets are further sub-commutated.  Each entry
+  here defines a sub-commutation ID with a particular packet type.
+
+Level 1 output packet definitions are held in:
+* `ds_t` - Each row in here defines a dasStream dataset.
+* `ds_prop_t` - Each row here provides a property string for a dataset.
+* `ds_dim_t` - Each row here defines one parameter group within a 
+  dataset.  Parameter groups we're designed to correspond with physical
+  dimensions such as time, or electric field.
+* `ds_dim_prop_t` - This table provides property strings for variable
+  groups.
+* `ds_var_t` - This table defines parameters within a parameter group and
+  correspond to CDF variables when streams are written to CDF format.
+* `ds_var_prop_t` - Provides property strings (such as labels) far a
+  single variable.
+* `ds_var_chan_t` - Provides the parsing rules for gathering parameter
+  data from binary level 0 packets.  This is the fundamental connection
+  between datasets and packets.
+
+Quicklook calibration tables are held in:
+* `cal_compsys_t` - A general set of vector component systems that can
+  be used for calibrated geometrical vector data.
+* `cal_frame_t` - Each row here defines one vector coordinate frame and
+  corresponds to a SPICE coordinate frame if the mission uses the 
+  JPL SPICE library.
+* `cal_frame_prop_t` - Property strings that can be attached to coordiante
+  frames.
+* `cal_var_t` - Provides calibration rules for a variable that gathers
+  data from a particular packet type for a particular instrument model.
+  This is the fundamental conversion from Level 1 to Quicklook data.
+* `cal_var_prop_t` - Provides overrides for `das_var_prop_t` strings that
+  are be applied to calibrated parameter data.
+
+### Mission Level Tables
+
+The mission level tables are `prop_t` and `version_t` and have the following
+structure:
+
+* **prop_t** - The overall properties table.  
+  This table provides storaages
+  for properties that are applicable to all dasStreams generated by dasTelem.
+  These properties are placed in all stream headers generated by `dastlm_l1db_reader`.
+  
+  | Column | Type      | Constraints | Default |Purpose |
+  +--------+-----------+-------------+---------+--------+
+  |pname   |varchar(32)| primary key |         |The name of a property |
+  |ptype   |varchar(3) | checked list| 's'     |Property semantic type |
+  |pval    |text       | not null    |         |The actual property data string |
+  |punits  |text       | not null    | ''      |Physical units of the property if any |
+
+* **prop_t** - Example data
+  ```sql
+  insert into prop_t 
+    (pname, ptype, pval) 
+  values 
+    ('Discipline',      's', 'Space Physics>Magnetospheric Science'),
+    ('Generated_by',    's', 'The University of Iowa')
+  ;
+  ```
+
+
+### Instrument Tables

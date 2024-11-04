@@ -1,35 +1,40 @@
--- Quicklook calibration
+-- Copyright (C) 2024 Chris Piker <chris-piker@uiowa.edu>
+--
+-- This file is part of dasTelem, a space mission telemetry handling system
+-- 
+-- Licensed under the Apache License, Version 2.0 (the "License");
+-- you may not use this file except in compliance with the License.
+-- You may obtain a copy of the License at
+-- 
+--    http://www.apache.org/licenses/LICENSE-2.0
+-- 
+-- Unless required by applicable law or agreed to in writing, software
+-- distributed under the License is distributed on an "AS IS" BASIS,
+-- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+-- See the License for the specific language governing permissions and
+-- limitations under the License.
 
+-- For Usage see notes in the adjacent "common.sql" file.
 
-drop table if exists cal_t;
-drop table if exists cprop_t;
-drop table if exists fprop_t;
-drop table if exists compsys_t;
-drop table if exists frame_t;
+-- ------------------------------------------------------------------------ --
+-- Quicklook calibration                                                    --
+-- ------------------------------------------------------------------------ --
 
--- Update the schema version each time it changes so folks have an idea what is loaded
-
-insert into version_t (item, version, revdate ) values ('dastelem', '0.5.0', '2024-09-25')
-on conflict (item) do update set version = EXCLUDED.version, revdate = EXCLUDED.revdate;
-
-
--- ------------------------------------------------------------------------- --
-
-create table frame_t (
+create table cal_frame_t (
 	frame     varchar(32) not null primary key,
 	refbody   varchar(32) not null,
 	bodyfixed bool default true,  -- If true rotates with body, if not just centered on it
 	summary text not null
 );
 
-comment on table frame_t is 
+comment on table cal_frame_t is 
 'Vectors can calibrate into a coordinate frame.
 this table servers to correlate frame IDs to 
 descriptions.  The full SPICE definition of a 
 frame is not included here, just a way to reference
 it.';
 
-create table compsys_t (
+create table cal_compsys_t (
 	compsys varchar(32) not null primary key,
 	dirs varchar(4)[3]  not null,
 	needref boolean default false,    -- True for coordinate systems that reference a body surface
@@ -38,14 +43,14 @@ create table compsys_t (
 	summary text        not null      -- but at least signal the need for an external processing step
 );
 
-comment on table compsys_t is 
+comment on table cal_compsys_t is 
 'Once a frame has been defined, vector components can be
 represented in that frame in a variety of ways.  This 
 table provided a predefined list of vector component 
 specification systems.
 ';
 
-insert into compsys_t (compsys,dirs,needref,summary) values
+insert into cal_compsys_t (compsys,dirs,needref,summary) values
 	('cartesian',   '{"x","y","z"}', false, 'Standard 3-axis system, the basis for other systems'),
 	('cylindrical', '{"ρ","φ","z"}', false, 'ρ radial dir. in x,y plane, φ = angle from X axis in x,y plane, z unchanged'),
 	('spherical',   '{"r","θ","φ"}', false, 'r is radial out,  θ = colatitude ("north pole" is at 0°), φ angle from X axis in x,y'),
@@ -56,8 +61,8 @@ insert into compsys_t (compsys,dirs,needref,summary) values
 
 -- ------------------------------------------------------------------------- --
 
-create table fprop_t (
-	frame varchar(32) not null references frame_t (frame),
+create table cal_frame_prop_t (
+	frame varchar(32) not null references cal_frame_t (frame),
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
@@ -68,13 +73,13 @@ create table fprop_t (
 	unique (frame, pname)
 );
 
-comment on table fprop_t is 
+comment on table cal_frame_prop_t is 
 'properties associated with a frame, 
 will be emitted in the stream header';
 
 -- ------------------------------------------------------------------------- --
 
-create table cprop_t (
+create table cal_var_prop_t (
 	instrument varchar(5) not null,
 	model varchar(3),  -- if null, applies to all models
 	dataset varchar(16) not null,
@@ -86,22 +91,22 @@ create table cprop_t (
 	pval text not null,
 	punits text not null default '',
 
-	foreign key (instrument, dataset, param) references param_t (instrument, dataset, param) 
+	foreign key (instrument, dataset, param) references ds_dim_t (instrument, dataset, param) 
 		on delete no action on update cascade,
 
-	foreign key (instrument, model) references model_t (instrument, model),
+	foreign key (instrument, model) references inst_model_t (instrument, model),
 
 	unique(instrument, model, dataset, param, pname)
 );
 
-comment on table cprop_t is
+comment on table cal_var_prop_t is
 'Properties to attached to calibrated parameters on stream 
 out. These override equivalent property from pprop_t when
 quicklook data are requested';
 
 -- ------------------------------------------------------------------------- --
 
-create table cal_t (
+create table cal_var_t (
 	instrument varchar(5) not null,
 	model varchar(3),
 	dataset varchar(16) not null,
@@ -111,51 +116,51 @@ create table cal_t (
 
 	-- You can leave this null if desired,  The presense of compsys makes this a vector
 	-- even if there is only one component.
-	frame varchar(32) default null references frame_t (frame),
+	frame varchar(32) default null references cal_frame_t (frame),
 
 	-- If following is not null, a theoretical isVector() function should return true
-	compsys   varchar(32) default null references compsys_t (compsys),
+	compsys   varchar(32) default null references cal_compsys_t (compsys),
 	dirs  int[] default null,
 
 	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t','idxpoly_t')),
 	caldata text[][] not null,
 	units text not null,
-	valtype varchar(8) not null check (valtype in ('bool','integer','real','string','datetime')),
+	semantic varchar(8) not null check (semantic in ('bool','integer','real','string','datetime')),
 
 	extsrc text,
 	extdate date,
 
 	foreign key (instrument, dataset, param, use) references 
-		var_t (instrument, dataset, param, use) on delete no action 
+		ds_var_t (instrument, dataset, param, use) on delete no action 
 		on update cascade,
 
-	foreign key (instrument, model) references model_t (instrument, model),
+	foreign key (instrument, model) references inst_model_t (instrument, model),
 
 	unique(instrument, model, dataset, param, use),
 
 	check (array_length(dirs, 1) < 4)
 );
 
-comment on table cal_t is
+comment on table cal_var_t is
 'Provide a quicklook calibration for a single param
 in a single dataset in a single instrument. Notice
 that the value type of a param can change due to
 calibration.';
 
-comment on column cal_t.compsys is
+comment on column cal_var_t.compsys is
 'If the data calibrate to geometric vectors, this field
 indicates the component system (typically cartesian).
 If null, data are a scalar and ncomp should be 1';
 
-comment on column cal_t.extsrc is 
+comment on column cal_var_t.extsrc is 
 'External source of the calibration information,
 preferrably a docid number or nextcloud link.';
 
-comment on column cal_t.extdate is
+comment on column cal_var_t.extdate is
 'The date on which the calibration information 
 was copied out of the external source.';
 
-comment on column cal_t.caltype is
+comment on column cal_var_t.caltype is
 'Of the cabration function types, "idxpoly_t" is the most
 complex.  It is a polynomial calibration where the index
 is of the data value to be calibrated determines the 
@@ -175,10 +180,10 @@ begin
 
 	-- Non null model numbers must exists for this instrument
 	if NEW.model is not null then
-		select model into sMid from model_t where 
+		select model into sMid from inst_model_t where 
 			model = NEW.model and instrument = NEW.instrument;
 		if not found then
-			raise exception 'Instrument % model % not found in model_t', 
+			raise exception 'Instrument % model % not found in inst_model_t', 
 				NEW.model, NEW.instrument;
 		end if;
 	end if;
@@ -216,7 +221,7 @@ begin
 end
 $do$ language plpgsql;
 
-create trigger trig_cal before insert or update on cal_t
+create trigger trig_cal before insert or update on cal_var_t
 	for each row execute function trig_cal();
 
 -- Create linerp tables
