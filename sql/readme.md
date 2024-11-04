@@ -62,6 +62,7 @@ mission specifc examples.  The parsing tables are:
 * `asm_prop_t` Property strings for an instrument assembly.
 * `asm_member_t` Ties one instrument model to one instrument assembly for 
   a defined time period.
+  *This is the fundamental connection between instruments and spacecraft.*
 
 **Input packet definitions are held in:**
 * `pkt_base_t` Each row defines a packet convention and ties that 
@@ -75,14 +76,14 @@ mission specifc examples.  The parsing tables are:
   here defines a sub-commutation ID with a particular packet type.
 
 **Level 1 output packet definitions are held in:**
-* `ds_t` Each row in here defines a *dasStream* dataset for an instrument.
-* `ds_prop_t` Each row here provides a property string for a dataset.
-* `ds_dim_t` Each row here defines one parameter group within a 
+* `ds_t` Each row defines a *dasStream* dataset for an instrument.
+* `ds_prop_t` Each row provides a property string for a dataset.
+* `ds_dim_t` Each row defines one parameter group within a 
   dataset.  Parameter groups we're designed to correspond with physical
   dimensions such as time, or electric field.
 * `ds_dim_prop_t` This table provides property strings for variable
   groups.
-* `ds_var_t` This table define each parameter within a parameter group. 
+* `ds_var_t` Each row defines a parameter within a parameter group. 
   Entries in this table correspond to CDF variables when streams are
   written to CDF format.
 * `ds_var_prop_t` Provides property strings (such as labels) far a
@@ -92,11 +93,10 @@ mission specifc examples.  The parsing tables are:
   *This is the fundamental connection between datasets and packets.*
 
 **Quicklook calibration rules for Level 1 packets are held in:**
-* `cal_compsys_t` A general set of vector component systems that can
-  be used for calibrated geometrical vector data.
-* `cal_frame_t` Each row here defines one vector coordinate frame and
-  corresponds to a SPICE coordinate frame if the mission uses the 
-  JPL SPICE library.
+* `cal_compsys_t` A general set of vector component systems (cartesian,
+   spherical, etc.) that are used for calibrated vector data.
+* `cal_frame_t` Each row defines one vector coordinate frame.  
+  *This is the fundamental connection between calibrated values and the NAIF SPICE toolkit.*
 * `cal_frame_prop_t` Property strings that can be attached to coordiante
   frames.
 * `cal_var_t` Provides calibration rules for a variable that gathers
