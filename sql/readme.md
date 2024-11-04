@@ -133,3 +133,18 @@ structure:
 
 
 ### Instrument Tables
+
+
+# Future Work
+
+* **Bulk data in schemas**
+  Currently only one set of bulk storage tables exits and it's in the `public`
+  schema.  It is implicity assumed that the time tags in all tables in
+  the public schema are consistant. That is, time N in bulk table A corresponds
+  to the same time N in bulk table B. 
+
+  During mission development, spacecraft clocks (SCLKS) are often not well
+  behaved.  Mission simulations and other simulated data commonly repeats the
+  same future time range over and over.  Using multiple schemas dasTelem could
+  handle repeated SCLK ranges and could also provide a hard separation between
+  pre-flight and flight data.
