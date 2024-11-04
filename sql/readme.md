@@ -118,9 +118,9 @@ are placed in stream headers by `dastlm_l1db_reader`.
 | pval    |text       | not null    |         |The actual property data string |
 | punits  |text       | not null    | ''      |Physical units of the property if any |
 
-The general property types are defined below.  This check 
-constraint applied to all property tables throughout the 
-database.
+Check values for column `ptype` follow.  All property tables in the
+database use the same check constraint for this column.
+
 | ptype   | Meaning      | pval Example |
 |---------|--------------|--------------|
 | **b**   |Boolean       | `true`  |
