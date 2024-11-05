@@ -79,7 +79,7 @@ will be emitted in the stream header';
 
 -- ------------------------------------------------------------------------- --
 
-create table cal_var_prop_t (
+create table cal_dim_prop_t (
 	instrument varchar(5) not null,
 	model varchar(3),  -- if null, applies to all models
 	dataset varchar(16) not null,
@@ -99,7 +99,7 @@ create table cal_var_prop_t (
 	unique(instrument, model, dataset, param, pname)
 );
 
-comment on table cal_var_prop_t is
+comment on table cal_dim_prop_t is
 'Properties to attached to calibrated parameters on stream 
 out. These override equivalent property from pprop_t when
 quicklook data are requested';

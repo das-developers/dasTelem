@@ -17,7 +17,7 @@ There are two basic categories of tables within the dasTelem schema
    are stored and how they are to processed from from raw level 0 binary
    data, through to level 1 integers, and into quicklook calibrated outputs.
 
-## Reloading defintions
+## Reloading defintions - don't drop your database!
 
 When updating dasTelem software **Don't drop your database** the parsing
 tables can be reloaded without affecting bulk data storage.  To load new
@@ -31,7 +31,7 @@ done
 Then go to your mission (or instrument) project directory and reload your
 instrument and codec definitions.
 
-## Schema Walk Through
+## Schema Overview
 
 The intended use for dasTelem is that the basic table schema is loaded into
 PostgreSQL first and then mission specific data are loaded into these tables.
@@ -102,8 +102,21 @@ detail on each table with examples follows.
 * `cal_var_t` Provides calibration rules for a variable that gathers
   data from a particular packet type for a particular instrument model.
   *These are the fundamental conversion rules for Quicklook values.*
-* `cal_var_prop_t` Overrides *ds_var_prop_t* properties for calibrated
-  parameters.
+* `cal_dim_prop_t` Overrides *ds_dim_prop_t* properties for calibrated
+  parameter groups.
+  *There is a mis-match here. A future schema will introduce cal_var_prop_t*
+
+## mis_ver_t
+
+This stores version numbers for sub-components of the overall database.
+When instrument definitions change, or calibration constants are updated
+this table can be used to provide version information that is output 
+in data streams.  
+
+| Column  | Type      | Constraints | Default |Purpose |
+|---------|-----------|-------------|---------|--------|
+| item    |varchar(32)|primary key  |         |Define the thing that's being versioned |
+| applies |varchar(32)|             |         |
 
 ## mis_prop_t
 

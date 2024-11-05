@@ -50,8 +50,8 @@
 
 
 -- QL: Calibration Tables
-drop table if exists cal_var_prop_t;
 drop table if exists cal_var_t;
+drop table if exists cal_dim_prop_t;
 
 drop table if exists cal_frame_prop_t;
 drop table if exists cal_frame_t;
@@ -380,7 +380,7 @@ configurations';
 
 -- Update the schema version each time it changes so folks have an idea what is loaded
 insert into version_t (item,applies,version,revdate)
-	values ('dastelem',null,'0.6.0','2024-11-03');
+	values ('dastelem',null,'0.5.0','2024-11-04');
 
 
 create table prop_t (

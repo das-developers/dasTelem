@@ -165,7 +165,7 @@ and offset in time.  Each of these is a variable
 for the "time" parameter.
 ';
 
-create or replace function trig_param() returns trigger
+create or replace function trig_ds_dim() returns trigger
 as $do$
 declare
 	nMaxSeq int;
@@ -240,6 +240,12 @@ create table ds_var_t (
 	units varchar(32) not null default '',
 	-- Define the shape of a variable per packet.  Thus if only one 
 	-- value is emitted per packet the shape is: [1]
+	-- If the shape within the packet is defined by something else
+	-- (say the channel) then use -1  for example
+	--
+	--   array[1, -1]      <-- in var
+	--   8, array[0, 1800] <-- in channel
+	--
 	shape int[] not null default array[1],
 	
 	-- If more then one component, have a component label
@@ -306,74 +312,143 @@ comment on table ds_var_prop_t is
 in a dataset physical dimension';
 
 
--- This needs to be re-thought 
--- create or replace procedure coord_time(
--- 	sInst varchar(5), sDs varchar(16), sAxis varchar(32)
--- ) as $do$
--- begin
--- 	
--- 	if sAxis not in ('x','y','z','r','ρ','θ','φ') then
--- 		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
--- 	end if;
--- 
--- 	insert into ds_dim_t (instrument, dataset, param, pdim, axis) values
--- 		(sInst, sDs, 'time', 'time', sAxis);
--- 
--- 	insert into ds_dim_prop_t (instrument, dataset, param, pname, pval) values
--- 		(sInst, sDs, 'time', 'label', 'UTC');
--- 
--- 	insert into ds_var_t (instrument, dataset, param, datasrc, semantic, units) values
--- 		(sInst, sDs, 'time', 'pkt', 'datetime', 'TT2000');
--- end
--- $do$ language plpgsql;
--- 
--- comment on procedure coord_time is
--- 'A couple simple inserts for a common situation. Adds a
--- reference time coordinate that is provided in packet data
--- with a center variable for the given axis.';
+-- Temporary, drop old v0.4 function name
+drop function if exists coord_time(varchar(5), varchar(16), varchar(32));
 
-create or replace procedure ds_var_simple(
+
+create or replace procedure ds_time_single(
+	sInst varchar(5), sDs varchar(16), sAxis varchar(32)
+) as $do$
+begin
+	
+	if sAxis not in ('x','y','z','r','ρ','θ','φ') then
+		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
+	end if;
+
+	insert into ds_dim_t (instrument, dataset, param, pdim, axis) values
+		(sInst, sDs, 'time', 'time', sAxis);
+
+	insert into ds_dim_prop_t (instrument, dataset, param, pname, pval) values
+		(sInst, sDs, 'time', 'label', 'UTC')
+	;
+
+	insert into ds_var_t 
+		(instrument, dataset, param, datasrc, semantic, units, shape, vardata) 
+	values
+		(sInst, sDs, 'time', 'col', 'datetime', 'TT2000', array[1], array['tt2k']);
+end
+$do$ language plpgsql;
+
+comment on procedure ds_time_single is
+'A couple simple inserts for a common situation. Adds a
+time coordinate dimension with a rank 1 center variable
+that is provided via the tt2k column in the packet bulk
+storage table.';
+
+-- get old chan_time from v0.4
+-- Temporary, drop old v0.4 function name
+drop procedure if exists chan_time(
+	bit(12), varchar(5), varchar(16), varchar(32), int, varchar(16), int, varchar(6)
+);
+
+drop procedure if exists ds_tt2k_split(varchar(5), varchar(16), varchar(32), varchar(16));
+
+create procedure ds_time_split(
+	sInst varchar(5), sDs varchar(16), sAxis varchar(32), sCol varchar(16)
+) as $do$
+declare
+	sDim   varchar(32);
+	sUse   text;
+	sRefUnit text;
+	sIncUnit text;
+	nPktId int;
+begin
+	if sAxis not in ('x','y','z','r','ρ','θ','φ') then
+		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
+	end if;
+
+	insert into ds_dim_t (instrument, dataset, param, pdim) 
+	values (sInst, sDs, 'time', 'time')
+	on conflict (instrument, dataset, param) do nothing;
+
+	insert into ds_dim_prop_t (instrument, dataset, param, pname, pval) 
+	values (sInst, sDs, 'time', 'label', 'UTC')
+	on conflict (instrument, dataset, param, pname) do nothing;
+
+	select use into sUse from ds_var_t where 
+		instrument = sInst and dataset = sDs and param = 'time' and use = 'center';
+
+	if use is not null then
+		raise exception 'Cannot create reference and offset for %:time, center variable is already present', sDs;
+	end if;
+
+	if sCol = 'tt2k' then 
+		sRefUnit = 'TT2000';
+		sIncUnit = 'ns';
+	else 
+		sRefUnit = 'ET2000';
+		sIncUnit = 's';
+	end if;
+
+	insert into ds_var_t 
+		(instrument, dataset, param, use, datasrc, semantic, units, shape, vardata)
+	values
+		(sInst, sDs, 'time', 'reference', 'col', 'datetime', sRefUnit, array[1, 0], array[sCol]),
+		(sInst, sDs, 'time', 'offset',    'pkt', 'integer',  sIncUnit, array[0,-1], null)
+	on conflict
+		(instrument, dataset, param, use)
+	do nothing;
+
+	-- The only part that must be unique is the channel insert.
+--	nPktId = xPktId::int;
+--	insert into ds_var_chan_t (
+--		l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
+--	) values (
+--		nPktId, sInst, sDs, 'time', nItems, true, array['0'], array[sIncrement], 8, 'LEint'
+--	);
+end
+$do$ language plpgsql;
+
+comment on procedure ds_time_split is 
+'Creates a dataset dimension and a reference and offset 
+variable.  The reference is to the packet time in the 
+database.  The offset is a sequence taken from a 
+packet channel that is defined else where.';
+
+
+create or replace procedure ds_data_multi(
 	sInst varchar(5), sDs varchar(16), sParam varchar(32), sPhysDim varchar(32),  
-	sValType varchar(16), bDefOut bool, sLabel text, sInfo text
+	sSemantic varchar(16), bDefOut bool
 ) 
 as $do$
 begin
 
 	-- Check that they aren't trying to make coordinates
-	if sParam in ('x','y','z','r','ρ','θ','φ') then
-		raise exception 'param_simple can not be used to create coordinate dimenions';
+	if sParam in ('x','y','z','r','ρ','θ','φ','a') then
+		raise exception 'Using coordinate axis name, "%s" for a data parameter group', sParam;
 	end if;
 
 	insert into ds_dim_t (instrument, dataset, pdim, param, defout)
 		values (sInst, sDs, sPhysDim, sParam, bDefOut);
 
-	if sLabel is not null then
-		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
-			values (sInst, sDs, sParam, 'label', sLabel);
-	end if;
-	if sInfo is not null then
-		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
-			values (sInst, sDs, sParam, 'title', sInfo);
-	end if;
-
 	insert into ds_var_t (
 		instrument, dataset, param, use, comps, datasrc, semantic, shape
 	) values (
-		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, array[-1]
+		sInst, sDs, sParam, 'center', 1, 'pkt', sSemantic, array[1]
 	);
 end
 $do$ language plpgsql;
 
-comment on procedure param_simple is 
+comment on procedure ds_data_multi is 
 'Create a rank 1 scalar data parameter with a label and info
 properties along with a single center variable that whose values
 are taken from data packets which has no defined units.  This
 is the most common L1 data parameter type.';
 
 
-create or replace procedure param_simple_r2(
+create or replace procedure ds_data_multi_shape(
 	sInst varchar(5), sDs varchar(16), sParam varchar(32), sPhysDim varchar(32),  
-	aShape int[], sValType varchar(16), bDefOut bool, sLabel text, sInfo text
+	sSemantic varchar(16), bDefOut bool, aShape int[]
 ) 
 as $do$
 begin
@@ -403,7 +478,7 @@ begin
 end
 $do$ language plpgsql;
 
-comment on procedure param_simple_r2 is 
+comment on procedure ds_data_multi_shape is 
 'Create a rank 1 or 2 scalar data parameter with a label and info
 properties along with a single center variable that whose values
 are taken from data packets which has no defined units.';
@@ -686,43 +761,3 @@ $do$ language plpgsql;
 
 create trigger trig_chan before insert or update on ds_var_chan_t
 	for each row execute function trig_chan();
-
--- Old 0.4 version, drop it if it's still around
-drop procedure if exists chan_time(
-	bit(12), varchar(5), varchar(16), varchar(32), int, varchar(16), int, varchar(6)
-);
-
-drop procedure if exists chan_time(
-	bit(12), varchar(5), varchar(16), int, varchar(16), int, varchar(6)
-);
-
-
--- Assumes parameter name is time for the associated variable.  Defaults to
--- center times.  Suppose could default to begin times!
-create procedure chan_time(
-	xPktId bit(12), sInst varchar(5), sDs varchar(16), nItems int, 
-	sIncrement varchar(16), nBytes int, sEnc varchar(6)
-) as $do$
-declare
-	nPktId int;
-begin
-	nPktId = xPktId::int;
-	if sIncrement is null then 
-		insert into ds_var_chan_t (
-			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
-		) values (
-			nPktId, sInst, sDs, 'time', nItems, true, array['pkttime'], null, nBytes, sEnc
-		);
-	else
-		insert into ds_var_chan_t (
-			l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
-		) values (
-			nPktId, sInst, sDs, 'time', nItems, true, array['pkttime'], array[sIncrement],
-			nBytes, sEnc
-		);
-	end if;	
-end
-$do$ language plpgsql;
-
-comment on procedure chan_time is 
-'Create a time sequence channel N items long for a given L0 Packet.';
