@@ -315,9 +315,8 @@ in a dataset physical dimension';
 -- Temporary, drop old v0.4 function name
 drop function if exists coord_time(varchar(5), varchar(16), varchar(32));
 
-
 create or replace procedure ds_time_single(
-	sInst varchar(5), sDs varchar(16), sAxis varchar(32)
+	sInst varchar(5), sDs varchar(16), sAxis varchar(32), sCol varchar(16)
 ) as $do$
 begin
 	
@@ -335,7 +334,7 @@ begin
 	insert into ds_var_t 
 		(instrument, dataset, param, datasrc, semantic, units, shape, vardata) 
 	values
-		(sInst, sDs, 'time', 'col', 'datetime', 'TT2000', array[1], array['tt2k']);
+		(sInst, sDs, 'time', 'col', 'datetime', 'TT2000', array[1], array[sCol]);
 end
 $do$ language plpgsql;
 
@@ -351,10 +350,13 @@ drop procedure if exists chan_time(
 	bit(12), varchar(5), varchar(16), varchar(32), int, varchar(16), int, varchar(6)
 );
 
-drop procedure if exists ds_tt2k_split(varchar(5), varchar(16), varchar(32), varchar(16));
+drop procedure if exists ds_time_split(
+	varchar(5), varchar(16), varchar(32), varchar(16), text, int
+);
 
 create procedure ds_time_split(
-	sInst varchar(5), sDs varchar(16), sAxis varchar(32), sCol varchar(16)
+	sInst varchar(5), sDs varchar(16), sAxis varchar(32), sCol varchar(16),
+	sSeqInc text, nShape1 int
 ) as $do$
 declare
 	sDim   varchar(32);
@@ -378,7 +380,7 @@ begin
 	select use into sUse from ds_var_t where 
 		instrument = sInst and dataset = sDs and param = 'time' and use = 'center';
 
-	if use is not null then
+	if sUse is not null then
 		raise exception 'Cannot create reference and offset for %:time, center variable is already present', sDs;
 	end if;
 
@@ -390,14 +392,33 @@ begin
 		sIncUnit = 's';
 	end if;
 
+	-- Insert the reference
 	insert into ds_var_t 
 		(instrument, dataset, param, use, datasrc, semantic, units, shape, vardata)
 	values
-		(sInst, sDs, 'time', 'reference', 'col', 'datetime', sRefUnit, array[1, 0], array[sCol]),
-		(sInst, sDs, 'time', 'offset',    'pkt', 'integer',  sIncUnit, array[0,-1], null)
-	on conflict
-		(instrument, dataset, param, use)
-	do nothing;
+		(sInst, sDs, 'time', 'reference', 'col', 'datetime', sRefUnit, array[1, 0], array[sCol])
+	;
+
+	-- Now handle the offset, can be from a packet or from a sequence, if null, it's from a pkt
+	if nShape1 is null then
+		insert into ds_var_t 
+			(instrument, dataset, param, use, datasrc, semantic, units, shape, vardata)
+		values
+			(sInst, sDs, 'time', 'offset',    'pkt', 'integer',  sIncUnit, array[0,-1], null)
+		;
+		raise notice 'A `time` dimension with `ref` and `offset` variables created, add an offset source in `ds_var_chan_t`';
+	else
+		if sSeqInc is null then
+			raise exception 'A fixed length number of items per packet was specified %, but the time sequence interval is null', nShape1;
+		end if;
+
+		-- We have the values without consulting the packet itself
+		insert into ds_var_t
+			(instrument, dataset, param, use, datasrc, semantic, units, shape, vardata)
+		values
+			(sInst, sDs, 'time', 'offset', 'seq', 'integer', sIncUnit, array[0,nShape1], array['0', sSeqInc]);
+	end if;
+
 
 	-- The only part that must be unique is the channel insert.
 --	nPktId = xPktId::int;
@@ -406,17 +427,19 @@ begin
 --	) values (
 --		nPktId, sInst, sDs, 'time', nItems, true, array['0'], array[sIncrement], 8, 'LEint'
 --	);
+
 end
 $do$ language plpgsql;
 
 comment on procedure ds_time_split is 
 'Creates a dataset dimension and a reference and offset 
 variable.  The reference is to the packet time in the 
-database.  The offset is a sequence taken from a 
-packet channel that is defined else where.';
+database.  The offset is a sequence.  If the sequence
+information is not provided here then it must be 
+provided by a packet channel defined else where.';
 
 
-create or replace procedure ds_data_multi(
+create or replace procedure ds_data_single(
 	sInst varchar(5), sDs varchar(16), sParam varchar(32), sPhysDim varchar(32),  
 	sSemantic varchar(16), bDefOut bool
 ) 
@@ -439,16 +462,15 @@ begin
 end
 $do$ language plpgsql;
 
-comment on procedure ds_data_multi is 
-'Create a rank 1 scalar data parameter with a label and info
-properties along with a single center variable that whose values
-are taken from data packets which has no defined units.  This
-is the most common L1 data parameter type.';
+comment on procedure ds_data_single is 
+'Create a rank 1 scalar data dimension with a single scalar
+variable whose values are pulled from L0 packets with no 
+defined units.';
 
 
-create or replace procedure ds_data_multi_shape(
+create or replace procedure ds_data_multi(
 	sInst varchar(5), sDs varchar(16), sParam varchar(32), sPhysDim varchar(32),  
-	sSemantic varchar(16), bDefOut bool, aShape int[]
+	sSemantic varchar(16), bDefOut bool, nShape1 int
 ) 
 as $do$
 begin
@@ -461,24 +483,21 @@ begin
 	insert into ds_dim_t (instrument, dataset, pdim, param, defout)
 		values (sInst, sDs, sPhysDim, sParam, bDefOut);
 
-	if sLabel is not null then
-		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
-			values (sInst, sDs, sParam, 'label', sLabel);
-	end if;
-	if sInfo is not null then
-		insert into ds_dim_prop_t (instrument, dataset, param, pname, pval)
-			values (sInst, sDs, sParam, 'title', sInfo);
+	-- If they give us an explicit length, use it otherwise assume that the
+	-- source of the data defines the number of items per packet
+	if nShape1 is null then
+		nShape1 = -1;
 	end if;
 
 	insert into ds_var_t (
 		instrument, dataset, param, use, comps, datasrc, semantic, shape
 	) values (
-		sInst, sDs, sParam, 'center', 1, 'pkt', sValType, aShape
+		sInst, sDs, sParam, 'center', 1, 'pkt', sSemantic, array[1,nShape1]
 	);
 end
 $do$ language plpgsql;
 
-comment on procedure ds_data_multi_shape is 
+comment on procedure ds_data_multi is 
 'Create a rank 1 or 2 scalar data parameter with a label and info
 properties along with a single center variable that whose values
 are taken from data packets which has no defined units.';

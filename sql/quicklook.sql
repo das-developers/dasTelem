@@ -122,7 +122,7 @@ create table cal_var_t (
 	compsys   varchar(32) default null references cal_compsys_t (compsys),
 	dirs  int[] default null,
 
-	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t','idxpoly_t')),
+	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t','polyset_t')),
 	caldata text[][] not null,
 	units text not null,
 	semantic varchar(8) not null check (semantic in ('bool','integer','real','string','datetime')),
@@ -161,13 +161,11 @@ comment on column cal_var_t.extdate is
 was copied out of the external source.';
 
 comment on column cal_var_t.caltype is
-'Of the cabration function types, "idxpoly_t" is the most
-complex.  It is a polynomial calibration where the index
-is of the data value to be calibrated determines the 
-polynomial coefficent set.  Optionally the index can be
-divided by a number or the modulus of a number to make
-the associated coeffecient tables smaller and easier to
-fit into CPU cache memory.';
+'Of the cabration function types, "polyset_t" is the most
+complex.  It is a polynomial calibration where the polynomial
+set to used is based of the un-calibrated value of another
+variable in the same dataset.
+';
 
 
 create or replace function trig_cal() returns trigger
@@ -192,7 +190,7 @@ begin
 	-- it has the same number of dimensions as parameter
 	-- components
 	if NEW.caldata is not null then
-		select comps into nComp from var_t where
+		select comps into nComp from ds_var_t where
 			instrument = NEW.instrument and dataset = NEW.dataset and
 			param = NEW.param and use = NEW.use;
 		if not found then
