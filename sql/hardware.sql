@@ -34,12 +34,7 @@ comment on table mis_prop_t is
 
 create table inst_t(
 	instrument varchar(16) not null primary key,
-	label text not null,
-	institution text,
-	tech_name text,   -- All these
-	tech_email text,  -- should be
-	sci_name text,    -- in a property
-	sci_email text    -- instead
+	_comment text
 );
 
 create table inst_prop_t (
@@ -58,22 +53,26 @@ create table inst_prop_t (
 );
 
 comment on table inst_prop_t is 
-'Properties to attach to any stream for an instrument.';
+'Properties to attach to any stream for
+an instrument.';
 
 create table inst_model_t ( 
 	instrument varchar(16) not null,
 	model      varchar(3) not null,
 	mid        smallint not null check (mid > -1 and mid <= 63),
-	label      text not null,
-	info text not null,
+	_comment   text not null,
 	
 	foreign key(instrument) references inst_t(instrument),
 	primary key (instrument, model)
-
 );
 
 comment on table inst_model_t is
-'Relates embeddable instrument serial numbers to human readable mnemonics.';
+'Relates embeddable instrument serial 
+numbers to human readable mnemonics.';
+
+comment on column inst_model_t._comment is 
+'Internal notes, will not be used by data 
+exporting utilities';
 
 create table inst_model_prop_t (
 	instrument varchar(16) not null,
