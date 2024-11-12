@@ -92,6 +92,7 @@ drop table if exists prop_t; -- program or mission level properites
 
 drop table if exists tt2k_seg_t;
 drop table if exists version_t;
+drop table if exists mis_prop_t;
 
 -- ------------------------------------------------------------------------- --
 -- Common Infastructure                                                      --

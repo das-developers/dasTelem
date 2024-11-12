@@ -20,6 +20,18 @@
 -- Instruments                                                               --
 -- ------------------------------------------------------------------------- --
 
+create table mis_prop_t (
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
+	pval text not null,
+	punits text not null default '',
+	unique(pname)
+);
+
+comment on table mis_prop_t is 
+'Properties that apply to all products of an entire mission';
+
 create table inst_t(
 	instrument varchar(16) not null primary key,
 	label text not null,
@@ -31,7 +43,7 @@ create table inst_t(
 );
 
 create table inst_prop_t (
-	instrument varchar(5) not null references inst_t (instrument) on update cascade,
+	instrument varchar(16) not null references inst_t (instrument) on update cascade,
 
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
