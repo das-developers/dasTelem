@@ -86,13 +86,9 @@ drop table if exists inst_t;
 drop table if exists asm_prop_t;
 drop table if exists asm_t;
 
-drop table if exists prop_t; -- program or mission level properites
-
--- Multi-Mission Tables
-
 drop table if exists tt2k_seg_t;
 drop table if exists version_t;
-drop table if exists mis_prop_t;
+drop table if exists mis_prop_t;  -- program or mission level properites
 
 -- ------------------------------------------------------------------------- --
 -- Common Infastructure                                                      --
@@ -367,10 +363,12 @@ insert into tt2k_seg_t (posix_0, tt2k_0, utc_0) values
 -- Make the base schema info queriable ------------------------------------- --
 
 create table version_t (
-	item varchar(32) not null primary key,
+	item varchar(32) not null,
 	applies varchar(32) default null,
 	version varchar(16) not null,
-	revdate timestamp without time zone not null
+	revdate timestamp without time zone not null,
+
+	unique(item,applies)
 );
 
 comment on table version_t is 
@@ -381,10 +379,10 @@ configurations';
 
 -- Update the schema version each time it changes so folks have an idea what is loaded
 insert into version_t (item,applies,version,revdate)
-	values ('dastelem',null,'0.5.0','2024-11-04');
+	values ('dasTelem',null,'0.5.0','2024-11-12');
 
 
-create table prop_t (
+create table mis_prop_t (
 	pname varchar(32) not null check(char_length(pname) > 0),
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
@@ -393,6 +391,6 @@ create table prop_t (
 	unique(pname)
 );
 
-comment on table prop_t is 
+comment on table mis_prop_t is 
 'Properties to attach to all streams for the mission '
 'project if the stream can transmit properties';

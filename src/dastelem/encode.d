@@ -541,10 +541,11 @@ public:
 		return false;
 	}
 
-	/++ encode the requested number of component sets to a packet buffer.  Always
-	 + write, even if you have to output fill. 
+	/++ encode one packets worth of data.
 	 +
-	 + Returns the number of non-fill items written to the output
+	 + A channel can provide, for example, 128 measurements.  But if our
+	 + variable shape is [1], then the output should only be one item at
+	 + a time.
 	 +/
 	int encode(StreamFmt SF, L1PKT)(ref L1PKT packet){
 

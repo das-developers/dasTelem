@@ -1,4 +1,4 @@
-/++ L0 to L1 & Quicklook Stream transformers
+/++ L0 to L1 & Quicklook stream transformers
  +
  + Stuctures in this module provide overall range functions and header
  + output.  See encode.d for packet data transformations.
@@ -682,7 +682,14 @@ private:
 		return bAny;
 	}
 
-	/++ Write 1-N packets into a buffer, proceed with header if first call +/
+	/++ Write packets, "shape" items at a time until the all encoders have
+	 + no more ready data.  
+	 +
+	 + There is no upper limit on the number of packets output, but *all* 
+	 + encoders must run out of data at the same time.
+	 +
+	 + proceed with header if first call 
+	 +/
 	public bool writePackets(ref Appender!(ubyte[]) buf){
 
 		// Check to see if any of my packet variables have data, if any of
@@ -707,7 +714,6 @@ private:
 			packet.clear();
 			packet.tag(TagType.Pd, _pktId);
 
-
 			bool bHasNonFillData = false;
 			foreach(ref var; _varEncoders){
 
@@ -719,26 +725,9 @@ private:
 					));
 				}
 
-				//                       TODO:
-				//
-				// Rank promotion not yet implemented can only write one item
-				// set at a time.  Rank promotion takes a dataset with the 
-				// the shape:
-				// 
-				//   [*]
-				// 
-				// and promotes it to:
-				// 
-				//   [*, N-Chan-Items]
-				// 
-				//  It is usually worth it for small packets with a big byte
-				//  field in the X-axis (say time) that is seperable into a
-				//  reference and an offest. 
-				// 
-				//  To add this feature, a _rankPromote() function would be 
-				//  needed and _mkHeader would have to be altered.
-				// 
-				//  For now, just output one channel item per packet 
+				// If rank reduction is enabled, the encoder may only output one
+				// item per packet and we'll have to go around again.
+				
 				if( (var.encode!SF(packet) > 0) && var.isData)
 					bHasNonFillData = true;
 			}
@@ -1460,7 +1449,7 @@ Encoding calEncode(
 	string sEnc;
 	short nSize;  //<-- This is too short for some string data outputs
 
-	// See quicklook.sql, cal_t.valtype for a list of acceptable values
+	// See quicklook.sql, cal_var_t.semantic for a list of acceptable values
 	switch(jvCal["semantic"].str){
 		case "bool": sEnc = "byte"; nSize = 1; break;
 

@@ -89,7 +89,7 @@ Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sMo
 	string _model = sModel.toLower();
 
 	QueryParams p;
-	p.sqlCommand = "select model,mid from model_t where instrument = $1 and model = $2";
+	p.sqlCommand = "select model,mid from inst_model_t where instrument = $1 and model = $2";
 	p.argsVariadic(_inst, _model);
 	immutable Answer mTbl = pConn.execParams(p);
 	if(mTbl.length == 0){
@@ -109,7 +109,7 @@ Tuple!(char[3], ubyte) checkModel(ref Connection pConn, string sInst, string sMo
 string[] setsByInst(ref Connection conn, string sInst)
 {
 	QueryParams p;
-	p.sqlCommand = "select distinct l0id, dataset from chan_t where instrument = $1 order by l0id;";
+	p.sqlCommand = "select distinct l0id, dataset from ds_var_chan_t where instrument = $1 order by l0id;";
 	p.argsVariadic(sInst.toUpper());
 
 	string[] pRet = conn.execParams(p).rangify().map!(row => row[1].as!string).array;
@@ -131,10 +131,10 @@ ushort[] lv1ToLv0ByInst(ref Connection conn, string sInst, string[] pStreams = [
 	}
 
 	if(pStreams.length == 0){
-		p.sqlCommand = "select distinct l0id from chan_t where instrument = $1;";	
+		p.sqlCommand = "select distinct l0id from ds_var_chan_t where instrument = $1;";	
 	}
 	else{
-		string sQuery = "select distinct l0id from chan_t where instrument = $1 "~
+		string sQuery = "select distinct l0id from ds_var_chan_t where instrument = $1 "~
 		                "and ( dataset ~~* ";
 		for(int i = 0; i < pStreams.length; ++i){
 			if(i > 0)
@@ -164,7 +164,7 @@ ushort[] lv1ToLv0ByInst(ref Connection conn, string sInst, string[] pStreams = [
 ushort[] lv0IdsByInst(ref Connection conn, string sInst)
 {
 	QueryParams p;
-	p.sqlCommand = "select l0id from packet_t where instrument = $1 order by l0id;";	
+	p.sqlCommand = "select l0id from pkt_type_t where instrument = $1 order by l0id;";	
 	
 	p.argsVariadic(sInst.toUpper());
 	immutable Answer aTbl = conn.execParams(p);
@@ -186,7 +186,7 @@ int listL0Ids(ref Connection pConn, string sInst){
 
 	stderr.write( format!("%s Packet IDs:\n")(sInst.toUpper()) );	
 
-	p.sqlCommand = "select 'x'||to_hex(l0id::int) as l0id,label from packet_t where instrument = $1;";
+	p.sqlCommand = "select 'x'||to_hex(l0id::int) as l0id,label from pkt_type_t where instrument = $1;";
 	p.argsVariadic(sInst.toUpper());
 
 	foreach(row; pConn.execParams(p).rangify()){
@@ -212,7 +212,7 @@ int listModels(ref Connection pConn, string sInst)
 	stderr.write(format!"%s Models:\n"(sInst.toUpper()));
 
 	p.sqlCommand = 
-		"select model, mid, label, info from model_t "~
+		"select model, mid, label, info from inst_model_t "~
 		"where instrument = $1 "~
 		"order by model";
 	p.argsVariadic(sInst.toUpper());
@@ -243,7 +243,7 @@ int listAssemblies(ref Connection pConn /* var name is nuts */)
 	p.sqlCommand = 
 		"select host, from_tt2k(ttbeg), from_tt2k(ttend), cdpu, ace, aci, "~
 		"efi, mag, msc, magic, notes "~
-		"from assembly_t order by ttbeg;";
+		"from asm_t order by ttbeg;";
 
 	immutable Answer aTbl = pConn.execParams(p);
 

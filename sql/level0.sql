@@ -184,8 +184,8 @@ begin
 		raise exception 'Packet ID 0x% not found in pkt_type_t', to_hex(nL0Id);
 	end if;
 
-	select mid into nModel from model_t where 
-		model_t.instrument = sInst and model_t.model = lower(sModel);
+	select mid into nModel from inst_model_t where 
+		inst_model_t.instrument = sInst and inst_model_t.model = lower(sModel);
 	if not found then
 		raise exception 'Model % is not defined for instrument % ', sModel, sInst;
 	end if;
@@ -217,8 +217,8 @@ begin
 		raise exception 'Packet ID 0x% not found in pkt_type_t', to_hex(nL0Id);
 	end if;
 
-	select model into sModel from model_t where
-		model_t.instrument = sInst and model_t.mid = nModel::smallint;
+	select model into sModel from inst_model_t where
+		inst_model_t.instrument = sInst and inst_model_t.mid = nModel::smallint;
 	if not found then
 		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
 	end if;
@@ -324,8 +324,8 @@ begin
 		raise exception 'Packet ID 0x% not found in pkt_type_t', to_hex(nL0Id);
 	end if;
 
-	select model into sModel from model_t where
-		model_t.instrument = sInst and model_t.mid = nModel::smallint;
+	select model into sModel from inst_model_t where
+		inst_model_t.instrument = sInst and inst_model_t.mid = nModel::smallint;
 	if not found then
 		raise exception 'Model ID % is not defined for instrument % ', sModel, sInst;
 	end if;

@@ -47,7 +47,7 @@ private JsonValue[] _getVersionProps(ref Connection pConn, string sInst)
 	foreach(mRow; pConn.execParams(p).rangify()){
 		string sItem = mRow["item"].as!string;
 
-		string sProp = format!(`{"name":"%sVersion", "value":"%s"}`)(sItem, mRow["version"].as!string);
+		string sProp = format!(`{"name":"%s_version", "value":"%s"}`)(sItem, mRow["version"].as!string);
 		JsonValue jvVerProp = parseJson(sProp);
 
 		DateTime dt = mRow["revdate"].as!DateTime;
@@ -65,7 +65,7 @@ private JsonValue _assemblyProps(ref Connection pConn, string sInst, string sMod
 	JsonValue jvRet = parseJson(`[]`);
 	QueryParams p; 
 	p.sqlCommand = "select pname,from_tt2k(ttbeg) as dtbeg, from_tt2k(ttend) as dtend ,pval "~
-	"from member_t join aprop_t using (assembly) "~
+	"from asm_member_t join asm_prop_t using (assembly) "~
 	"where instrument = $1 and model = $2 and ptype = 's' "~
 	"order by pname, ttbeg asc";
 
@@ -347,8 +347,8 @@ private string _recPlotScheme(string[] pAxes){
 /++ Returns a Level 0 to Level 1 or Quicklook packet codec configured using
  + database tables and provided filters.
  +
- + The following tables are required: dataset_t, param_t, var_t, chan_t for 
- + Level 1 output.  cal_t is required for quicklook output.
+ + The following tables are required: ds_t, ds_dim_t, ds_var_t, ds_var_chan_t
+ + for Level 1 output.  cal_t is required for quicklook output.
  +
  + Params:
  +    rPkts -   An input range suppling L0 packets.
@@ -373,22 +373,22 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	// The inputs can be overly specified. Filtering by L0 Pkt ID can automatically
 	// eliminate some datasets, and filtering by properies can eliminate 
 	// others.  Get the list of datasets left after all filters are applied
-	string sQuery = "select distinct chan_t.dataset, dataset_t.seq from chan_t"~
-	" left join dataset_t using (instrument, dataset)";
+	string sQuery = "select distinct ds_var_chan_t.dataset, ds_t.seq from ds_var_chan_t"~
+	" left join ds_t using (instrument, dataset)";
 
-	string[] pWhere = [format!"chan_t.instrument = '%s'"(sINST)];
+	string[] pWhere = [format!"ds_var_chan_t.instrument = '%s'"(sINST)];
 	if(pL0Id.length > 0) 
-		pWhere ~= format!"chan_t.l0id in (%s)"(
+		pWhere ~= format!"ds_var_chan_t.l0id in (%s)"(
 			pL0Id.map!(n => to!string(n)).join(", ")
 		);
 
 	// Here we only care about data params
 	if(pParams.length > 0)
-		pWhere ~= format!"chan_t.param in ('%s')"(pParams.join("', '"));
+		pWhere ~= format!"ds_var_chan_t.param in ('%s')"(pParams.join("', '"));
 	if(pSets.length > 0) 
-		pWhere ~= format!"chan_t.dataset in ('%s')"(pSets.join("', '"));
+		pWhere ~= format!"ds_var_chan_t.dataset in ('%s')"(pSets.join("', '"));
 
-	sQuery ~= format!" where %s order by dataset_t.seq;"(pWhere.join(" and "));
+	sQuery ~= format!" where %s order by ds_t.seq;"(pWhere.join(" and "));
 
 	string[] pDs;
 	debugf("Query: %s\n", sQuery);
@@ -416,15 +416,15 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	string[string][string] mReplace;
 	jvConf["timedProps"] = _assemblyProps(pConn, sINST, sModel);
 
-	_addProps(jvConf["properties"], "",      pConn, "prop_t");
-	_addProps(jvConf["properties"], "inst",  pConn, "iprop_t", ["instrument":sINST]);
-	_addProps(jvConf["properties"], "InstModel", pConn, "mprop_t", 
+	_addProps(jvConf["properties"], "",      pConn, "mis_prop_t");
+	_addProps(jvConf["properties"], "inst",  pConn, "inst_prop_t", ["instrument":sINST]);
+	_addProps(jvConf["properties"], "InstModel", pConn, "inst_model_prop_t", 
 		["instrument":sInst, "model":sModel]
 	);
 
 	// STAGE 1: Build all the datasets identified above
 	sQuery = format!(
-		"select instrument, dataset, l1id, qlid from dataset_t where "~
+		"select instrument, dataset, l1id, qlid from ds_t where "~
 		"instrument = '%s' and dataset in ('%s') order by seq;"
 	)(sINST, pDs.join("', '"));
 
@@ -437,7 +437,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		)(bCalib ? mDs["qlid"].as!string : mDs["l1id"].as!string, sDs));		
 		
 		// Add any properties for the dataset
-		_addProps(jvDs["properties"], "", pConn, "dprop_t", [
+		_addProps(jvDs["properties"], "", pConn, "ds_prop_t", [
 			"instrument":sINST, "dataset":sDs
 		]);
 
@@ -446,22 +446,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// general QL propertes
 		QueryParams p;
 
-		// TODO: 
-		//   Introduce vprop_t and put all the properties in there.  While you're
-		//   at it do the following table name changes:
-		//
-		//     dataset_t -> ds_t
-		//     dprop_t ->   ds_prop_t
-		//     param_t ->   dim_t
-		//     pprop_t ->   dim_prop_t
-		//     cprop_t ->   dim_cprop_t
-		//     vprop_t ->   var_prop_t
-		//                  var_cprop_t
-
 
 		if(!bCalib){
 			p.sqlCommand = "select dataset, param, pname, ptype, pval, punits from "~
-				"pprop_t where instrument = $1 and dataset = $2;";
+				"ds_dim_prop_t where instrument = $1 and dataset = $2;";
 			p.argsVariadic(sINST, sDs);
 		}
 		else{
@@ -469,13 +457,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			"select distinct on (dataset,param,pname)\n"~
 			"  dataset, param, pname, ptype, pval, punits\n"~
 			"from (\n"~
-			"    select 0 as grp_ord,dataset,param,pname,ptype,pval,punits from pprop_t\n"~
+			"    select 0 as grp_ord,dataset,param,pname,ptype,pval,punits from ds_dim_prop_t\n"~
 			"    where instrument = $1 and dataset = $2\n"~
 			"  union\n"~
-			"    select 1 as grp_ord,dataset,param,pname,ptype,pval,punits from cprop_t\n"~
+			"    select 1 as grp_ord,dataset,param,pname,ptype,pval,punits from cal_dim_prop_t\n"~
 			"    where instrument = $1 and dataset = $2 and model is null\n"~
 			"  union\n"~
-			"    select 2 as grp_ord,dataset,param,pname,ptype,pval,punits from cprop_t\n"~
+			"    select 2 as grp_ord,dataset,param,pname,ptype,pval,punits from cal_dim_prop_t\n"~
 			"    where instrument = $1 and dataset = $2 and model = $3\n"~
 			") as s\n"~
 			"order by dataset, param, pname, grp_ord desc;\n";
@@ -488,8 +476,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// Get all the params and variables for this dataset
 		sQuery = format!("select "~
 		"instrument,dataset,param,pdim,axis,use,coord,comps,cnames::text[] as cnames"~
-		",datasrc,valtype,vardata::text[] as vardata,units,shape,seq "~
-		"from param_t left join var_t using (instrument,dataset,param) "~
+		",datasrc,semantic,vardata::text[] as vardata,units,shape,seq "~
+		"from ds_dim_t left join ds_var_t using (instrument,dataset,param) "~
 		"where instrument = '%s' and dataset = '%s'")(sINST, sDs);
 		if(pParams.length > 0)
 			sQuery ~= format!" and (param in ('%s') or coord)"(pParams.join("', '"));
@@ -546,7 +534,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 
 			// Similar items for vectors or scalars
-			string sSemantic = mVarRow["valtype"].as!string;
+			string sSemantic = mVarRow["semantic"].as!string;
 			string sUnits   = mVarRow["units"].as!string;
 			sSemantic = (sUnits == "TT2000") ? "datetime" : sSemantic;
 			JsonValue jvVar = ["semantic": sSemantic, "units":mVarRow["units"].as!string];
@@ -685,13 +673,13 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	// STAGE 2: Defined and attach decoders for each L0 packet ID of interest
 	
 	sQuery = format!("select \n"~
-		"   instrument, dataset, param, coord, use, chan_t.l0id,\n"~
+		"   instrument, dataset, param, coord, use, ds_var_chan_t.l0id,\n"~
 		"   items, bytes, enc, isseq, start, bits, pad, padevery,\n"~ 
 		"   seqbeg::text[] as seqbeg, seqinc::text[] as seqinc, subcom,\n"~ 
 		"   subid, idstart, idbits, numids, idpad, idenc\n"~
 		"from \n"~
-		"   chan_t join param_t using (instrument, dataset, param)\n"~
-		"      left join subcom_t using (subcom, l0id)\n"~
+		"   ds_var_chan_t join ds_dim_t using (instrument, dataset, param)\n"~
+		"      left join pkt_subcom_t using (subcom, l0id)\n"~
 		"where\n"~
 		"   instrument = '%s' and dataset in ('%s')\n"
 	)(sINST, pDs.join("', '"));
@@ -700,11 +688,11 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		sQuery ~= format!"   and (param in ('%s') or coord)\n"(pParams.join("', '"));
 
 	if(pL0Id.length > 0)
-		sQuery ~= format!"   and chan_t.l0id in (%s)\n"(
+		sQuery ~= format!"   and ds_var_chan_t.l0id in (%s)\n"(
 			pL0Id.map!(n => format!"x'%03X'::int"(n)).join(", ")
 		);
 
-	sQuery ~= "order by\n   dataset, param, chan_t.l0id;";
+	sQuery ~= "order by\n   dataset, param, ds_var_chan_t.l0id;";
 	QueryParams qpGetChans;
 	qpGetChans.sqlCommand = sQuery;
 
@@ -780,8 +768,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	sQuery = format!(
 		"select model, dataset, param, use, physdim, caltype, frame, compsys, dirs,"~
 		"caldata::text[][] as caldata, array_length(dirs, 1) as ncomp, "~
-		"units, valtype, extsrc, extdate, refbody, bodyfixed, summary as fsummary "~
-		"from cal_t left join frame_t using(frame) where instrument = '%s'"
+		"units, semantic, extsrc, extdate, refbody, bodyfixed, summary as fsummary "~
+		"from cal_var_t left join cal_frame_t using(frame) where instrument = '%s'"
 	)(sINST);
 	if(sModel.length > 0)
 		sQuery ~= format!" and ((model is null) or (model = '%s'))"(sModel);
@@ -848,7 +836,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			(*pParam)["cals"] = parseJson(`{}`);
 
 		string sCalType = mCal["caltype"].as!string;
-		string sSemantic = mCal["valtype"].as!string;
+		string sSemantic = mCal["semantic"].as!string;
 		(*pParam)["cals"][sUse] = [
 			"units": mCal["units"].as!string, "semantic": sSemantic,  "calType": sCalType
 		];
@@ -973,7 +961,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				}
 				break;
 
-			case "idxpoly_t": // A twist on polynomials, where the coefficent set
+			case "multipoly_t": // A twist on polynomials, where the coefficent set
 			                  // is a function of data value index in the packet
 			   if(sSemantic != "real"){
 			   	enforce(false, format!(
@@ -981,7 +969,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			   	)(sSemantic));
 			   }
 			   
-			   enforce(false, "Handling calibration type idxpoly_t is not yet implemented");
+			   enforce(false, "Handling calibration type polyset_t is not yet implemented");
 			   break;
 
 			default:
@@ -1038,7 +1026,7 @@ JsonValue decompConfig(ref Connection pConn, const(ushort[]) pL0Id)
 	if(pL0Id.length == 0)
 		return JsonValue();
 
-	string sQuery = "select l0id, dcmp_iface, dcmp_plugin, dcmp_extra from packet_t "~
+	string sQuery = "select l0id, dcmp_iface, dcmp_plugin, dcmp_extra from pkt_type_t "~
 		"where compressed and l0id in ("~ pL0Id.map!(n => to!string(n)).join(", ") ~")";
 
 	QueryParams p;
@@ -1086,7 +1074,7 @@ JsonValue unsegConfig(ref Connection pConn, const(ushort[]) pL0Id)
 "select\n"~
 "   convention, base, l0id, segments, max_bytes\n"~
 "from\n"~
-"   packet_t left join conv_t using (convention)\n"~
+"   pkt_type_t left join pkt_base_t using (convention)\n"~
 "where\n"~
 "   segments = 0 or segments > 1 and l0id in (\n"~
 "      " ~ pL0Id.map!(n => to!string(n)).join(", ") ~ "\n"~
