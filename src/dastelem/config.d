@@ -52,7 +52,7 @@ private JsonValue[] _getVersionProps(ref Connection pConn, string sInst)
 
 		DateTime dt = mRow["revdate"].as!DateTime;
 		JsonValue jvDateProp = parseJson(format!(
-			`{"name":"%sRevDate", "type":"datetime", "value":"%s"}`
+			`{"name":"%s_revdate", "type":"datetime", "value":"%s"}`
 		)(sItem, dt.date.toISOExtString()));
 
 		pRet ~= [jvVerProp, jvDateProp];

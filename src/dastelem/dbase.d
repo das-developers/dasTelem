@@ -211,16 +211,19 @@ int listModels(ref Connection pConn, string sInst)
 
 	stderr.write(format!"%s Models:\n"(sInst.toUpper()));
 
+	// Could use a fancy crosstab for this, will just handle it the easy way
+
 	p.sqlCommand = 
-		"select model, mid, label, info from inst_model_t "~
+		"select model, mid, _comment from inst_model_t "~
 		"where instrument = $1 "~
 		"order by model";
 	p.argsVariadic(sInst.toUpper());
 	
 	foreach(row; pConn.execParams(p).rangify()){
-		stderr.write(format!("   %s_%s:  MID %02d  LABEL %s  INFO %s\n")(
-			sInst.toLower(), row[0].as!string, row[1].as!short, row[2].as!string,
-			row[3].as!string
+		string sInfo = row[2].isNull ? "" : row[2].as!string;
+
+		stderr.write(format!("   %s_%s:  MID %02d  LABEL %s\n")(
+			sInst.toLower(), row[0].as!string, row[1].as!short, sInfo
 		));
 		++nModels;
 	}
@@ -240,10 +243,13 @@ int listAssemblies(ref Connection pConn /* var name is nuts */)
 
 	stderr.write("Instrument models in named assemblies:\n");
 
-	p.sqlCommand = 
-		"select host, from_tt2k(ttbeg), from_tt2k(ttend), cdpu, ace, aci, "~
-		"efi, mag, msc, magic, notes "~
-		"from asm_t order by ttbeg;";
+	p.sqlCommand = "select
+  assembly,instrument,model,from_tt2k(ttbeg) as ttbeg,from_tt2k(ttend) as ttend,notes
+from
+  asm_member_t left join asm_t using(assembly)
+order by 
+  assembly,instrument,model";
+
 
 	immutable Answer aTbl = pConn.execParams(p);
 
@@ -252,40 +258,45 @@ int listAssemblies(ref Connection pConn /* var name is nuts */)
 		return 0;
 	}
 
-	enum sFmt = "%-8s  %11s  %12s  %5s  %5s  %5s  %5s  %5s  %5s  %5s  %s\n";
+	enum sFmt = "%-8s  %11s  %12s  %12s  %s\n";
 
 	stderr.writef(sFmt,
-		"Name", "Valid After", "Valid Before", "CDPU", "ACE", "ACI", "EFI",
-		"MAG", "MSC", "MAGIC", "Description"
+		"Assembly", "Member", "Attached", "Detached", "Description"
 	);
 	stderr.writef(sFmt,
-		"--------", "-----------", "------------", "-----", "-----", "-----", 
-		"-----", "-----", "-----", "-----", "------------------------------"
+		"--------", "-----------", "------------", "-------------",
+		"------------------------------"
 	);
+
+	string sLastAsm = "";
 
 	foreach(row; aTbl.rangify()){
-		string sBeg = "-";
-		string sEnd = "-";
+		string sAsm = row[0].as!string;
+		string sMember = format!"%s-%s"(
+			row[1].as!string.toLower(),row[2].as!string.toLower(),
+		);
+	
 		DateTime dt;
-		if(!row[1].isNull){
-			dt = row[1].as!DateTime;
+		string sBeg = "";
+		if(!row[3].isNull){
+			dt = row[3].as!DateTime;
 			sBeg = format!"%04d-%02d-%02d"(dt.year,dt.month,dt.day);
 		}
-		if(!row[2].isNull){
-			dt = row[2].as!DateTime;
+		string sEnd = "";
+		if(!row[4].isNull){
+			dt = row[4].as!DateTime;
 			sEnd = format!"%04d-%02d-%02d"(dt.year,dt.month,dt.day);
 		}
-		stderr.write(format!sFmt(
-			row[0].as!string, sBeg, sEnd,
-			row[3].isNull ? "-" : row[3].as!string,
-			row[4].isNull ? "-" : row[4].as!string,
-			row[5].isNull ? "-" : row[5].as!string,
-			row[6].isNull ? "-" : row[6].as!string,
-			row[7].isNull ? "-" : row[7].as!string,
-			row[8].isNull ? "-" : row[8].as!string,
-			row[9].isNull ? "-" : row[9].as!string,
-			row[10].isNull ? "-" : row[10].as!string,
-		));
+		string sDesc = row[5].isNull ? "(no description)" : row[5].as!string;
+		
+		if(sLastAsm == sAsm){
+			sAsm = "";
+			sDesc = "";
+		}
+		else{
+			sLastAsm = sAsm;
+		}
+		stderr.write(format!sFmt(sAsm, sMember, sBeg, sEnd, sDesc));
 	}
 
 	return 0;
