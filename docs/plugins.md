@@ -17,7 +17,7 @@ packet processing sequence:
 4. Level 0 channel data parsing to Level 1 variable data
 5. Level 1 variable data calibration to quicklook data
 
-The value entered in in `packet_t.dcmp_iface` for this interface is:
+The value entered in in `pkt_type_t.dcmp_iface` for this interface is:
 ```
   cc64-sp-ow-drt-v0.1
 ```

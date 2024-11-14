@@ -17,7 +17,8 @@ import das2.time:  DasTime;
 import das2.units: UNIT_TT2000;
 import das2.producer: getCmdOpts;
 
-import dastelem.dbase: Connection, QueryParams, addPassword, as, rangify;
+import dastelem.dbase: Connection, QueryParams, addPassword, as, rangify,
+                       listAssemblies;
 
 /* ************************************************************************ */
 
@@ -81,52 +82,34 @@ int main(string[] aArgs)
 	
 	QueryParams p;
 
+	fOut.write("\"[INSTRUMENTS]\"\r\n");
+	fOut.write("\"Instrument\",\"Notes\"\r\n");
+
+	p.sqlCommand = "select instrument, _comment from inst_t order by instrument";
+	foreach(row; conn.execParams(p).rangify()){
+		string sInst = row["instrument"].isNull ? "" : row["instrument"].as!string;
+		string sNote = row["_comment"].isNull ? "" : row["_comment"].as!string;
+		fOut.write(format!"\"%s\",\"%s\"\r\n"(sInst, sNote));
+	}
+
+	fOut.write("\r\n\r\n"); // table separator
+
 	fOut.write("\"[MODELS]\"\r\n");
 	fOut.write("\"Instrument\",\"ModelID\",\"ModelToken\",\"Name\",\"Description\"\r\n");
 
-	p.sqlCommand = "select 
-		instrument, mid, model, label, info 
-	from model_t order by
-		instrument, mid;";
+	p.sqlCommand = "select instrument, mid, model, _comment
+	from inst_model_t order by instrument, mid;";
 
 	foreach(r; conn.execParams(p).rangify()){
-		fOut.write(format!"\"%s\",\"%d\",\"%s\",\"%s\",\"%s\"\r\n"(
-			r[0].as!string, r[1].as!short, r[2].as!string, r[3].as!string,r[4].as!string
+		fOut.write(format!"\"%s\",\"%d\",\"%s\",\"%s\"\r\n"(
+			r["instrument"].as!string, r["mid"].as!short, r["model"].as!string, r["_comment"].as!string
 		));
 	}
 
 	fOut.write("\r\n\r\n"); // table separator
 
 	fOut.write("\"[ASSEMBLIES]\"\r\n");
-	fOut.write(format!(
-		"\"Assembly\",\"Begin\",\"End\",\"CDPU\",\"ACE\",\"ACI\",\"EFI\""~
-		",\"MAG\",\"MSC\",\"MAGIC\",\"Description\"\r\n"
-	)());
-
-	p.sqlCommand = "select
-		host, ttbeg, ttend, cdpu, ace, aci, efi, mag, msc, magic, notes
-	from assembly_t order by
-		ttbeg, host;
-	";
-	foreach(row; conn.execParams(p).rangify()){
-
-		fOut.write(format!(
-			"\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\","~
-			"\"%s\",\"%s\"\r\n"
-		)(
-			row[0].as!string, 
-			row[1].isNull ? "" : UNIT_TT2000.toTime(row[1].as!long).isoShort(),
-			row[2].isNull ? "" : UNIT_TT2000.toTime(row[2].as!long).isoShort(),
-			row[3].isNull ? "" : row[3].as!string, 
-			row[4].isNull ? "" : row[4].as!string,
-			row[5].isNull ? "" : row[5].as!string,
-			row[6].isNull ? "" : row[6].as!string,
-			row[7].isNull ? "" : row[7].as!string, 
-			row[8].isNull ? "" : row[8].as!string,
-			row[9].isNull ? "" : row[9].as!string,
-			row[10].isNull ? "" : row[10].as!string,
-		));
-	}
+	listAssemblies(conn);
 
 	fOut.close();
 

@@ -173,7 +173,7 @@ int main(string[] pArgs){
 	immutable long nEvenMinute = 9184000000L;  
 
 	// Construct the query over all Level 0 Packet IDs
-	string[] pCols; // The packet_t columns to select. 
+	string[] pCols; // The pkt_type_t columns to select. 
 	string   sColJoin = ", ";
 	string[] pSum;  // The sum column, 
 	string   sSumJoin = " + ";
@@ -185,7 +185,7 @@ int main(string[] pArgs){
 	string[] pInfo;
 
 	QueryParams p;
-	p.sqlCommand = "select l0id,label from packet_t where instrument = $1 order by l0id";
+	p.sqlCommand = "select l0id,label from pkt_type_t where instrument = $1 order by l0id";
 	p.argsVariadic(sInst);
 	immutable Answer mIds = pConn.execParams(p);
 	foreach(row; mIds.rangify()){
@@ -327,13 +327,13 @@ void _sendStreamHdr(
 	ref Connection pConn, string sInst, string sModel, long nBinNano
 ){
 	string[] aQueries = [
-		"select pname, ptype, pval, punits from prop_t order by pname;",
+		"select pname, ptype, pval, punits from mis_prop_t order by pname;",
 		format!(
-			"select pname, ptype, pval, punits from iprop_t where instrument = '%s'"~
+			"select pname, ptype, pval, punits from inst_prop_t where instrument = '%s'"~
 			" order by pname;"
 		)(sInst.toUpper()),
 		format!(
-			"select pname, ptype, pval, punits from mprop_t where instrument = '%s'"~
+			"select pname, ptype, pval, punits from inst_model_prop_t where instrument = '%s'"~
 			" and model = '%s' order by pname;"
 		)(sInst.toUpper(), sModel.toLower())
 	];

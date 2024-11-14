@@ -5,9 +5,9 @@
  * Compile with:
  *   gcc -g -Wall -fpic -shared -o null_ccsds_decomp.so null_ccsds_decomp.c 
  *
- * Then set it as you decompressor for a packet type in the packet_t table:
+ * Then set it as you decompressor for a packet type in the pkt_type_t table:
  *
- * update packet_t set dcmp_iface = 'cc64-sp-ow-drt-v0.1', dcmp_plugin = 'null_ccsds_decomp.so'
+ * update pkt_type_t set dcmp_iface = 'cc64-sp-ow-drt-v0.1', dcmp_plugin = 'null_ccsds_decomp.so'
  *   where l0id = YOUR_PKT_ID;
  *
  * And run it via:

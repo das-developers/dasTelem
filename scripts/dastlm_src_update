@@ -2058,6 +2058,13 @@ def main(argv):
 	)
 
 	opts = psr.parse_args()
+
+
+	pout('Currently undergoing replacement!\n'+\
+		'do not use this, run project specific source update instead'
+	)
+	return 14
+
 	opts.sServerUrl = opts.sHttpGet
 	opts.sSocketUrl = opts.sWsGet
 

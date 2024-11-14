@@ -474,7 +474,7 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	string[] pModels;
 	int nRet = 0;
 
-	p.sqlCommand = "select model from model_t where instrument = $1";
+	p.sqlCommand = "select model from inst_model_t where instrument = $1";
 	p.argsVariadic(sInst.toUpper());
 	
 	foreach(row; conn.execParams(p).rangify()){
@@ -491,9 +491,9 @@ int _listInstrumentInfo(string sInst, string sDbConn)
 	p.sqlCommand = "select "~
 	"distinct dataset, 'x'||to_hex(l0id::int) as l0id "~
 	"from "~
-	"packet_t join ( "~
-	  "chan_t join dataset_t using (dataset) "~
-	") using(l0id) where packet_t.instrument = $1 order by dataset;";
+	"pkt_type_t join ( "~
+	  "ds_var_chan_t join ds_t using (dataset) "~
+	") using(l0id) where pkt_type_t.instrument = $1 order by dataset;";
 
 	int i = 0;
 	string sLastDs = "";

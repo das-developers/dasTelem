@@ -222,7 +222,7 @@ int listModels(ref Connection pConn, string sInst)
 	foreach(row; pConn.execParams(p).rangify()){
 		string sInfo = row[2].isNull ? "" : row[2].as!string;
 
-		stderr.write(format!("   %s_%s:  MID %02d  LABEL %s\n")(
+		stderr.write(format!("   %s_%s:  MID %02d  NOTE %s\n")(
 			sInst.toLower(), row[0].as!string, row[1].as!short, sInfo
 		));
 		++nModels;

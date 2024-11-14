@@ -13,14 +13,14 @@
 For this program to be created the following tables will need to be considerd
 carefully and probably changed:
 
-  conv_t -   The packet convention, collects fields for a common header convention
-             that can be used to route and store packets without getting into the 
-             weeds.
+  pkt_base_t - The packet convention, collects fields for a common header convention
+               that can be used to route and store packets without getting into the 
+               weeds.
              
-  header_t - Common header fields, each of these has a named purpose and is not
-             typically part of instrument scence records (though it can affect them)
+  pkt_hdr_t -  Common header fields, each of these has a named purpose and is not
+               typically part of instrument scence records (though it can affect them)
   
-  packet_t - Provides a particular packet type following a convention
+  pkt_type_t - Provides a particular packet type following a convention
 
 /* Static ***************************************************************** */
 
@@ -106,7 +106,7 @@ int main(string[] aArgs)
 		"Assembly|A", "Denote the collection of hardware represented by the
 		packets using an assembly name.  Assemblies are tagged collections
 		of instrument hardware models and are stored in the tracers 
-		packet telemetry database in the assembly_t table.", &sAssem,
+		packet telemetry database in the asm_t table.", &sAssem,
 
 		"Models|M", "Denote the collection of hardware represented in the 
 		packets.  The format is a comma separated list of model names WITHOUT
