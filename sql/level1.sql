@@ -146,11 +146,11 @@ create table ds_dim_t (
 
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
-	param varchar(32) not null,  
+	param varchar(32),            -- trigger makes not null  
 	axis varchar(4) default null,   -- If a coordinate, put perferred plot axis here
 
-	pdim varchar(32) not null,
-	coord bool not null,         -- Set automatically by trigger
+	pdim varchar(32),             -- trigger makes not null
+	coord bool not null,          -- Set automatically by trigger
 	
 	defout bool not null default true,
 
@@ -186,8 +186,12 @@ begin
 
 	end if;
 	
-	if NEW.param is null then
+	if (NEW.param is null) and (NEW.pdim is not null) then
 		NEW.param = NEW.pdim;
+	elsif (NEW.pdim is null) and (NEW.param is not null) then
+		NEW.pdim = NEW.param;
+	elsif (NEW.pdim is null) and (NEW.param is null) then
+		raise exception 'At least one of pdim or param must not be null';
 	end if;
 	
 	return NEW;
@@ -195,7 +199,7 @@ end
 $do$ language plpgsql;
 
 create trigger trig_param before insert or update on ds_dim_t
-	for each row execute function trig_param();
+	for each row execute function trig_ds_dim();
 
 
 create table ds_dim_prop_t (
@@ -229,7 +233,7 @@ create table ds_var_t (
 	
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','col','pkt')),
 	semantic varchar(8) not null
-		check (semantic in ('bool','integer','real','string','datetime')),
+		check (semantic in ('blob','bool','integer','real','string','datetime')),
 
 	-- For sequence and val types, the data are just contained here
 	-- TODO: Fix the broken symmetry with ds_var_chan_t.seqbeg, ds_var_chan_t.seqinc!  
