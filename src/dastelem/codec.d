@@ -1600,10 +1600,18 @@ string _shape(ref JsonValue jvShape){
 	string sShape = " index=\"";
 
 	foreach(i; 0..pShape.length){
-		if(i > 0) sShape ~= ";";
-
-		sShape ~= (pShape[i] == VAR_ITEM_LEN) ? 
-			"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) );
+		if(i < 1){
+			if(pShape[0] > 1L)
+				throw new ProdException(StreamExc.Server, format!(
+					"Expected 0 or 1 shape of variable data in each packet, not %d"
+				)(pShape[0]));
+			sShape ~= (pShape[0] == 1) ? "*" : "-";
+		}
+		else{
+			sShape ~= ";";
+			sShape ~= (pShape[i] == VAR_ITEM_LEN) ? 
+				"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) );
+		}
 	}
 	sShape ~="\"";
 

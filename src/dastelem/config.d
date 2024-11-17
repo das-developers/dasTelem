@@ -70,6 +70,8 @@ private JsonValue _assemblyProps(ref Connection pConn, string sInst, string sMod
 	"order by pname, ttbeg asc";
 
 	p.argsVariadic(sInst, sModel);
+	debugf("With:  $1 = '%s' and $2 = '%s' ...", sInst, sModel);
+	debugf("Query: %s\n", p.sqlCommand);
 
 	foreach(mRow; pConn.execParams(p).rangify()){
 		string sProp = mRow["pname"].as!string;
@@ -451,6 +453,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			p.sqlCommand = "select dataset, param, pname, ptype, pval, punits from "~
 				"ds_dim_prop_t where instrument = $1 and dataset = $2;";
 			p.argsVariadic(sINST, sDs);
+			debugf("With:  $1 = '%s' and $2 = '%s' ...", sINST, sDs);
 		}
 		else{
 			p.sqlCommand = 
@@ -468,7 +471,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			") as s\n"~
 			"order by dataset, param, pname, grp_ord desc;\n";
 			p.argsVariadic(sINST, sDs, sModel);
+			debugf("With:  $1 = '%s' and $2 = '%s' and $3 = '%s'...", sINST, sDs, sModel);
 		}
+
+		debugf("Query: %s\n", p.sqlCommand);
 
 		immutable(Answer) mPProps = pConn.execParams(p);
 

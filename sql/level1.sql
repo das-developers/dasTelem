@@ -373,8 +373,8 @@ begin
 		raise exception 'Expected a coordinate parameter name, not %.', sAxis;
 	end if;
 
-	insert into ds_dim_t (instrument, dataset, param, pdim) 
-	values (sInst, sDs, 'time', 'time')
+	insert into ds_dim_t (instrument, dataset, param, pdim, axis) 
+	values (sInst, sDs, 'time', 'time', sAxis)
 	on conflict (instrument, dataset, param) do nothing;
 
 	insert into ds_dim_prop_t (instrument, dataset, param, pname, pval) 
