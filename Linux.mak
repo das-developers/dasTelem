@@ -52,7 +52,7 @@ $(BD)/%:scripts/%.d $(LIB_SRC_FILES)
 
 # Build using -c das2 (version(das2) in code)
 $(BD)/%2:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single -c das2 $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=all -c das2 $<
 	mv $(subst .d,2,$<) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
@@ -60,7 +60,7 @@ $(BD)/%2:scripts/%.d $(LIB_SRC_FILES)
 # ########################################################################## #
 # Explicit Rules
 
-.PHONY: test vars install test clean
+.PHONY: test vars install test clean build
 
 build: $(BD) $(BUILD_BINS)
 
