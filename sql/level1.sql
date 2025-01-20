@@ -317,7 +317,7 @@ in a dataset physical dimension';
 
 
 -- Temporary, drop old v0.4 function name
-drop function if exists coord_time(varchar(5), varchar(16), varchar(32));
+drop procedure if exists coord_time(varchar(5), varchar(16), varchar(32));
 
 create or replace procedure ds_time_single(
 	sInst varchar(5), sDs varchar(16), sAxis varchar(32), sCol varchar(16)
