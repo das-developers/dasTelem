@@ -573,9 +573,14 @@ private:
 				foreach(sUse; jvParam["vars"].object.byKey()){
 					string[] pPath = [_name, "data", sParam, sUse];
 
-					if(bCalib && ("cals" in jvParam) && (sUse in jvParam["cals"]))
-						_calCodecMaybe(jvParam["vars"][sUse], jvParam["cals"][sUse], pPath);
-					else
+					bool bTryCal = bCalib && ("cals" in jvParam) && (sUse in jvParam["cals"]);
+					if(bTryCal){
+						// Some things such as strings that can calibrate under das3 can't under das2
+						if(! _calCodecMaybe(jvParam["vars"][sUse], jvParam["cals"][sUse], pPath))
+							bTryCal = false;
+					}
+
+					if(!bTryCal)
 						_codecMaybe(jvParam["vars"][sUse], pPath, DATA);
 				}
 			}
@@ -600,18 +605,31 @@ private:
 
 	}
 */
-	private void _calCodecMaybe(
+
+
+	/* Returns true if a codec creation was handled, false otherwise.
+	   Some variables don't need a codec and so the function returns 
+	   true automatically for them.
+	*/
+	private bool _calCodecMaybe(
 		ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
 	){
 
 		if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0)) 
-			return;
+			return true;
 
 		// If I don't have a channel then I can't convert packet data
 		if(!("packet" in jvVar) || !("channels" in jvVar["packet"]))
-			return;
+			return true;
 
 		string sConfPath = pPath.join("/");
+
+		auto encoding = calEncode(jvVar, jvCal, pPath);
+
+		static if(SF == StreamFmt.v22){
+			if(encoding[0] == "utf8")
+				return false;
+		}
 
 		// Tell the var how it should encode itself.  This is stream output
 		// format dependent
@@ -625,6 +643,8 @@ private:
 		_varEncoders ~= [ 
 			VarEncoder(jvVar, DATA, sConfPath, tQLEnc[0], tQLEnc[1], calibrator) 
 		];
+
+		return true;
 	}
 
 	private void _codecMaybe(ref JsonValue jvVar, string[] pPath, bool bCoord)
@@ -1468,7 +1488,7 @@ Encoding calEncode(
 			version(BigEndian){    sEnc = "BEreal"; }
 			nSize = (uL1Len < 3) ? 4: 8;
 			break;
-		case "string": sEnc = "string"; nSize = VAR_ITEM_LEN; break;  // <-- varible length
+		case "string": sEnc = "utf8"; nSize = VAR_ITEM_LEN; break;  // <-- varible length
 
 		// Use preference for TT2K here.  Could go to solar sys barycenter
 		// ephemeris for planetary missions
