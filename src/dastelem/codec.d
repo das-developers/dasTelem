@@ -1509,7 +1509,6 @@ Encoding calEncode(
 // Given a channel encoding, decide what value encoding it should output
 Encoding valEncode(StreamFmt SF)(Encoding encode)
 {
-
 	static if(SF == StreamFmt.v22){
 		if(encode[0] == "utf8")
 			throw new ProdException(StreamExc.Server, "Das2 does not support string data");
@@ -1564,7 +1563,10 @@ string legacyUnits(string sUnits){
 	// TODO:  Work this in with standard calibration info!
 	// 
 	// Note: AP doesn't read tt2000 here, so if you detect those time units
-	//       and switch them, they will be auto converted
+	//       and switch them, they will be auto converted in VarEncoder.encode()
+	//
+	// This say AGAIN that encoders should produce var headers, not the
+	// other way around.
 	//
 	if(sUnits == "TT2000") return "us2000";
 	else return sUnits;

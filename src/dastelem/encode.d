@@ -11,7 +11,7 @@ import std.json:      JSONValue;
 import std.range:     chunks, takeExactly;
 import std.string:    representation;
 import std.system:    Endian, endian;
-import std.typecons:  Tuple;
+import std.typecons:  Tuple, tuple;
 
 alias rep = representation;
 
@@ -253,7 +253,6 @@ public:
 					"VarCodec does not know how to handle DB column %s"
 				)(sCol));
 			}
-			_bPassThru = true;
 			return;
 		}
 
@@ -312,27 +311,39 @@ public:
 	// it could have got something had the right sub-com ID been present.
 	bool readPkt(L0PKT)(ref L0PKT l0Pkt)
 	{
-		switch(_colSel){
-		case ColumnSel.TT2K:  
-			_colData[].write!(long, endian)(l0Pkt.ttScet(), 0); 
-			return true;
-		case ColumnSel.EPHEM:
-			throw new ProdException(StreamExc.Server, "SPICE J2000 Time base not yet supported");
-		default:
-			break;
-		}
+		Tuple!(EncodingType, short) srcEncoding;
+		int nId;
+
+		_curChan = -1;
 
 		try{
-			_curChan = -1;
-			int nId = l0Pkt.id();
+			switch(_colSel){
+
+			// Pull from TT2000 native endian integers
+			case ColumnSel.TT2K:
+				_colData[].write!(long, endian)(l0Pkt.ttScet(), 0); 
+				version(LittleEndian){	srcEncoding = tuple(EncodingType.LE_INT, cast(short) 8); }
+				else{                   srcEncoding = tuple(EncodingType.BE_INT, cast(short) 8);	}
+				break;
+
+			// Pull from ephemeris time (taken as solar system barycenter time)
+			case ColumnSel.EPHEM:
+				throw new ProdException(StreamExc.Server, "SPICE J2000 Time base not yet supported");
+
+			// Pull from a channel
+			default:
+				nId = l0Pkt.id();
 		
-			if(!(nId in _channels)) 
-				return false;
+				if(!(nId in _channels)) 
+					return false;
 
-			if(!_channels[nId].decode(l0Pkt))
-				return false;
+				if(!_channels[nId].decode(l0Pkt))
+					return false;
 
-			Tuple!(EncodingType, short) srcEncoding = _channels[nId].encoding();
+				srcEncoding = _channels[nId].encoding();
+				_curChan = nId;
+				break;
+			}
 
 			// If I don't have an encoding type, just adopt whatever the channel has
 			if(_encType == EncodingType.NONE){
@@ -347,8 +358,6 @@ public:
 				_srcLen  = srcEncoding[1];
 				_bPassThru = _passThrough(_srcType, _srcLen, _encType, _encLen);
 			}
-
-			_curChan = nId;
 		}
 		catch(Error ex){
 			throw new ProdException(StreamExc.Server, format!("In variable %s: %s")(
@@ -574,21 +583,20 @@ public:
 				continue;
 			}
 
-			//ulong uBeg = i*_srcLen*_comps;
-			//ulong uEnd = uBeg + _srcLen*_comps;
-
-			//item = _getItem(pSrc[uBeg .. uEnd], _comps, _srcType, _srcLen);
+			// Get a *typed* item from storage
 			Item item = _getItem(pSrc, _comps, _srcType, _srcLen);
 
 			// Calibrate the vector here if desired...
+
 			// Converting to a different time standard for das2 is a hard-coded calibration
 			static if(SF == StreamFmt.v22){
 				if(_units == "TT2000"){
+					// type change likely occurs here
 					item = UNIT_US2000.convert(item.as!double(0), UNIT_TT2000);
 				}
 			}
 
-			// Possible Calibration of the item
+			// Flexible calibrations (not hard coded)
 			EncodingType outType = _encType;
 			short outLen = _encLen;
 			if(!_calibrator.identity){
