@@ -6,7 +6,7 @@
 
 module dastelem.codec;
 
-import std.algorithm: canFind, map, sum;
+import std.algorithm: canFind, filter, map, sum;
 import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
@@ -75,6 +75,25 @@ private ptrdiff_t _getPropIndex(Property[] pProps, string sName)
 			return i;
 	
 	return -1;
+}
+
+
+bool _hasProp(ref JsonValue jvProperties, string sProp){
+	foreach(ref JsonValue jvProp; jvProperties.array){
+		if(sProp == jvProp["name"].str)
+			return true;
+	}
+	return false;
+}
+
+ref JsonValue _getProp(ref JsonValue jvProperties, string sProp){
+	foreach(ref JsonValue jvProp; jvProperties.array){
+		if(sProp == jvProp["name"].str)
+			return jvProp;
+	}
+	throw new ProdException(StreamExc.Server, format!
+		("No property named '%s' in properties array")(sProp)
+	);
 }
 
 // sName = name of the property, for error reports
@@ -861,22 +880,32 @@ static if(SF == StreamFmt.v30){
 		//       center variable (i.e. a cal on the outer join.)
 
 		// Write the properties
+		Property propFill;
+
 		if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
 			Property[] pProps = jvParam["properties"].array.map!(jv => Property(jv)).array;
 			_valSubstitute(pProps, pSubst);
+
+			// Pull out the fill property if we have one, it goes inline for das3
+			if(_hasProp(jvParam["properties"], "fill")){
+				propFill = Property(_getProp(jvParam["properties"], "fill"));
+				pProps = pProps.filter!(p => p.name != "fill").array;
+			}
 
 			// Use less space if only one property
 			if(jvParam["properties"].array.length == 1){
 				packet.writef!"    <properties>%s</properties>\n"(pProps[0].toXmlStr!(StreamFmt.v30));
 			}
 			else{
-				packet.write("    <properties>\n      ".rep);
-				packet.write( 
-					pProps
-						.map!(p => p.toXmlStr!(StreamFmt.v30))
-						.join("\n      ").rep
-				);
-				packet.write("\n    </properties>\n".rep);
+				if(pProps.length > 0){
+					packet.write("    <properties>\n      ".rep);
+					packet.write( 
+						pProps
+							.map!(p => p.toXmlStr!(StreamFmt.v30))
+							.join("\n      ").rep
+					);
+					packet.write("\n    </properties>\n".rep);
+				}
 			}
 		}
 
@@ -1023,9 +1052,16 @@ static if(SF == StreamFmt.v30){
 					encoding = valEncode!(StreamFmt.v30)( chanEncode(jvVar, pPath ~ [sUse]) );
 				}
 
-				string sFill = format!"fill=\"%s\""(fillValue!(StreamFmt.v30)(
-					jvVar, encoding[0], encoding[1]
-				));
+				string sFill;
+
+				if(propFill.name.length){
+					sFill = format!"fill=\"%s\""(propFill.value);
+				}
+				else{
+					sFill = format!"fill=\"%s\""(fillValue!(StreamFmt.v30)(
+						jvVar, encoding[0], encoding[1]
+					));
+				}
 			
 				string sEnc = encoding[0];
 				// We're going to stream everything as little endian to make it easier on
@@ -1238,13 +1274,20 @@ else{
 
 				string sUnits = bHaveCal ? jvCal["units"].str : jvCent["units"].str;
 
-				// Slide in our automatically determined fill values, these are always
-				// doubles for das2
-				jvParam["properties"].array ~= [
-					parseJson(format!`{"name":"fill","value":"%s","type":"real"})`(
-						fillValue!(StreamFmt.v22)(jvCent, encCent[0], encCent[1])
-					))
-				];
+				// If the properties array doesn't already have a fill value, slide
+				// in our automatically determined fill values, these are always doubles
+				// for das2
+				if(!_hasProp(jvParam["properties"], "fill")){
+					jvParam["properties"].array ~= [
+						parseJson(format!`{"name":"fill","value":"%s","type":"real"})`(
+							fillValue!(StreamFmt.v22)(jvCent, encCent[0], encCent[1])
+						))
+					];
+				}
+				else{
+					// Make sure all fill values in das2 streams are reals
+					_getProp(jvParam["properties"], "fill").object["type"] = "real";
+				}
 
 				// We're a yscan, it's the only table type
 				int nDims = pShape.map!(a => a != 0 ? 1 : 0).sum;
