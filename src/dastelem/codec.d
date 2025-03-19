@@ -6,12 +6,14 @@
 
 module dastelem.codec;
 
+import core.stdc.stdlib: exit;  /* for debugging can remove */
+
 import std.algorithm: canFind, filter, map, sum;
 import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
 import std.exception: enforce;
-import std.json:      JSONType, JSONValue, parseJSON;
+import std.json:      JSONType, JSONValue, parseJSON, toJSON;
 import std.range:     chunks, ElementType, isInputRange;
 import std.stdio:     stderr;
 import std.string:    indexOf, join, representation, split, startsWith, toUpper;
@@ -36,6 +38,7 @@ private alias rep = representation;  // Just a style thing
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON;
 alias JsonType  = JSONType;
+alias toJson = toJSON;
 
 // Create a property and substitute in any needed parameters 
 // The substitution strings look like this:
@@ -549,10 +552,14 @@ private:
 		_pktId = to!ushort(jvDs["pktId"].str);
 		_calib = bCalib;
 
-		// For das3 this means waveform vectors can use offset + reference
-		// times.  For das2 only single channel waveforms can use offset + reference
-		
-		/* _refAndOffset0 = _canRefAndOffset0(jvDs); */
+		// Das2 streams don't understand vectors. If vectors are found try to 
+		// mutate the config to unroll them.  A reference + offset calculator
+		// will need to be triggered on data packet creation.
+		static if(SF == StreamFmt.v22){
+			_expandVecDims(jvDs);
+			//stderr.write(toJson(jvDs));
+			//exit(117);
+		}
 
 		_mkHeader(jvDs, pSubst, bCalib);
 
@@ -611,20 +618,106 @@ private:
 	 +/
 	public string header(){return cast(string)_pHeader;}
 
+	/* Expand vector dims.  Since das2 doesn't understand vectors we have
+	   to take any dims that contain a vector variables and expand that into
+	   one dim per vector.  If something is a vector, but only one component
+	   is specificed, this can be skipped. */
 
-	// Find out if we can send less data in each packet using references and offsets.
-	// For this to work:
-	//
-	//  1. One of the coordinates must be a sequence
-	//
-	//
+	static if(SF == StreamFmt.v22){
 
-/*	private bool _canRefAndOffset0(ref JsonValue jvDs)
-	{
+		// This function adds new dimensions... it does *NOT* remove the old ones.
+		private void _addCompDims(ref JsonValue jvDs, string sDim, string sRole)
+		{
+			// I'd prefer to not decorate the component names but just use them directly.
+			JsonValue jvVarIn = jvDs["data"][sDim]["vars"][sRole];
 
+			JsonValue jvOldRole = jvDs["data"][sDim]["vars"][sRole];
+			
+			foreach(u, ref jvComp; jvDs["data"][sDim]["vars"][sRole]["components"].array){
+
+				string sComp = jvComp["name"].str;
+
+				// do a deep copy and del the components 
+				// Note the copy constructor is shallow only
+				JsonValue jvNewDim = parseJson(toJson(jvDs["data"][sDim])); 
+				jvNewDim["vars"][sRole].object.remove("components");
+				jvNewDim["vars"][sRole]["varType"] = "scalar";
+
+				// Remove binary location data to other components in channels
+				if("packet" in jvNewDim["vars"][sRole]){
+
+					foreach(ref jvChan; jvNewDim["vars"][sRole]["packet"]["channels"].object.byValue){
+						foreach(sLoc; ["start", "pad", "padevery"]){
+							if(sLoc in jvChan) 
+								jvChan[sLoc] = JsonValue( [ jvChan[sLoc][u].integer ] );
+						}
+					}
+				}
+
+				// Update key properties by adding ", comp_name"
+				if("properties" in jvNewDim){
+					foreach(ref jvProp; jvNewDim["properties"].array){
+						if(["label","title"].canFind(jvProp["name"].str))
+							jvProp["value"] = jvProp["value"].str ~ ", " ~ sComp;
+					}
+				}
+
+				string sNewDim = sComp;
+				if(sNewDim in jvDs["data"]) sNewDim = sDim ~ "_" ~ sNewDim;
+
+				jvDs["data"][sNewDim ] = jvNewDim;
+				jvDs["order"].array ~= [JsonValue(sNewDim)];
+			}
+		}
+
+		private void _expandVecDims(ref JsonValue jvDs){
+	
+			// Check to see if any of the coordinates have vector data in more then
+			// one component.  In some limited cases we may be able to support that
+			// in das2, but usually not.
+			foreach(sDim; jvDs["coords"].object.byKey()){
+				foreach(sRole; jvDs["coords"][sDim]["vars"].object.byKey()){
+					JsonValue jvVar = jvDs["coords"][sDim]["vars"][sRole];
+					if(("components" in jvVar)&&(jvVar["components"].array.length > 0)){
+						throw new ProdException(StreamExc.Server, format!(
+							"%s:%s - Vectors coordinates with more then one component can "~
+							"not be emitted into das2 streams.  Use das3 instead."
+						)(sDim, sRole));
+					}
+				}
+			}
+	
+			// Go through each physdim in data and split it if it contains more
+			// than one component.
+			string[] pRemove;
+			foreach(sDim; jvDs["data"].object.byKey()){
+				ulong uRoles = jvDs["data"].object.length;
+	
+				foreach(sRole; jvDs["data"][sDim]["vars"].object.byKey()){
+					JsonValue jvVar = jvDs["data"][sDim]["vars"][sRole];
+					if(("components" in jvVar)&&(jvVar["components"].array.length > 0)){
+						if(uRoles > 1){
+							throw new ProdException(StreamExc.Server, format!(
+								"PhysDim '%s' has more then one variable role.  Spliting a single "~
+								"dim with vectors into multiple scalar dims with more then one role "~
+								"is not yet supported. Use das3 instead."
+							)(sDim));
+						}
+					}
+	
+					// Look's like we can split it
+					_addCompDims(jvDs, sDim, sRole);
+					pRemove ~= [sDim];
+				}
+			}
+
+			// Remove the old dims, and references to them in order
+			foreach(sRm; pRemove){
+				jvDs["data"].object.remove(sRm);
+				jvDs["order"].array = jvDs["order"].array.filter!( s => s.str != sRm).array;
+			}
+		}
 	}
-*/
-
 
 	/* Returns true if a codec creation was handled, false otherwise.
 	   Some variables don't need a codec and so the function returns 
@@ -703,8 +796,8 @@ private:
 	/++ Read from set of segmented level0 packets +/
 	public bool readPkts(L0PKT[] segSet)
 	{
-		
-		throw new Exception("Extracting data from segmented packet sets is not yet implemented");
+		// There is an upstream de-segmentor that can handle these, no need to do it here.
+		throw new Exception("Extracting data from segmented packet sets is not supported here.");
 	}
 
 	/++ Read from a single level 0 packet +/
@@ -747,7 +840,7 @@ private:
 		PktBuf!(USE_HEAP, SF) packet;
 		int nPktsWritten = 0;
 
-		int nReady = to!int(_varEncoders[0].readyPackets());
+		int nReady = to!int(_varEncoders[$-1].readyPackets());
 		while(nReady > 0){
 	
 			packet.clear();
@@ -1232,7 +1325,9 @@ else{
 
 		// If the data has a shape of [-1], it goes in Y (unless we have Y center coords,
 		// that are also shape [-1] then it goes in Z).  
-		// If it has a shape of [0, fixed] it goes in y scan.
+		// If it has a shape of [0, fixed] it goes in y scan, unless it's a vector.
+		//
+		//   All vectors get broken down into
 		if("data" in jvDs){
 
 			// Have to output these according to the Dataset ordering parameter

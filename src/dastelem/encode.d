@@ -555,6 +555,8 @@ public:
 	 + A channel can provide, for example, 128 measurements.  But if our
 	 + variable shape is [1], then the output should only be one item at
 	 + a time.
+	 +
+	 + Return the number of non-fill values
 	 +/
 	int encode(StreamFmt SF, L1PKT)(ref L1PKT packet){
 
@@ -572,9 +574,11 @@ public:
 					packet.write(_fill);
 					continue;
 				}
+				++nValid;
 			}
 			else{
 				pSrc = _colData;
+				++nValid;
 			}
 
 			if(_bPassThru){

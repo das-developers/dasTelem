@@ -331,9 +331,15 @@ int main(string[] argv){
 		
 		string sDataLevel = "Level 1";
 		if(bQuicklook) sDataLevel = "QuickLook";
-		sTitle = format!"%s %s - %s %s"(
-			sInst.toUpper(), sModel.toUpper(), sDataLevel, sSuffix
-		);
+
+		if(sSets.length > 0)
+			sTitle = format!"%s %s %s - %s %s"(
+				sInst.toUpper(), sModel.toUpper(), sSets, sDataLevel, sSuffix
+			);
+		else
+			sTitle = format!"%s %s - %s %s"(
+				sInst.toUpper(), sModel.toUpper(), sDataLevel, sSuffix
+			);
 	}
 	catch(ConvException ex){
 		writeStreamHeader!DASVER();
