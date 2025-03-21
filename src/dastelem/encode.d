@@ -158,6 +158,83 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 enum ColumnSel {NONE=0, TT2K, EPHEM}; // column select, if in use
 
+/++ A sequence decoder
+  May be used similar to a ChanDecoder, but produces items as a sequence.
+  that means readyItems() always return -1 to indicate an infinite number
+  of ready items.
++/
+
+package struct ColDecoder
+{
+	bool valid = false;
+	ColumnSel _colSel;
+
+	long _index;
+
+	Item _reference;   // are many more db columns then just time.
+	Item _minval;
+	Item _interval;
+
+	ubyte[8] _colData;
+
+	this(ref JsonValue jvCol){
+		string sCol = jvCol["name"].str;
+		switch(sCol){
+		case "tt2k": 
+			_colSel = ColumnSel.TT2K;
+			_reference = 0L; // set on each call to decode
+			_minval = ("seqmin" in jvCol) ? jvCol["seqmin"].jval!long : 0L;
+			_interval = ("seqinc" in jvCol) ? jvCol["seqinc"].jval!long : 0L;
+			break;
+		case "ephem":
+			_colSel = ColumnSel.EPHEM; 
+			_reference = 0.0; // set on each call to decode
+			_minval = ("seqmin" in jvCol) ? jvCol["seqmin"].jval!double : 0.0;
+			_interval = ("seqinc" in jvCol) ? jvCol["seqinc"].jval!double : 0L;
+			break;
+		default:
+			throw new ProdException(StreamExc.Server, format!(
+				"ColDecoder does not know how to handle DB column %s"
+			)(sCol));
+		}
+		valid = true; // distinguish this from un-initialized version
+	}
+
+	bool decode(L0PKT)(ref L0PKT pkt){
+		// Pull from TT2000 native endian integers
+		switch(_colSel){
+		case ColumnSel.TT2K:{
+			long tt2k = pkt.ttScet();  // Force the type check
+			_reference = tt2k;
+			}
+			break;
+		default:
+			throw new ProdException(StreamExc.Server, "DB column type not supported");
+		}
+
+		_index = 0;
+		return true;
+	}
+
+	Tuple!(EncodingType, short) encoding(){ 
+		return tuple(_reference.encoding(), to!short(_reference.sizeEach));
+	}
+
+	int readyItems(){return -1;} // Always more items
+
+	ubyte[] nextItemBytes(){
+		Item _out = _reference + _minval + _interval * Item(_index);
+
+		size_t uBytes = _out.write!endian(_colData[]);
+		++_index;
+
+		return _colData[0..uBytes];
+	}
+}
+
+
+/* ************************************************************************* */
+
 /++ A codec for a set of channels that all feed into the same variable
  +
  + This structure is *not* repsponible for a header, it only cares about
@@ -173,11 +250,8 @@ private:
 	ChanDecoder[int] _channels; // Will be zero for columns
 	int _curChan;
 	string _units;
-	ColumnSel _colSel = ColumnSel.NONE;
-
-	// Flat array for extracted DB column data (akay L0PKT returns) normally
-	// data are held in ChanDecoder._data, but column data have no decoder.
-	ubyte[8] _colData;
+	// ColumnSel _colSel = ColumnSel.NONE;
+	ColDecoder _colDecoder;
 
 	int _comps;             // number of components in each item
 	EncodingType _encType;  // The output encoding of each item
@@ -238,21 +312,15 @@ public:
 			}
 		}
 
-		// Per-packet data can come from a channel (the most common) or a db column
-		// db columns are easy, they just pass through
+		// Per-packet data can come from a channel (the most common), a db column
+		// or a sequence.  
+		// Db columns are easy, they just pass through
+		// Sequences are almost as easy, they increment and pass through
+		// Binary channel data requires a decoder.
 
 		// TODO: Make column appear in components as well if ever needed
-		_colSel = ColumnSel.NONE;
 		if("column" in jvVar){
-			string sCol = jvVar["column"]["name"].str;
-			switch(sCol){
-			case "tt2k": _colSel = ColumnSel.TT2K; break;
-			case "ephem": _colSel = ColumnSel.EPHEM; break;
-			default:
-				throw new ProdException(StreamExc.Server, format!(
-					"VarCodec does not know how to handle DB column %s"
-				)(sCol));
-			}
+			_colDecoder = ColDecoder(jvVar["column"]);
 			return;
 		}
 
@@ -288,11 +356,11 @@ public:
 
 	/++ Get the current number full or partial packets I'm ready to write to.
 	 + 
-	 + Not a single var encoder only writes it's section of the packet. 
+	 + Note: A single var encoder only writes it's section of the packet. 
 	 +/
 	int readyPackets(){
-		if(_colSel != ColumnSel.NONE) 
-			return 1;
+		if(_colDecoder.valid)
+			return _colDecoder.readyItems();
 
 		// The number of items to output per packet is based off of my shape.
 		if(_curChan < 0) return 0;
@@ -317,21 +385,11 @@ public:
 		_curChan = -1;
 
 		try{
-			switch(_colSel){
-
-			// Pull from TT2000 native endian integers
-			case ColumnSel.TT2K:
-				_colData[].write!(long, endian)(l0Pkt.ttScet(), 0); 
-				version(LittleEndian){	srcEncoding = tuple(EncodingType.LE_INT, cast(short) 8); }
-				else{                   srcEncoding = tuple(EncodingType.BE_INT, cast(short) 8);	}
-				break;
-
-			// Pull from ephemeris time (taken as solar system barycenter time)
-			case ColumnSel.EPHEM:
-				throw new ProdException(StreamExc.Server, "SPICE J2000 Time base not yet supported");
-
-			// Pull from a channel
-			default:
+			if(_colDecoder.valid){   // Pull from the column decoder...
+				_colDecoder.decode(l0Pkt);
+				srcEncoding = _colDecoder.encoding();
+			}
+			else{                    // ...or more likely, pull from a chan decoder.
 				nId = l0Pkt.id();
 		
 				if(!(nId in _channels)) 
@@ -342,7 +400,6 @@ public:
 
 				srcEncoding = _channels[nId].encoding();
 				_curChan = nId;
-				break;
 			}
 
 			// If I don't have an encoding type, just adopt whatever the channel has
@@ -567,17 +624,15 @@ public:
 		for(ulong i = 0; i < _itemsPerPkt; ++i){
 	
 			// Skip all conversions if there's no need to translate the bytes
-			if(_colSel == ColumnSel.NONE){
-				if((_curChan < 0)||
-					((pSrc = _channels[_curChan].nextItemBytes()).length == 0))
-				{  
-					packet.write(_fill);
-					continue;
-				}
+			if(_colDecoder.valid){
+				pSrc = _colDecoder.nextItemBytes();
 				++nValid;
 			}
 			else{
-				pSrc = _colData;
+				if((_curChan < 0)||((pSrc = _channels[_curChan].nextItemBytes()).length == 0)){  
+					packet.write(_fill);
+					continue;
+				}
 				++nValid;
 			}
 

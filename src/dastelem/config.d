@@ -587,8 +587,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				];
 				switch(sSemantic){
 				case "integer":
-					jvVar["sequence"] = ["minval":to!long(pStr[0]), "interval":to!long(pStr[1])
-					];
+					jvVar["sequence"] = ["minval":to!long(pStr[0]), "interval":to!long(pStr[1])];
 					break;
 				case "real":
 					jvVar["sequence"] = ["minval":to!double(pStr[0]), "interval":to!double(pStr[1])];
@@ -681,7 +680,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	sQuery = format!("select \n"~
 		"   instrument, dataset, param, coord, use, ds_var_chan_t.l0id,\n"~
 		"   items, bytes, enc, isseq, start, bits, pad, padevery,\n"~ 
-		"   seqbeg::text[] as seqbeg, seqinc::text[] as seqinc, subcom,\n"~ 
+		"   seqref, seqdata::text[] as seqdata, subcom,\n"~ 
 		"   subid, idstart, idbits, numids, idpad, idenc\n"~
 		"from \n"~
 		"   ds_var_chan_t join ds_dim_t using (instrument, dataset, param)\n"~
@@ -714,10 +713,17 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		));
 
 		// Handle sequence channels
+		// TODO: Update DB so that vectors can be a sequence.  decode.d can handle
+		//       this but as of right now (2025-03-19) the SQL DB cannot.
 		if(mChan["isseq"].as!bool){
-			jvChan["seqbeg"] = mChan["seqbeg"].as!(string[]);
-			if(!mChan["seqinc"].isNull())
-				jvChan["seqinc"] = mChan["seqinc"].as!(string[]);
+			if(mChan["seqref"].isNull) jvChan["seqref"] = null;
+			else jvChan["seqref"] = [ mChan["seqref"].as!(string) ];  // <-- fake comp vector
+
+			if(!mChan["seqdata"].isNull()){
+				string[] pTmp = mChan["seqdata"].as!(string[]);
+				if(pTmp.length > 0) jvChan["seqmin"] = [pTmp[0]];   // <-- fake comp vector
+				if(pTmp.length > 1) jvChan["seqinc"] = [pTmp[1]];   // <-- fake comp vector
+			}
 		}
 		else{
 			// Will at least be a commutated channel, may be a subcom channel

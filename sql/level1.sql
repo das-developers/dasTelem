@@ -235,11 +235,9 @@ create table ds_var_t (
 	semantic varchar(8) not null
 		check (semantic in ('blob','bool','integer','real','string','datetime')),
 
-	-- For sequence and val types, the data are just contained here
-	-- TODO: Fix the broken symmetry with ds_var_chan_t.seqbeg, ds_var_chan_t.seqinc!  
-	--       Those allow for one entry per component!  This only has a 
-	--       single entry for all components.
-	vardata text[] default null,
+	-- For sequence and val types, with no reference to a packet at all
+	-- the data are just contained here
+	vardata text[] default null,  -- can be use same as seqdata in ds_var_chan_t
 
 	units varchar(32) not null default '',
 	-- Define the shape of a variable per packet.  Thus if only one 
@@ -427,9 +425,9 @@ begin
 	-- The only part that must be unique is the channel insert.
 --	nPktId = xPktId::int;
 --	insert into ds_var_chan_t (
---		l0id, instrument, dataset, param, items, isseq, seqbeg, seqinc, bytes, enc
+--		l0id, instrument, dataset, param, items, isseq, seqref, seqdata, bytes, enc
 --	) values (
---		nPktId, sInst, sDs, 'time', nItems, true, array['0'], array[sIncrement], 8, 'LEint'
+--		nPktId, sInst, sDs, 'time', nItems, true, null, array['0', sIncrement], 8, 'LEint'
 --	);
 
 end
@@ -605,10 +603,10 @@ create table ds_var_chan_t (
 	                -- value, 2 = after every 2 and so on.
 
    -- Providing a sequence
-   seqbeg text[], -- Special values:
-                  --    'extract' - use start & bits to get beg value
-                  --    'pkttime' - use CCSDS packet time for beg value
-   seqinc text[], -- Must be of interval units of type
+   seqref text, -- Special values:
+                --    'extract' - use start & bits to get beg value
+                --    'pkttime' - use CCSDS packet time for beg value
+   seqdata text[], -- must be begin and interval offest is interval units of type
 	
 	unique(l0id,instrument,dataset,param,use),
 
@@ -682,18 +680,20 @@ Note that this requires that pkt_subcom_t.numids > 1 as
 sub-regions will not be re-combined across outer 
 CCSDS packets.';
 
-comment on column ds_var_chan_t.seqbeg is
-'For sequence channels, this is the initial value
-of the sequence for item 0. There are two special
-values "extract" and "pkttime". "extract" - find
-the begin value using the start & bits fields.
-"pkttime" - the start values is the overall 
+comment on column ds_var_chan_t.seqref is
+'For sequence channels, this is the reference value
+source for the sequence.  To generate the sequence
+ref + min + interval*i are added together.  If 
+seqref is null, it is taken to be 0. There are two
+special values "extract" and "pkttime". "extract" 
+- find the begin value using the start & bits 
+fields. "pkttime" - the start values is the overall 
 packet time.';
 
-comment on column ds_var_chan_t.seqinc is
-'For sequence channels, this is the amount the
-sequence increments for each item from the 
-channel';
+comment on column ds_var_chan_t.seqdata is
+'For sequence channels, this is a pair of values giving
+the constant difference from the reference value and
+the slope to multiply by the number of values emitted.';
 
 
 -- Check packet id, instrument consistency for extraction table

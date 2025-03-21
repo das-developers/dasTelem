@@ -24,6 +24,8 @@ import das2.producer: Frame, PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHeader, ProdException, StreamExc;
 import das2.time:     DasTime;
 
+import das2.units:    Units;
+
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
 import dastelem.dtypes: jval, Encoding;
@@ -552,11 +554,17 @@ private:
 		_pktId = to!ushort(jvDs["pktId"].str);
 		_calib = bCalib;
 
-		// Das2 streams don't understand vectors. If vectors are found try to 
-		// mutate the config to unroll them.  A reference + offset calculator
-		// will need to be triggered on data packet creation.
 		static if(SF == StreamFmt.v22){
+			// Das2 streams don't understand vectors. If data dims are found 
+			// with vector vars, split into N dims, 1 for each component.
 			_expandVecDims(jvDs);
+
+			// Though it is legal in das2, Autoplot can't handle more than 
+			// 1 data dims with shape j > 1 where (i,j) are the the variable
+			// shape indicies.  Change the output shape of the channels
+			// if more then one has j > 1.
+			_flattenVars(jvDs);
+
 			//stderr.write(toJson(jvDs));
 			//exit(117);
 		}
@@ -622,7 +630,6 @@ private:
 	   to take any dims that contain a vector variables and expand that into
 	   one dim per vector.  If something is a vector, but only one component
 	   is specificed, this can be skipped. */
-
 	static if(SF == StreamFmt.v22){
 
 		// This function adds new dimensions... it does *NOT* remove the old ones.
@@ -630,9 +637,11 @@ private:
 		{
 			// I'd prefer to not decorate the component names but just use them directly.
 			JsonValue jvVarIn = jvDs["data"][sDim]["vars"][sRole];
+			bool bHasCal = false;
+			if(("cals" in jvDs["data"][sDim])&&(sRole in jvDs["data"][sDim]["cals"])){
+				bHasCal = true;
+			}
 
-			JsonValue jvOldRole = jvDs["data"][sDim]["vars"][sRole];
-			
 			foreach(u, ref jvComp; jvDs["data"][sDim]["vars"][sRole]["components"].array){
 
 				string sComp = jvComp["name"].str;
@@ -643,12 +652,36 @@ private:
 				jvNewDim["vars"][sRole].object.remove("components");
 				jvNewDim["vars"][sRole]["varType"] = "scalar";
 
+				// If calibration data are present, remove the components section and 
+				// move the calibration type information up to the root of the role
+				// calibration.
+				if(bHasCal){
+					jvNewDim["cals"][sRole].object.remove("components");
+
+					// If only one calibration is given, just repeat it for all the 
+					// new dims, otherwise map 1 for 1
+					long uCal = 
+						(jvDs["data"][sDim]["cals"][sRole]["components"].array.length == 1) ?
+						0 : u;
+
+					foreach(sCalType; ["map","polynomial"]){
+						if(sCalType in jvDs["data"][sDim]["cals"][sRole]["components"][uCal]){
+						
+							jvNewDim["cals"][sRole][sCalType] = parseJson(toJson(
+								jvDs["data"][sDim]["cals"][sRole]["components"][uCal][sCalType]
+							));
+						}
+					}
+				}
+
 				// Remove binary location data to other components in channels
 				if("packet" in jvNewDim["vars"][sRole]){
 
 					foreach(ref jvChan; jvNewDim["vars"][sRole]["packet"]["channels"].object.byValue){
 						foreach(sLoc; ["start", "pad", "padevery"]){
-							if(sLoc in jvChan) 
+
+							// Removes all other values of start, pad and padevery
+							if(sLoc in jvChan)
 								jvChan[sLoc] = JsonValue( [ jvChan[sLoc][u].integer ] );
 						}
 					}
@@ -718,6 +751,108 @@ private:
 			}
 		}
 	}
+
+	/* Flattening yscans.  There is some debate about the purpose of 
+	   multiple table variables (yscans) in das2.  Autoplot can only
+	   handle one of them at the top level.  If we are to output das2
+	   streams and there is more then one <yscan> then flatten by:
+
+	   1) Drop the j shape to 1 on all channel variables
+
+	   2) Collapse any reference+offset pairs by pushing sequence info
+	      into reference variable, change it's type to 'center' and
+	      drop the sequence var.
+	*/
+	static if(SF == StreamFmt.v22){
+
+		void _mergeRefAndOff(ref JsonValue jvDim){
+
+			// if the offset is a sequence I know how to do this, otherwise
+			// we're going to need a software update.
+			if(!("sequence" in jvDim["vars"]["offset"].object))
+				throw new ProdException(StreamExc.Server, 
+					"Offset varible is not a sequence, not sure how to collapse into reference"
+				);
+
+			// Make sure we don't have a center variable already, that'll mess
+			// stuff up.
+			if("center" in jvDim["vars"])
+				throw new ProdException(StreamExc.Server, 
+					"Can not convert reference + offset to center. Center role already exists"
+				);
+
+
+			JsonValue jvCent = parseJson(toJson(jvDim["vars"]["reference"]));
+			JsonValue jvOff  = jvDim["vars"]["offset"];
+
+			// Check that the units of the sequence are the interval units of the
+			// reference
+			Units unitsRef = Units(jvCent["units"].str);
+			Units unitsOff = Units(jvOff["units"].str);
+			Units unitsInter = unitsRef.interval();
+			if(unitsOff != unitsInter)
+				throw new ProdException(StreamExc.Server, format!(
+					"Ref+Offset collapse error: Offset units '%s' are not the interval "~
+					"units for '%s', expected '%s'"
+				)(unitsOff, unitsRef, unitsInter));
+			
+			// Note the sequence minval and interval can vary based on sequence semantic
+
+			if("column" in jvCent){
+				jvCent["column"]["minval"] = jvOff["sequence"]["minval"];
+				jvCent["column"]["interval"] = jvOff["sequence"]["interval"];
+			}
+			else if ("packet" in jvCent){
+				foreach(sPktId; jvCent["packet"]["channels"].object.byKey){
+					jvCent["packet"]["channels"][sPktId]["seqref"] = "pkttime";
+					jvCent["packet"]["channels"][sPktId]["seqmin"] = [jvOff["sequence"]["minval"]];
+					jvCent["packet"]["channels"][sPktId]["seqinc"] = [jvOff["sequence"]["interval"]];
+				}
+			}
+			else{
+				throw new ProdException(StreamExc.Server, 
+					"Ref+offset collapse error: reference variable does not "~
+					"gather values from either a column or packet channel."
+				);
+			}
+
+			// Now ditch the old reference and attach the new center
+			jvDim["vars"].object.remove("reference");
+			jvDim["vars"].object.remove("offset");
+			jvDim["vars"]["center"] = jvCent;
+		}
+
+		private void _flattenVars(ref JsonValue jvDs){
+
+			// Determine if collapse is needed
+			int nBigJs = 0;
+			foreach(ref jvDatDim; jvDs["data"].object.byValue){
+				foreach(ref jvVar; jvDatDim["vars"].object){
+					if((jvVar["shape"].array.length > 1)&&(jvVar["shape"][1].integer > 1))
+					++nBigJs;
+				}
+			}
+
+			if(nBigJs < 2) // Nothing to do here, at most 1 table variable
+				return;
+
+			foreach(sCat; ["coords","data"]){
+				// Looking to collapse ref+offset
+				foreach(ref jvDim; jvDs[sCat].object){
+					if(("reference" in jvDim["vars"])&&("offset" in jvDim["vars"]))
+						_mergeRefAndOff(jvDim);
+				}
+
+				// Remove the j value from all shapes and set the i shape to 1
+				foreach(ref jvDim; jvDs[sCat].object){
+					foreach(ref jvVar; jvDim["vars"].object){
+						jvVar["shape"] = JsonValue([1]);
+					}
+				}
+			}
+		}
+	}
+
 
 	/* Returns true if a codec creation was handled, false otherwise.
 	   Some variables don't need a codec and so the function returns 
@@ -840,7 +975,26 @@ private:
 		PktBuf!(USE_HEAP, SF) packet;
 		int nPktsWritten = 0;
 
-		int nReady = to!int(_varEncoders[$-1].readyPackets());
+		// Sequence encoders can produce an infinite number of values at least
+		// one non-sequence encoder must be present to get the number of ready
+		// packets
+
+		int nReady = -1;
+		foreach(ref var; _varEncoders){
+		 	int nVarReady = to!int(var.readyPackets());
+		 	if(nVarReady > -1){
+		 		nReady = nVarReady;
+		 		break;
+		 	}
+		}
+		if(nReady == -1)
+			throw new ProdException(StreamExc.Server, format!(
+				"None of the variable encoders produce non-sequence data. "~
+				"Dataset encoder %d:%s has no way to determine when a input "~
+				"packet is finished."
+			)(_pktId, _name));
+		
+
 		while(nReady > 0){
 	
 			packet.clear();
@@ -849,11 +1003,12 @@ private:
 			bool bHasNonFillData = false;
 			foreach(ref var; _varEncoders){
 
-				if(to!int(var.readyPackets()) != nReady){
+				int nVarReady = to!int(var.readyPackets());
+				if((nVarReady != -1) && (nVarReady != nReady)){
 					throw new ProdException(StreamExc.Server, format!(
 						"Expected %d ready packets from codec %s, instead it has %d"
 					)(
-						nReady, var.name(), var.readyPackets()
+						nReady, var.name(), nVarReady
 					));
 				}
 
@@ -1260,7 +1415,7 @@ else{
 	
 				// If I have any properties, write them
 				if("properties" in jvAx){
-					string sProps = legacyProps(jvAx["properties"], sParam, pSubst, "    ");
+					string sProps = legacyProps(jvAx["properties"], sAxis, pSubst, "    ");
 					if(sProps.length > 0){
 						packet.write(sProps.rep);
 					}
@@ -1395,7 +1550,10 @@ else{
 					if((("properties" in jvParam)&&(jvParam["properties"].array.length > 0))||
 						(pYProps.length > 0)){
 						packet.write("    <properties\n".rep);
+
 						if(pYProps.length > 0){
+
+							_valSubstitute(pYProps, pSubst);
 							packet.writef!"      %s\n"(
 								pYProps
 									.map!(p => _info2Summary(p))
@@ -1403,11 +1561,15 @@ else{
 									.join("\n      ")
 							);
 						}
+
 						if(("properties" in jvParam)&&(jvParam["properties"].array.length > 0)){
+							
+							Property[] pZProps = jvParam["properties"].array
+								.map!(jv => Property(jv)).array;
+
+							_valSubstitute(pZProps, pSubst);
 							packet.writef!"      %s"(
-								jvParam["properties"]
-									.array
-									.map!(jv => Property(jv))
+								pZProps
 									.map!(p => _info2Summary(p))
 									.map!(p => p.toXmlStr!(StreamFmt.v22)("z"))
 									.join("\n      ")
@@ -1543,7 +1705,7 @@ Encoding chanEncode(ref JsonValue jvVar, string[] pPath){
 		// Maybe the DsCodec constructor needs to be re-ordered so that all the 
 		// encoders & decoders are instantiated *before* headers are written to
 		// resolve this problem, but for now we have... this hack.
-		if("seqbeg" in jvChan){
+		if("seqdata" in jvChan){
 			sChanEnc = "LEint";  // <-- assumes machine not BE!
 			nChanByte = 8;
 		}

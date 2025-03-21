@@ -119,7 +119,7 @@ package struct ChanDecoder {
 		_encoding = encodingType( jvChan["enc"].jval!string );
 
 		// Data that comes from pre-programmed sequences
-		if("seqbeg" in jvChan){
+		if("seqmin" in jvChan){
 			_isSeq = true;
 
 			// You can't have a sequence begin without a sequence increment unless 
@@ -129,10 +129,9 @@ package struct ChanDecoder {
 					"%d items channel '%s', sequence increment value is missing."
 				)(_items, _name));
 
-			string[] pRef = jvChan["seqbeg"].jval!(string[]);
-			string[] pInc;
-			if("seqinc" in jvChan)
-				pInc = jvChan["seqinc"].jval!(string[]);
+			string[] pRef = jvChan["seqref"].isNull ? jvChan["seqbeg"].jval!(string[]) : [];
+			string[] pMin = jvChan["seqmin"].jval!(string[]);
+			string[] pInc = ("seqinc" in jvChan) ? jvChan["seqinc"].jval!(string[]) : [] ;
 
 			_comps = to!int(pRef.length);
 

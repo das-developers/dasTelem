@@ -379,7 +379,7 @@ configurations';
 
 -- Update the schema version each time it changes so folks have an idea what is loaded
 insert into version_t (item,applies,version,revdate)
-	values ('dasTelem',null,'0.5.0','2024-11-12');
+	values ('dasTelem',null,'0.6.0','2025-03-20');
 
 
 create table mis_prop_t (

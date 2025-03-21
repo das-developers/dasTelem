@@ -5,12 +5,16 @@ import core.exception: RangeError;
 
 import std.algorithm: map;
 import std.array:     array;
+import std.bitmanip:  bitWrite = write;
 import std.conv:      to;
+import std.exception: enforce;
 import std.format:    format;
 import std.json:      JSONType, JSONValue, parseJSON;
 import std.range:     ElementType;
-import std.sumtype:   SumType, MatchException, match;
+import std.sumtype:   SumType, MatchException, match, tryMatch;
+import std.system:    Endian, endian;
 import std.traits:    isArray;
+import std.utf:       codeLength, toUTF8;
 
 import dastelem.dtypes: EncodingType, toString;
 
@@ -265,6 +269,69 @@ struct Item {
 		}
 	}
 
+	/++ Perform a binary operation on two items.  The return type
+	 + will be same as the type on the LEFT!  The type on the RIGHT is converted
+	 + to the type on the LEFT as needed, with overflow checks
+	 +/
+	Item opBinary(string op)(Item other)
+	if((op == "+")||(op == "-")||(op == "*")){
+
+		if((comps == 0)||(other.comps == 0))
+			return Item();
+		
+		// Other is single valued, iterate to my size
+		if(other.comps == 1){
+			return tryMatch!(
+				(void* _1, _2) => Item(),
+
+				(_1, _2) {
+					typeof(_1) d;
+					foreach(i; 0..comps){
+						mixin("d[i] = _1[i] "~op~" to!(typeof(_1[0]))( _2[0] );");
+					}
+					return Item(d[0..comps]);
+				}
+			)(values, other.values);
+		}
+
+		// I'm single valued, iterate to thier size
+		if(other.comps == 1){
+			return tryMatch!(
+				(void* _1, _2) => Item(),
+
+				(_1, _2) {
+					typeof(_1) d;
+					foreach(i; 0..other.comps){
+						mixin("d[i] = _1[0] "~op~" to!(ElementType!(typeof(_1)))( _2[i] );");
+					}
+					return Item(d[0..other.comps]);
+				}
+			)(values, other.values);
+		}
+
+		// both multi-valuded, iterate both
+		if(comps == other.comps){
+			return tryMatch!(
+				(void* _1, _2) => Item(),  // void* always produces an empty item
+				(_1, void* _2) => Item(),
+
+				(_1, _2) {
+					typeof(_1) d;
+					foreach(i; 0..comps){
+						mixin("d[i] = _1[i] "~op~" to!(ElementType!(typeof(_1)))( _2[i] );");
+					}
+					return Item(d[0..comps]);
+				}
+
+			)(values, other.values);
+		}
+
+		// both multi-valued but not the same size
+		throw new MatchException(format!(
+			"Binary operation '%s' not supported between %s[%d] and %s[%d]"
+		)(op, typeStringOf(), comps, other.typeStringOf, comps));
+	}
+
 	/++ The length of each item value. 
 	 + Special values:
 	 +   0 indicates a variable length item
@@ -295,7 +362,7 @@ struct Item {
 		return values.match!(
 			(void* _) => 0,
 			(ubyte[][3] a) => to!int(a[idx].length),
-			(string[3] a) => to!int(a[idx].length),
+			(string[3] a) => to!int(codeLength!char(a[idx])),
 			a => this.sizeEach()
 		);	
 	}
@@ -359,6 +426,63 @@ struct Item {
 		return values.match!(
 			(a) => to!TRet(a[idx]),  // matches anything indexable
 			_ => fail!TRet()         // matches anything else
+		);
+	}
+
+
+	/++ Write the binary value into a buffer of sufficent length and 
+	 + return the number of bytes written.  Throws if buffer is too small
+	 +/
+	size_t write(Endian EN)(ubyte[] buffer){
+
+		size_t uNeed = 0;
+		foreach(int i; 0..to!int(comps)) uNeed += sizeOf(i);
+
+		enforce(buffer.length >= uNeed, format!(
+			"Output buffer of %d bytes is too small to hold item of %s bytes."
+		)(buffer.length, uNeed));
+
+		// BIG FREAKING HINT:
+		//
+		// To debug wierd match errors compile with:
+		//
+		//    env DFLAGS="-verrors=spec"   [normal make]  2> errors.txt
+		//
+		// and grep errors.txt for the module and line number.
+		return values.match!(
+
+			(void* _) => uNeed = 0,
+
+			(string[3] valAry) {
+				size_t offset = 0;
+				foreach(int i; 0..to!int(comps)){                   // comps is from struct scope
+					size_t len = sizeOf(i);                          // sizeOf is from struct scope
+					string s = toUTF8(valAry[i]);
+					buffer[offset..offset+len] = (cast(ubyte[])s)[]; // buffer from outer scope
+					offset += len;
+				}
+				return uNeed;
+			},
+
+			(ubyte[][3] valAry){
+				size_t offset = 0;
+				foreach(int i; 0..to!int(comps)){            // comps is from struct scope
+					size_t len = sizeOf(i);                   // sizeOf is from struct scope 
+					buffer[offset..offset+len] = valAry[i][]; // buffer from outer scope
+					offset += len;
+				}
+				return uNeed;
+			},
+
+			// All intergral types
+			( valAry) {
+				size_t offset = 0;
+				foreach(i; 0..comps){           // comps is from struct scope
+					bitWrite!(typeof(valAry[0]), endian)(buffer, valAry[i], offset);  // buffer is from the outer scope
+					offset += sizeEach();                    // sizeEach is from struct scope
+				}
+				return uNeed;
+			}
 		);
 	}
 }
