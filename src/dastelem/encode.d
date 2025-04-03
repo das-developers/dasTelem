@@ -2,7 +2,7 @@
 
 module dastelem.encode;
 
-import std.algorithm: map;
+import std.algorithm: canFind, map;
 import std.array:     array, staticArray;
 import std.bitmanip:  read, write;
 import std.conv:      to;
@@ -32,11 +32,27 @@ alias JsonValue = JSONValue;
 
 
 // Write the fill value as a string
-string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
+string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, short nLen)
 {
 	// If the var has a fill type listed, just use it.
 	if("fill" in jvVar)
 		return jvVar["fill"].str;
+
+	string sValType = jvVar["semantic"].str;
+
+	// For multi-valued items, we have no fill!  There is just an
+	// empty length assignment.
+	if(nLen == VAR_ITEM_LEN){
+		if(!["byte","ubyte","utf8"].canFind(sEnc)){
+			throw new ProdException(StreamExc.Server,
+				"Generating fill bytes for a variable count of multi-byte "~
+				"values is not yet supported, though it could be if VAR_ITEM_LEN "~
+				"is just changed to a check for negative lengths."
+			);
+		}
+		return "";
+	}
+
 
 	// Okay, make something up
 	TOP_SWITCH: switch(sEnc){
@@ -46,7 +62,7 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 		case "byte":
 		case "BEint": 
 		case "LEint":
-		switch(uLen){
+		switch(nLen){
 			case 1: return format!"%d"(byte.min);
 			case 2: return format!"%d"(short.min);
 			case 4: return format!"%d"(int.min);
@@ -58,7 +74,7 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 		case "ubyte":
 		case "BEuint": 
 		case "LEuint":
-		switch(uLen){
+		switch(nLen){
 			case 1: return format!"%d"(ubyte.max);
 			case 2: return format!"%d"(ushort.max);
 			case 4: return format!"%d"(uint.max);
@@ -80,8 +96,15 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 		// If the encoding is text, just use spaces out to the field width
 		case "utf8":
-			char[] pChars; pChars.length = uLen; 
-			foreach(i; 0..pChars.length) pChars[i] = ' ';
+			char[] pChars;
+			if(nLen < 2){
+				pChars.length = 1;
+				pChars[0] = ' ';
+			}
+			else{
+				pChars.length = to!ulong(nLen);
+				foreach(i; 0..pChars.length) pChars[i] = ' ';
+			}
 			return pChars;
 
 		default:
@@ -90,10 +113,10 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, ushort uLen)
 
 	throw new ProdException(StreamExc.Server, format!(
 		"Cannot auto-determine fill for %d byte channels of type %s interpreted as %s"
-	)(uLen, sEnc, jvVar["semantic"].str));
+	)(nLen, sEnc, jvVar["semantic"].str));
 }
 
-ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
+ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, short nLen)
 {
 	// If the var has a fill type listed, just use it.
 	if("fill" in jvVar){
@@ -102,12 +125,29 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 		);
 	}
 
-	int nComps = 1;
-	if(jvVar["varType"].str == "vector")
-		nComps = to!int(jvVar["components"].array.length);
+	// fill should not be the size of the number of components!
+	// int nComps = 1;
+	// if(jvVar["varType"].str == "vector")
+	//	nComps = to!int(jvVar["components"].array.length);
 
 	ubyte[] pBuf;
-	pBuf.length = nComps * uLen;
+
+	// For variable length items, the fill value is just an empty length
+	// tag!
+	if(nLen == VAR_ITEM_LEN){
+		if(!["byte","ubyte","utf8"].canFind(sEnc)){
+			throw new ProdException(StreamExc.Server,
+				"Generating fill bytes for a variable count of multi-byte "~
+				"values is not yet supported, though it could be if VAR_ITEM_LEN "~
+				"is just changed to a check for negative lengths."
+			);
+		}
+		pBuf = [0x7C, 0x7C]; // aka: "||" so two pipes with no length
+		return pBuf;
+	}
+
+	// For the fixed length items...
+	pBuf.length = to!ulong(nLen);
 	pBuf[] = cast(ubyte)0;
 
 	string sValType = jvVar["semantic"].str;
@@ -115,40 +155,37 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, ushort uLen)
 	bool bRepeat = false;
 	// Changes from zero here
 	switch(sEnc){
+		case "utf8":
+			pBuf[] = 0x20; // All ascii/utf8 space characters
+			break;
 		case "byte": 
 		case "ubyte":
 		case "BEint":
 		case "LEint":
 		case "BEuint":
 		case "LEuint": 
-			if(sValType != "bool") pBuf[] = 0xFF; break; // Either val.min or val.max depending
+			// if(sValType != "bool")  not sure why this check was present. What's
+			// special about bool?  Just use the same bit pattern as the others.
+			pBuf[] = 0xFF; 
+			break; // Either val.min or val.max depending
 
 		case "LEreal":
-		switch(uLen){
+		switch(nLen){
 			case 4: pBuf.write!(float, LE)(-1e31f, 0); break;
 			case 8: pBuf.write!(double, LE)(-1e31, 0); break;
 			default: break;
 		}
-		bRepeat = true;  // replicate please
 		break;
 
 		case "BEreal":
-		switch(uLen){
+		switch(nLen){
 			case 4: pBuf.write!(float, BE)(-1e31f, 0); break;
 			case 8: pBuf.write!(double, BE)(-1e31, 0); break;
 			default: break;
 		}
-		bRepeat = true;  // replicate please
 		break;
 
 		default: break;  // Everyone else get's a bunch of zeros
-	}
-
-	if(bRepeat && (nComps>1)){
-		for(int i = 1; i < nComps; ++i){
-			for(int j = 0; j < uLen; ++j)
-				pBuf[i*uLen + j] = pBuf[j];
-		}
 	}
 
 	return pBuf;
@@ -255,7 +292,7 @@ private:
 
 	int _comps;             // number of components in each item
 	EncodingType _encType;  // The output encoding of each item
-	ushort _encLen;         // The output length of each item
+	short _encLen;         // The output length of each item
 
 	EncodingType _srcType; // The encoding of each item in the source buffer
 	ushort  _srcLen;       // The length in bytes of each item in the source buffer
@@ -273,13 +310,13 @@ private:
 public:
 	this(
 		ref JsonValue jvVar, bool bCoord, string sConfPath, string sEnc,
-		ushort uLen, VarCalib calib = VarCalib.init
+		short nLen, VarCalib calib = VarCalib.init
 	){
 		_isCoord = bCoord;
 		_name = sConfPath;
 		_curChan = -1;
 		_encType = encodingType(sEnc);
-		_encLen  = uLen;
+		_encLen  = nLen;
 		_calibrator = calib;
 		_bPassThru = false;
 		_itemsPerPkt = 1;
@@ -300,7 +337,7 @@ public:
 		}
 
 		_units = jvVar["units"].str;
-		_fill = fillBytes(jvVar, sEnc, uLen);
+		_fill = fillBytes(jvVar, sEnc, nLen);
 
 		_comps = 1;
 		if(jvVar["varType"].str == "vector"){
@@ -532,13 +569,18 @@ public:
 				else
 					packet.write( item.as!string(i).rep);	
 			}
+			return true;
 		}
 
 		// The single byte values
-		if( outEnc == EncodingType.BYTE )
+		if( outEnc == EncodingType.BYTE ){
 			packet.write( item.as!byte());
-		if( outEnc == EncodingType.UBYTE )
+			return true;
+		}
+		if( outEnc == EncodingType.UBYTE ){
 			packet.write( item.as!ubyte());
+			return true;
+		}
 
 		//ushort[3] aDebug;
 		//ushort uDebug0, uDebug1, uDebug2;
@@ -681,8 +723,8 @@ public:
 
 	// Determine if value transformations are needed
 	bool _passThrough(
-		EncodingType _srcType, ushort _srcLen, 
-		EncodingType _encType, ushort _encLen
+		EncodingType _srcType, short _srcLen, 
+		EncodingType _encType, short _encLen
 	){
 		if((_srcType == _encType)&&(_srcLen == _encLen)){
 			return (_encLen >= 1);

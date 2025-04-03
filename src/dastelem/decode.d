@@ -103,7 +103,7 @@ package struct ChanDecoder {
 		_name = pPath.join("/");
 		_L0Id = to!uint(pPath[$-1]);
 
-		_comps = 1; // <-- Until the length of the start or seqbeg arrays say otherwise
+		_comps = 1; // <-- Until the length of the start or interval arrays say otherwise
 		_items    = to!uint(jvChan["items"].jval!int);
 		_bytesEa  = jvChan["bytes"].jval!int;
 
@@ -129,7 +129,7 @@ package struct ChanDecoder {
 					"%d items channel '%s', sequence increment value is missing."
 				)(_items, _name));
 
-			string[] pRef = jvChan["seqref"].isNull ? jvChan["seqbeg"].jval!(string[]) : [];
+			string[] pRef = jvChan["seqref"].isNull ? jvChan["seqref"].jval!(string[]) : [];
 			string[] pMin = jvChan["seqmin"].jval!(string[]);
 			string[] pInc = ("seqinc" in jvChan) ? jvChan["seqinc"].jval!(string[]) : [] ;
 
@@ -227,7 +227,7 @@ package struct ChanDecoder {
 		else{
 			// The only channel that can get away with no start bit is a generator that
 			// doesn't have a local reference
-			if(!("seqbeg" in jvChan))
+			if(!("seqref" in jvChan))
 				throw new ProdException(StreamExc.Server, format!(
 					"channel '%s', is neither a sequence or a bit-extractor, so what is it?"
 				)(_name));

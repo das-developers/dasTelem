@@ -736,11 +736,11 @@ private:
 								"is not yet supported. Use das3 instead."
 							)(sDim));
 						}
+					
+						// Look's like we can split it
+						_addCompDims(jvDs, sDim, sRole);
+						pRemove ~= [sDim];
 					}
-	
-					// Look's like we can split it
-					_addCompDims(jvDs, sDim, sRole);
-					pRemove ~= [sDim];
 				}
 			}
 
@@ -1319,8 +1319,10 @@ static if(SF == StreamFmt.v30){
 
 				long nItems = ("packet" in jvVar) ? jvVar["packet"]["numItems"].integer : 1;
 
-				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\" %s/>\n")(
-					nItems * nComp, encoding[1], encoding[0], sFill
+				string sItemBytes = (encoding[1] < 0) ? "*" : format!"%d"(encoding[1]);
+
+				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%s\" encoding=\"%s\" %s/>\n")(
+					nItems * nComp, sItemBytes, encoding[0], sFill
 				);
 			}
 
@@ -1670,24 +1672,31 @@ Encoding chanEncode(ref JsonValue jvVar, string[] pPath){
 	string sEnc;
 	short nByte;
 	string sL0Id;
-	int nChans = 0;
+	short eight = 8;
 
-
-	// if("sequence" in jvVar){
-	//	sEnc = "LEint";  // <-- TODO: Have var_t.vardata include the encoding
-	//	                 //           for values and sequence types
-	//	nByte = 8;
-	//	++nChans;
-	//}
+	if("sequence" in jvVar){
+		// Base the encoding off the semantic
+		switch(jvVar["semantic"].str){
+		case "integer": return tuple("LEint", eight);
+		case "real":    return tuple("LEreal", eight);
+		case "datetime": 
+			if(jvVar["units"].str == "TT2000") return tuple("LEint", eight);
+			else return tuple("LEreal", eight);
+		default:
+			throw new ProdException(StreamExc.Server, format!(
+				"Don't know how to pick an encoding for sequences with semantic '%s'."
+			)(jvVar["semantic"].str));
+		}
+	}
 	
 	// Only DB columns and packet extraction return per/packet data
 	if("column" in jvVar){
 		sEnc = jvVar["column"]["enc"].str;
 		nByte = jvVar["column"]["bytes"].integer.to!short;
-		++nChans;
 		return tuple(sEnc, nByte);
 	}
 	
+	int nChans = 0;
 	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
 		++nChans;
 
