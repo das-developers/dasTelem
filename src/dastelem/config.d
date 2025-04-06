@@ -885,6 +885,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		}
 
 		string[][] pCalData = mCal["caldata"].as!(string[][]);
+
 		foreach(iComp; 0..nComps){
 			// What to attach it to
 			JsonValue* pCompCal;
@@ -916,6 +917,16 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 					case "integer":
 						(*pCompCal)["map"]["values"] = pCalData[iComp].map!(s => to!int(s)).array;
 						break;
+					case "string":
+						// First item is the value terminator,it must be one character long.
+						enforce( (pCalData[iComp].length > 1) && (pCalData[iComp][0].length == 1), 
+							"Value terminator not provided as a separate single string, single "~
+							"character array before the map values"
+						);
+						(*pVarCal)["valTerm"] = pCalData[0][0];
+						(*pCompCal)["map"]["values"] = pCalData[iComp][1..$];
+						break;
+						
 					default:
 						(*pCompCal)["map"]["values"] = pCalData[iComp];
 				}

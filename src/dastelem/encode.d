@@ -116,7 +116,9 @@ string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, short nLen)
 	)(nLen, sEnc, jvVar["semantic"].str));
 }
 
-ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, short nLen)
+// The fill bytes can change under calibration!  
+
+ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, short nLen, ref VarCalib calib)
 {
 	// If the var has a fill type listed, just use it.
 	if("fill" in jvVar){
@@ -142,7 +144,11 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, short nLen)
 				"is just changed to a check for negative lengths."
 			);
 		}
-		pBuf = [0x7C, 0x7C]; // aka: "||" so two pipes with no length
+		// if we have a calibrator, it may be changing the fill value
+		if(!calib.identity)
+			pBuf = calib.valTerm();
+		else 
+			pBuf = jvVar["valTerm"].str.representation.dup;
 		return pBuf;
 	}
 
@@ -337,7 +343,7 @@ public:
 		}
 
 		_units = jvVar["units"].str;
-		_fill = fillBytes(jvVar, sEnc, nLen);
+		_fill = fillBytes(jvVar, sEnc, nLen, calib);
 
 		_comps = 1;
 		if(jvVar["varType"].str == "vector"){
@@ -561,9 +567,23 @@ public:
 		// The string types (either binary or utf8)
 		if(outEnc == EncodingType.NONE || outEnc == EncodingType.UTF8){
 			foreach(i; 0..item.components){
-				if(item.sizeEach == VAR_ITEM_LEN){ // Lengths are required
-					packet.write(format!("|%d|")(item.sizeOf(i)).rep);
-				}
+
+				// I liked this better, it was clean.  The length did not depend on
+				// the type of the output item and it was in bytes just like the packet
+				// header.  Sould probably resurect this as an option, but das2C would
+				// need to support it as well, and it's not natural for XML document
+				// streams.
+				//
+				//  General output for a varible length item was:
+				//
+				//     "|" + Num Bytes in ascii + "|" + The item bytes aka
+				//
+				//   |5|FLT_1|5|ENG_2
+
+				//if(item.sizeEach == VAR_ITEM_LEN){ // Lengths are required
+				//	packet.write(format!("|%d|")(item.sizeOf(i)).rep);
+				//}
+
 				if(outEnc == EncodingType.NONE)
 					packet.write( item.as!(ubyte[])(i) );
 				else

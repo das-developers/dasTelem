@@ -11,6 +11,7 @@ import std.format:    format;
 import std.json:      JSONValue;
 import std.range:     assumeSorted, ElementType, SearchPolicy;
 import std.stdio:     stderr;
+import std.string:    representation;
 import std.sumtype:   SumType, match;
 import std.traits:    isArray;
 
@@ -220,6 +221,9 @@ private:
 	bool _identity = true;  
 	enum CalType {POLY, MAP, LINERP};
 	CalType _calType;
+	string _valTerm;  // <-- for string output I'll need a value terminator
+	                //     the terminator == the in-packet fill value, 
+	                //     convienent eh.
 
 	double[MAX_POLY_ORDER + 1][3] _poly;
 	size_t[3] _order = 0;
@@ -301,7 +305,7 @@ private:
 				_encLenOut = VAR_ITEM_LEN;
 				string[][3] s;
 				foreach(iComp; 0..pJvMap.length)
-					s[iComp] = pJvMap[iComp]["values"].jval!(string[]);
+					s[iComp] = pJvMap[iComp]["values"].jval!(string[]).map!(s => s ~ _valTerm).array;
 				_map = s;
 				break;
 
@@ -386,6 +390,10 @@ public:
 
 		_confPath = sConfPath;
 
+		if(jvCal["semantic"].str == "string"){
+			_valTerm = to!string(jvCal["valTerm"].str[0]);
+		}
+
 		string sCalType = jvCal["calType"].jval!string;
 		switch(sCalType){
 			case "poly":  _calType = CalType.POLY; break;
@@ -443,6 +451,9 @@ public:
 
 		assert(0);
 	}
+
+	/* Get the value terminator if the encoded value has one */
+	ubyte[] valTerm(){return _valTerm.representation.dup;}
 
 	/++ Given an item, either a scalar or a vector, calibrate it +/
 	Item calibrate(Item input){

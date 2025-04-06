@@ -1171,12 +1171,16 @@ static if(SF == StreamFmt.v30){
 			// Select things that change based on quicklook, or not quicklook
 			string sUnits = jvVar["units"].str;
 			string sValType = jvVar["semantic"].str;
+			string sValTerm;
 			string sSystem = "cartesian";
 			string sDirs;
 			if(bCalib){
 				jvCal = jvParam["cals"][sUse];
 				sUnits = jvCal["units"].str;
 				sValType = jvCal["semantic"].str;
+				if(sValType == "string"){
+					if("valTerm" in jvCal) sValTerm = jvCal["valTerm"].str;
+				}
 
 				// Calibration can turn a scalar into a set of vectors!!!
 				// stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
@@ -1214,7 +1218,7 @@ static if(SF == StreamFmt.v30){
 					case JSONType.float_:   sStorage="storage=\"double\""; break;
 					default:
 						throw new ProdException(StreamExc.Server, format!(
-							"Sequence %s/%s is defined by an unsupporte JSON type in the dataset "~
+							"Sequence %s/%s is defined by an unsupported JSON type in the dataset "~
 							"codec configuration "
 						)(pPath.join("/").array, sUse));
 				}
@@ -1320,9 +1324,15 @@ static if(SF == StreamFmt.v30){
 				long nItems = ("packet" in jvVar) ? jvVar["packet"]["numItems"].integer : 1;
 
 				string sItemBytes = (encoding[1] < 0) ? "*" : format!"%d"(encoding[1]);
+				string sValTermAttr = "";
+				if(encoding[1] < 0){
+					sItemBytes = "*";
+					if(sValTerm.length > 0) 
+						sValTermAttr = format!" valTerm=\"%s\""(sValTerm);
+				}
 
-				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%s\" encoding=\"%s\" %s/>\n")(
-					nItems * nComp, sItemBytes, encoding[0], sFill
+				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%s\" encoding=\"%s\"%s %s/>\n")(
+					nItems * nComp, sItemBytes, encoding[0], sValTermAttr, sFill
 				);
 			}
 
