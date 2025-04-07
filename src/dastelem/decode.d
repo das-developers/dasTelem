@@ -119,19 +119,19 @@ package struct ChanDecoder {
 		_encoding = encodingType( jvChan["enc"].jval!string );
 
 		// Data that comes from pre-programmed sequences
-		if("seqmin" in jvChan){
+		if("minval" in jvChan){
 			_isSeq = true;
 
 			// You can't have a sequence begin without a sequence increment unless 
 			// you're only one item long
-			if((_items != 1) && !("seqinc" in jvChan))
+			if((_items != 1) && !("interval" in jvChan))
 				throw new ProdException(StreamExc.Server, format!(
 					"%d items channel '%s', sequence increment value is missing."
 				)(_items, _name));
 
 			string[] pRef = jvChan["seqref"].isNull ? jvChan["seqref"].jval!(string[]) : [];
-			string[] pMin = jvChan["seqmin"].jval!(string[]);
-			string[] pInc = ("seqinc" in jvChan) ? jvChan["seqinc"].jval!(string[]) : [] ;
+			string[] pMin = jvChan["minval"].jval!(string[]);
+			string[] pInc = ("interval" in jvChan) ? jvChan["interval"].jval!(string[]) : [] ;
 
 			_comps = to!int(pRef.length);
 

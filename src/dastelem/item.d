@@ -230,7 +230,7 @@ struct Item {
 		return to!ushort(comps);		
 	}
 
-	@property EncodingType encoding(){
+	@property EncodingType encoding() {
 		version(LittleEndian){
 			return values.match!(
 				(void* _)      => EncodingType.NONE, // nothing also has no known encoding
@@ -268,6 +268,35 @@ struct Item {
 			);
 		}
 	}
+
+	/++ Check to see if two items are equal.  To be equal they must have the same
+	    encoding, sizeEa, length and values must compare equal 
+	+/
+	bool opEquals()(auto ref Item other) {
+		if(comps != other.comps) return false;
+		if(encoding != other.encoding) return false;
+		if(sizeEach != other.sizeEach) return false;
+
+		// Check component wise
+		bool bEq = match!(
+			(void* _1, void* _2) => true,
+
+			(void* _1, _2) => false,
+
+			(_1, void* _2) => false,
+
+			(_1, _2){
+				foreach(i; 0..comps) if(_1[i] != _2[i]) return false;
+				return true;
+			},
+
+			(_1, _2) => false
+			
+		)(values, other.values);
+		
+		return true;
+	}
+
 
 	/++ Perform a binary operation on two items.  The return type
 	 + will be same as the type on the LEFT!  The type on the RIGHT is converted
@@ -337,7 +366,7 @@ struct Item {
 	 +   0 indicates a variable length item
 	 +   -1 indicates an uninitialized item (void*) content
 	 +/
-	@property int sizeEach(){
+	@property int sizeEach() {
 		return values.match!(
 			(void* _) => 0,
 			(byte[3] _) => 1,
@@ -378,7 +407,7 @@ struct Item {
 			a => format!"%s"(a[0..comps])     // matches everything else
 		);
 
-		return format!"%s encoding=%s itemBytes=%s value=%s"(
+		return format!"%s encoding=%s bytesEa=%s value=%s"(
 			itemOf, encoding().toString(), sBytesEa, sVals
 		);
 	}	
@@ -489,7 +518,7 @@ struct Item {
 
 // Tests for the Item structure
 unittest{
-	import std.stdio:   writeln;
+	import std.stdio;
 
 	Item item;
 	item.info();
@@ -541,4 +570,19 @@ unittest{
 	item = [ub];
 
 	writeln(item.info());
+
+	// Adding two 1-component items.
+	Item one, two;
+	one = 1;
+	two = 2.0;
+	Item three = one + two;
+	writeln("One is:", one.info());
+	writeln("Two is:", two.info());
+	writeln("Three is:", three.info());
+
+	Item check = 3;  // For now item types are sticky, no auto promote
+	writeln("Check is:", check.info());
+	
+	assert(check == three);
+	writefln("INFO: dastelem.item unittest passed");
 }

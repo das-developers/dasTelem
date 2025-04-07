@@ -805,8 +805,8 @@ private:
 			else if ("packet" in jvCent){
 				foreach(sPktId; jvCent["packet"]["channels"].object.byKey){
 					jvCent["packet"]["channels"][sPktId]["seqref"] = "pkttime";
-					jvCent["packet"]["channels"][sPktId]["seqmin"] = [jvOff["sequence"]["minval"]];
-					jvCent["packet"]["channels"][sPktId]["seqinc"] = [jvOff["sequence"]["interval"]];
+					jvCent["packet"]["channels"][sPktId]["minval"] = [jvOff["sequence"]["minval"]];
+					jvCent["packet"]["channels"][sPktId]["interval"] = [jvOff["sequence"]["interval"]];
 				}
 			}
 			else{
@@ -820,6 +820,21 @@ private:
 			jvDim["vars"].object.remove("reference");
 			jvDim["vars"].object.remove("offset");
 			jvDim["vars"]["center"] = jvCent;
+		}
+
+		private void _convertToSeqColumn(ref JsonValue jvVar){
+
+			if((jvVar["shape"].array.length != 2)||(jvVar["shape"].array[1].integer < 2))
+				throw new ProdException(StreamExc.Server, format!(
+					"Can not convert squence with shape %s to a channel"
+				)(jvVar["shape"].array));
+
+			// Create a no-name column.  That means minval add to nothing in the DB
+			jvVar["column"] = parseJson("{\"name\":\"_floatSeq\", \"enc\":\"LEreal\"}");
+			jvVar["column"]["bytes"] = 4;
+			jvVar["column"]["minval"] = jvVar["sequence"]["minval"];
+			jvVar["column"]["interval"] = jvVar["sequence"]["interval"];
+			jvVar.object.remove("sequence");
 		}
 
 		private void _flattenVars(ref JsonValue jvDs){
@@ -837,18 +852,34 @@ private:
 				return;
 
 			foreach(sCat; ["coords","data"]){
-				// Looking to collapse ref+offset
+				// Collapse ref+offset sequence
 				foreach(ref jvDim; jvDs[sCat].object){
 					if(("reference" in jvDim["vars"])&&("offset" in jvDim["vars"]))
 						_mergeRefAndOff(jvDim);
 				}
 
-				// Remove the j value from all shapes and set the i shape to 1
+				// Convert pure header sequences to "column" sources. These act like
+				// packet channels but just rotate through the same value set over
+				// an over for each new packet
+				foreach(ref jvDim; jvDs[sCat].object){
+					foreach(ref jvVar; jvDim["vars"].object){
+						if("sequence" in jvVar)
+							_convertToSeqColumn(jvVar);
+					}
+				}
+				
+				// Since all data values now come from real packet channels or 
+				// pseudo db channels, remove the j value from all shapes and set
+				// the i shape to 1
 				foreach(ref jvDim; jvDs[sCat].object){
 					foreach(ref jvVar; jvDim["vars"].object){
 						jvVar["shape"] = JsonValue([1]);
 					}
 				}
+
+				//  TODO: Shouldn't this go to "16" since there are 16 values per
+				//        packet?
+				jvDs["shape"] = JsonValue([1]); // And flatten the overall dataset
 			}
 		}
 	}
@@ -1360,14 +1391,14 @@ else{
 		//   The coords in das2 are: x, yTags, y
 		//   The data in das2 are:   y, yscan, z
 		//
-		// Here's the patterns that convert to das2
-		//    X shape [-1,0] -> <x> <y (data)>
-		//    X shape [-1,N] -> <x> <yscan yTags=xOffsets, data=Y >
-		//    Y shape [-1]   -> <x> <y> <z (data)>
+		// Here's the coordinate patterns that convert to das2
+		//    X shape [*] -> <x> <y (data)>
+		//    X shape [*,N] -> <x> <yscan yTags=xOffsets, data=Y >
+		//    Y shape [*]   -> <x> <y> <z (data)>
 		//    y shape [0,N]  -> <x> <yscan data=Z>
-		//    y shape [-1,N] -> <x> <y = yRef ><yscan yTags=yOffsets data=Z>
+		//    y shape [*,N] -> <x> <y = yRef ><yscan yTags=yOffsets data=Z>
 		//
-		// If there is a Z coordinate, it can't convert to das2
+		// If there is a Z *coordinate*, it can't convert to das2. Z data are okay
 
 		long[] pDsShape = jvDs["shape"].array.map!(jv => jv.integer).array;
 
@@ -1441,52 +1472,56 @@ else{
 		// are mixed together in a yscan, just save off the coordinates.
 		string sYScanCoords;
 		Property[] pYProps;
-		foreach(sAxis; ["x","y"]){
-			if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
-			string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
 
-			JsonValue jvAx = jvDs["coords"][sParam];
+		if(pDsShape.length > 1){  // No Y tags unless dataset is rank 2
 
-			JsonValue jvTags;
-			string sUse;
-			if("offset" in jvAx["vars"]){
-				jvTags = jvAx["vars"]["offset"];
-				sUse = "offset";
-			}
-			else{
-				if((sAxis == "y") && ("center" in jvAx["vars"])){
-					jvTags = jvAx["vars"]["center"];
-					sUse = "center";
+			foreach(sAxis; ["x","y"]){
+				if(! _hasAxisCoord(sAxis, jvDs["coords"])) continue;
+				string sParam = _getAxisCoord(sAxis, jvDs["coords"]);
+	
+				JsonValue jvAx = jvDs["coords"][sParam];
+	
+				JsonValue jvTags;
+				string sUse;
+				if("offset" in jvAx["vars"]){
+					jvTags = jvAx["vars"]["offset"];
+					sUse = "offset";
 				}
-			}
-
-			if(jvTags.isNull) continue;
-
-			// We have "y" (*cough* "sometimes x" *cough*) tags, get an info string
-			if("values" in jvTags){
-				sYScanCoords = format!"nitems=\"%d\" yUnits=\"%s\" yTags=\"%s\""(
-					jvTags["values"].array.length, jvTags["units"].str, 
-					jvTags["values"].array.map!(jv => jv.floating).map!(f => format!"%.6e"(f)).join(",")
-				);
-			}
-			else if ("sequence" in jvTags){
-				sYScanCoords = format!(
-					"nitems=\"%d\" yUnits=\"%s\" yTagMin=\"%s\" yTagInterval=\"%s\""
-				)(
-					jvTags["shape"].array[1].integer, jvTags["units"].str, 
-					jvTags["sequence"]["minval"].jval!string, 
-					jvTags["sequence"]["interval"].jval!string
-				);
-			}
-			else{
-				throw new ProdException(StreamExc.Server, format!(
-					"Can't encode %s/coords/%s/%s, das2 doesn't support these data in packets"
-				)(_name, sAxis, sUse));
-			}
-
-			// This axis properties are going to end up in the yScan
-			if((sAxis == "y")&&("properties" in jvAx)){
-				pYProps = jvAx["properties"].array.map!(jv => Property(jv)).array;
+				else{
+					if((sAxis == "y") && ("center" in jvAx["vars"])){
+						jvTags = jvAx["vars"]["center"];
+						sUse = "center";
+					}
+				}
+	
+				if(jvTags.isNull) continue;
+	
+				// We have "y" (*cough* "sometimes x" *cough*) tags, get an info string
+				if("values" in jvTags){
+					sYScanCoords = format!"nitems=\"%d\" yUnits=\"%s\" yTags=\"%s\""(
+						jvTags["values"].array.length, jvTags["units"].str, 
+						jvTags["values"].array.map!(jv => jv.floating).map!(f => format!"%.6e"(f)).join(",")
+					);
+				}
+				else if ("sequence" in jvTags){
+					sYScanCoords = format!(
+						"nitems=\"%d\" yUnits=\"%s\" yTagMin=\"%s\" yTagInterval=\"%s\""
+					)(
+						jvTags["shape"].array[1].integer, jvTags["units"].str, 
+						jvTags["sequence"]["minval"].jval!string, 
+						jvTags["sequence"]["interval"].jval!string
+					);
+				}
+				else{
+					throw new ProdException(StreamExc.Server, format!(
+						"Can't encode %s/coords/%s/%s, das2 doesn't support these data in packets"
+					)(_name, sAxis, sUse));
+				}
+	
+				// This axis properties are going to end up in the yScan
+				if((sAxis == "y")&&("properties" in jvAx)){
+					pYProps = jvAx["properties"].array.map!(jv => Property(jv)).array;
+				}
 			}
 		}
 
@@ -1594,13 +1629,12 @@ else{
 				}
 				else{
 
-					// a VAR_ITEM_LEN (-1) in the 1st shape position means the Y's vary 
-					// with this data item, so the item must be a 'z' axis item.
+					// If I already have a Y axis, then this must be the Z axis
 					string sAxis = "y";
 					if(_hasAxisCoord("y", jvDs["coords"])){
 						string sYParam = _getAxisCoord("y", jvDs["coords"]);
 						if(("center" in jvDs["coords"][sYParam]["vars"]) &&
-							(jvDs["coords"][sYParam]["vars"]["center"]["shape"][0].integer == VAR_ITEM_LEN)){
+							(jvDs["coords"][sYParam]["vars"]["center"]["shape"][0].integer == 1)){
 							sAxis = "z";
 						}
 					}
@@ -1950,6 +1984,7 @@ string _shape(ref JsonValue jvShape){
 		}
 		else{
 			sShape ~= ";";
+			// A -1 after the first position indicates a variable number of items/packet
 			sShape ~= (pShape[i] == VAR_ITEM_LEN) ? 
 				"*" : ( pShape[i] == 0 ? "-" : to!string(pShape[i]) );
 		}

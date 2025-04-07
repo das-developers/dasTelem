@@ -199,7 +199,7 @@ ubyte[] fillBytes(ref JsonValue jvVar, string sEnc, short nLen, ref VarCalib cal
 
 /* ************************************************************************* */
 
-enum ColumnSel {NONE=0, TT2K, EPHEM}; // column select, if in use
+enum ColumnSel {NONE=0, FLOAT_SEQ, TT2K, EPHEM}; // column select, if in use
 
 /++ A sequence decoder
   May be used similar to a ChanDecoder, but produces items as a sequence.
@@ -223,17 +223,24 @@ package struct ColDecoder
 	this(ref JsonValue jvCol){
 		string sCol = jvCol["name"].str;
 		switch(sCol){
+		case "_floatSeq":
+			// non-name column decoders just repeat a sequence as an absolute value
+			_colSel = ColumnSel.FLOAT_SEQ;
+			_reference = 0.0f;
+			_minval = ("minval" in jvCol) ? jvCol["minval"].jval!float : 0.0f;
+			_interval = ("interval" in jvCol) ? jvCol["interval"].jval!float : 0.0f;
+			break;
 		case "tt2k": 
 			_colSel = ColumnSel.TT2K;
 			_reference = 0L; // set on each call to decode
-			_minval = ("seqmin" in jvCol) ? jvCol["seqmin"].jval!long : 0L;
-			_interval = ("seqinc" in jvCol) ? jvCol["seqinc"].jval!long : 0L;
+			_minval = ("minval" in jvCol) ? jvCol["minval"].jval!long : 0L;
+			_interval = ("interval" in jvCol) ? jvCol["interval"].jval!long : 0L;
 			break;
 		case "ephem":
 			_colSel = ColumnSel.EPHEM; 
 			_reference = 0.0; // set on each call to decode
-			_minval = ("seqmin" in jvCol) ? jvCol["seqmin"].jval!double : 0.0;
-			_interval = ("seqinc" in jvCol) ? jvCol["seqinc"].jval!double : 0L;
+			_minval = ("minval" in jvCol) ? jvCol["minval"].jval!double : 0.0;
+			_interval = ("interval" in jvCol) ? jvCol["interval"].jval!double : 0L;
 			break;
 		default:
 			throw new ProdException(StreamExc.Server, format!(
@@ -251,6 +258,10 @@ package struct ColDecoder
 			_reference = tt2k;
 			}
 			break;
+		case ColumnSel.FLOAT_SEQ:{
+			_reference = 0.0f;
+			break;
+		}
 		default:
 			throw new ProdException(StreamExc.Server, "DB column type not supported");
 		}
@@ -267,6 +278,12 @@ package struct ColDecoder
 
 	ubyte[] nextItemBytes(){
 		Item _out = _reference + _minval + _interval * Item(_index);
+
+		double[5] aTest;
+		aTest = [
+			_out.as!double(0), _reference.as!double(0), _minval.as!double(0),
+			_interval.as!double(0), cast(double)_index
+		];
 
 		size_t uBytes = _out.write!endian(_colData[]);
 		++_index;

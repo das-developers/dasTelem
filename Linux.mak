@@ -78,8 +78,8 @@ init_db: $(SQL_FILES)
 	$(PSQL) -1 $(SQL_ARGS_LIST)
 
 # Test basic operations, but don't change anything in the database
-test: $(BUILD_BINS) test/ccsds_hello.so
-	@echo "Post-install test not yet implemented"
+test:
+	env DAS2_LIB=$(DAS2_LIB) dub test
 
 # Old test targets, inspiration for generating a new set
 #@echo "Dry-Run Test"

@@ -721,8 +721,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 			if(!mChan["seqdata"].isNull()){
 				string[] pTmp = mChan["seqdata"].as!(string[]);
-				if(pTmp.length > 0) jvChan["seqmin"] = [pTmp[0]];   // <-- fake comp vector
-				if(pTmp.length > 1) jvChan["seqinc"] = [pTmp[1]];   // <-- fake comp vector
+				if(pTmp.length > 0) jvChan["minval"] = [pTmp[0]];   // <-- fake comp vector
+				if(pTmp.length > 1) jvChan["interval"] = [pTmp[1]];   // <-- fake comp vector
 			}
 		}
 		else{
