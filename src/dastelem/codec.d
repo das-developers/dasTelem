@@ -1011,10 +1011,12 @@ private:
 		// packets
 
 		int nReady = -1;
+		int nVarReady = -1;
 		foreach(ref var; _varEncoders){
-		 	int nVarReady = to!int(var.readyPackets());
+		 	nVarReady = to!int(var.readyPackets());
 		 	if(nVarReady > -1){
 		 		nReady = nVarReady;
+		 		nVarReady = -1;
 		 		break;
 		 	}
 		}
@@ -1034,7 +1036,7 @@ private:
 			bool bHasNonFillData = false;
 			foreach(ref var; _varEncoders){
 
-				int nVarReady = to!int(var.readyPackets());
+				nVarReady = to!int(var.readyPackets());
 				if((nVarReady != -1) && (nVarReady != nReady)){
 					throw new ProdException(StreamExc.Server, format!(
 						"Expected %d ready packets from codec %s, instead it has %d"

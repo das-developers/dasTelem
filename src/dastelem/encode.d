@@ -324,7 +324,7 @@ private:
 
 	ubyte[] _fill;         // My fill value, as a byte buffer
 
-	int _itemsPerPkt;
+	int _itemsPerOutPkt;
 
 	bool _isCoord;  // True if var is part of a coordinate parameter
 
@@ -342,7 +342,7 @@ public:
 		_encLen  = nLen;
 		_calibrator = calib;
 		_bPassThru = false;
-		_itemsPerPkt = 1;
+		_itemsPerOutPkt = 1;
 
 		// Figure out how many items to write per packet
 		long[] pShape = jvVar["shape"].jval!(long[]);
@@ -355,8 +355,10 @@ public:
 			}
 
 			// Some index dimensions may not affect this item and are thus 0
+			// REMEMBER: This is the output shape.  The input shape can be many items
+			// per channel packet, but we maybe only emitt one per output packet!
 			if(pShape[i] > 0)
-				_itemsPerPkt *= pShape[i];
+				_itemsPerOutPkt *= pShape[i];
 		}
 
 		_units = jvVar["units"].str;
@@ -427,8 +429,8 @@ public:
 
 		int nItems = _channels[_curChan].readyItems();  // An item can be a vector
 
-		double fPackets =  (cast(double) nItems )/ _itemsPerPkt;
-		int    nPackets = nItems / _itemsPerPkt;
+		double fPackets =  (cast(double) nItems )/ _itemsPerOutPkt;
+		int    nPackets = nItems / _itemsPerOutPkt;
 
 		// Use fill for partial packets
 		int nReadyPkts = fPackets - nPackets > 0 ? nPackets + 1 : nPackets;
@@ -700,7 +702,7 @@ public:
 		int nValid = 0;
 		
 		// Inner item loop with most decisions removed...
-		for(ulong i = 0; i < _itemsPerPkt; ++i){
+		for(ulong i = 0; i < _itemsPerOutPkt; ++i){
 	
 			// Skip all conversions if there's no need to translate the bytes
 			if(_colDecoder.valid){

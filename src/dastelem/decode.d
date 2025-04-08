@@ -7,7 +7,7 @@ import std.bitmanip:  write;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
-import std.string:    join, replace;
+import std.string:    join, replace, strip;
 import std.typecons:  Tuple, tuple;
 
 import das2.log:        warnf;
@@ -129,7 +129,7 @@ package struct ChanDecoder {
 					"%d items channel '%s', sequence increment value is missing."
 				)(_items, _name));
 
-			string[] pRef = jvChan["seqref"].isNull ? jvChan["seqref"].jval!(string[]) : [];
+			string[] pRef = ("seqref" in jvChan) ? jvChan["seqref"].jval!(string[]) : [];
 			string[] pMin = jvChan["minval"].jval!(string[]);
 			string[] pInc = ("interval" in jvChan) ? jvChan["interval"].jval!(string[]) : [] ;
 
@@ -183,7 +183,7 @@ package struct ChanDecoder {
 				// Allow sequence increments to have underscores in the 
 				// values, similar to 7_000_000.
 				if(pInc.length > i){
-					string sTmp = pInc[i].replace("_","");
+					string sTmp = pInc[i].replace("_","").strip();
 					if(sTmp.length > 0)
 						_incVal[i] = to!double(sTmp);  // convert & save the increment
 					else
