@@ -1010,17 +1010,17 @@ private:
 		// one non-sequence encoder must be present to get the number of ready
 		// packets
 
-		int nReady = -1;
+		int nReadyPkts = -1;
 		int nVarReady = -1;
 		foreach(ref var; _varEncoders){
 		 	nVarReady = to!int(var.readyPackets());
 		 	if(nVarReady > -1){
-		 		nReady = nVarReady;
+		 		nReadyPkts = nVarReady;
 		 		nVarReady = -1;
 		 		break;
 		 	}
 		}
-		if(nReady == -1)
+		if(nReadyPkts == -1)
 			throw new ProdException(StreamExc.Server, format!(
 				"None of the variable encoders produce non-sequence data. "~
 				"Dataset encoder %d:%s has no way to determine when a input "~
@@ -1028,7 +1028,7 @@ private:
 			)(_pktId, _name));
 		
 
-		while(nReady > 0){
+		while(nReadyPkts > 0){
 	
 			packet.clear();
 			packet.tag(TagType.Pd, _pktId);
@@ -1036,18 +1036,33 @@ private:
 			bool bHasNonFillData = false;
 			foreach(ref var; _varEncoders){
 
+				// To recap:
+				//
+				//   ds_var_t.shape defines the num values expected per out-packet 
+				//
+				//   ds_var_chan_t.items defines how many values are provided per in-packet
+				//
+				// The number of valid packets a encoder can provide for one input read is:
+				//
+				//   items / shape
+				//
+				// However, sometimes a particular input packet just doesn't provide the
+				// data we need.  In that case the number of ready packets is:
+				//
+				//   encoder.readyPackets()  ==>  items / shape  ==>  0
+				//
+				// encoder.encode() still works, it just encodes shape number of fill items.
+				
 				nVarReady = to!int(var.readyPackets());
-				if((nVarReady != -1) && (nVarReady != nReady)){
+
+				if((nVarReady != 0)&&(nVarReady != -1) && (nVarReady != nReadyPkts)){
 					throw new ProdException(StreamExc.Server, format!(
 						"Expected %d ready packets from codec %s, instead it has %d"
 					)(
-						nReady, var.name(), nVarReady
+						nReadyPkts, var.name(), nVarReady
 					));
 				}
 
-				// If rank reduction is enabled, the encoder may only output one
-				// item per packet and we'll have to go around again.
-				
 				if( (var.encode!SF(packet) > 0) && var.isData)
 					bHasNonFillData = true;
 			}
@@ -1058,7 +1073,10 @@ private:
 				++nPktsWritten;
 			}
 
-			--nReady;
+			// If rank reduction is enabled, shape may have been collapsed to 1
+			// value, thus jacking up items/shape, aka  nReadyPkts.  In that case
+			// we'll have to go around again.
+			--nReadyPkts;
 		}
 
 		return (nPktsWritten > 0);
