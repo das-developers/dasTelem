@@ -2,13 +2,13 @@
 	"authors": [
 		"Chris Piker"
 	],
-	"copyright": "Copyright © 2023, Chris Piker",
+	"copyright": "Copyright © 2023 - 2025, Chris Piker",
 	"description": "Multi-mission telemetery database support",
 	"license": "Apache-2.0",
 	"name": "dastelem",
 	"targetType":"sourceLibrary",
-	"sourcePaths":["."],
-	"importPaths":["."],
+	"sourcePaths":["src"],
+	"importPaths":["src"],
 	"dependencies":{
 		"das2": {"version":"*", "path":"../das2D"},
 		"dpq2": {"version":"*", "path":"../dpq2"}
@@ -16,6 +16,5 @@
 	"subConfigurations":{
 		"das2":"spice",
 		"dpq2":"static"
-	},
-	"excludedSourceFiles":["scripts/*", "test/*"]
+	}
 }
