@@ -610,13 +610,12 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				case "ephem":
 					jvVar["column"] = parseJson(`{"name":"ephem","enc":"LEreal","bytes":8}`);	
 					break;
-				break;
 				default:
 					enforce(false,format!(
 						"Can't provide DB column '%s'. Only the time columns 'tt2k' and 'ephem'"~
 						"are currently supported"
 					)(sCol));
-				break;
+					break;
 				}
 			}
 			break;
