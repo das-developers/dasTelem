@@ -46,13 +46,16 @@ $(INST_NAT_BIN)/%:$(BD)/%
 $(INST_NAT_BIN)/%:scripts/%
 	install -D -m 775 $< $@
 
+#env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard $<
 $(BD)/%:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=all $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single  $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
+
+#env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard -c das2 $<
 $(BD)/%2:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=all -c das2 $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single -c das2 $<
 	mv $(subst .d,2,$<) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
@@ -60,7 +63,7 @@ $(BD)/%2:scripts/%.d $(LIB_SRC_FILES)
 # ########################################################################## #
 # Explicit Rules
 
-.PHONY: test vars install test clean build
+.PHONY: test vars install test clean build set_local
 
 build: $(BD) $(BUILD_BINS)
 
