@@ -11,7 +11,7 @@ import std.format:    format;
 import std.json:      JSONValue;
 import std.range:     assumeSorted, ElementType, SearchPolicy;
 import std.stdio:     stderr;
-import std.string:    representation;
+import std.string:    join, representation, strip, stripRight;
 import std.sumtype:   SumType, match;
 import std.traits:    isArray;
 
@@ -21,6 +21,103 @@ import dastelem.dtypes: EncodingType, Encoding, jval, JsonValue;
 import dastelem.item:   Item, VAR_ITEM_LEN;
 
 enum MAX_POLY_ORDER = 8;
+
+/* ************************************************************************* */
+
+string _makePolyStr(string sCoord, string sData, double[] pCoeff){
+
+	string[] pCStr = pCoeff.map!(a => format!"%.7e"(a)).array;
+	bool[] pZero = pCoeff.map!(a => a == 0).array;
+
+	int iFirstNonZero = -1;
+	foreach(i;0..pCoeff.length){
+		if(pCoeff[i] != 0.0){
+			iFirstNonZero = to!int(i);
+			break;
+		}
+	}
+
+	if(iFirstNonZero == -1) 
+		return "0";
+
+	foreach(i;0..pCoeff.length){
+		// tidy up the mantissa
+		string sMan = pCStr[i][0..$-4];
+		string sExp = pCStr[i][$-4..$];
+
+		sMan = sMan.stripRight("0");   // Strip trailing zeros
+		sMan = sMan.stripRight(".");	 // Then trailing decimals, if any.
+
+		pCStr[i] = (sExp != "e+00") ? format!"%s%s"(sMan, sExp) : sMan;
+	}
+	string[] pOut;
+
+	// Run out all non-zero coefficents
+	foreach(i; 0..pCoeff.length){
+		if(pCoeff[i] == 0.0) continue;
+
+		switch(i){
+		case 0: pOut ~= [ pCStr[i] ]; break;
+		case 1:
+			if(iFirstNonZero == 0) pOut ~= [ "+" ];
+			pOut ~= [ format!"%s*%s"(pCStr[i], sCoord)];
+			break;
+		default:
+			pOut ~= [ "+" ];
+			pOut ~= [ format!"%s*%s^%d"(pCStr[i], sCoord, i)];
+			break;
+		}
+	}
+	return format!"%s = %s"(sData, pOut.join(" "));
+}
+
+/++ Given a calibration configuration section, make a useful
+    summary string of the conversion performed +/
+string[] makeCalInfo(string sPhysDim, ref JsonValue jvCal)
+{
+
+	if(!("calType" in jvCal)) return [""];
+	string sCalType =jvCal["calType"].str;
+
+	if(sCalType != "poly")
+		return [ format!"Description strings for '%s' calibrations not yet implimented."(
+			sCalType
+		)];
+
+	string sPolyErr = "ERROR: Polynomial not provided!";
+
+	bool bVector = false;
+	size_t uComps = 0;
+	JsonValue jvComps;
+	if("components" in jvCal){
+		bVector = true;
+		uComps = jvCal["components"].array.length;
+	}
+
+	if(!bVector){
+		if(!("polynomial" in jvCal))
+			return [ sPolyErr ];
+		else
+			return [ _makePolyStr("N", sPhysDim, jvCal["polynomial"].jval!(double[]) ) ];
+	}
+	
+	// Vectors can have a single component if desired
+	string[] pComps;
+	foreach(i;0..uComps){
+		JsonValue jvComp = jvCal["components"][i];
+		if("polynomial" in jvComp){
+			string sComp = format!("%s_%s")(sPhysDim, jvComp["name"].str);
+			pComps ~= [ _makePolyStr("N", sComp, jvComp["polynomial"].jval!(double[]))];
+		}
+		else{
+			pComps ~= [ sPolyErr ];
+		}
+	}
+
+	return pComps;
+}
+
+/* ************************************************************************* */
 
 /++ A map of dense indexes to values of various types +/
 struct MonotonicMap{

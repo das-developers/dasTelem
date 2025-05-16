@@ -29,7 +29,7 @@ import das2.units:    Units;
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue;
 import dastelem.dtypes: jval, Encoding;
-import dastelem.calib:  VarCalib;
+import dastelem.calib:  VarCalib, makeCalInfo;
 import dastelem.item:   Item, VAR_ITEM_LEN;
 
 // TODO: Remove these
@@ -1149,6 +1149,40 @@ static if(SF == StreamFmt.v30){
 		_pHeader = packet.bytes().array;
 	}
 
+	/* make calibration das properties ************************************** */
+
+	Property[] _makeCalVarProps(string sPhysDim, ref JsonValue jvCal)
+	{
+		Property[] pProps;
+
+		if(!("calType" in jvCal)) return pProps;
+
+		string[string] mTypes = [
+			"poly":"Polynomial",
+			"linerp":"Linear Interpolation",
+			"linerp_t":"Linear Interpolation",
+			"map":"Lookup Table",
+			"map_t":"Lookup Table"
+		];
+
+		string sCalType = jvCal["calType"].str;
+		pProps = [ Property("calType", 
+			(sCalType in mTypes) ? mTypes[sCalType] : sCalType
+		) ];
+
+		string[] pCalInfo = makeCalInfo(sPhysDim, jvCal);
+		if(pCalInfo.length > 1)
+			pProps ~= [ Property("calInfo", pCalInfo, ";") ];
+
+		else if(pCalInfo.length > 0)
+			pProps ~= [ Property("calInfo", pCalInfo[0]) ];
+
+		if("extsrc" in jvCal) pProps ~= [Property("calSource", jvCal["calSource"].str)];
+		if("extdate" in jvCal)pProps ~= [Property("calSrcDate",jvCal["calSrcDate"].str)];
+
+		return pProps;
+	}
+
 	/* make an indivdual parameter ****************************************** */
 
 	void _makeParam(PK)(
@@ -1214,6 +1248,7 @@ static if(SF == StreamFmt.v30){
 			                  // because that changes the type to .object (tag 0x6)
 
 			bool bCalib = bTryCalib && ("cals" in jvParam) && (sUse in jvParam["cals"]);
+			Property[] pCalProps;
 
 			bool bScalar = (jvVar["varType"].str == "scalar");
 			int nComp = 1;
@@ -1236,6 +1271,8 @@ static if(SF == StreamFmt.v30){
 				// Calibration can turn a scalar into a set of vectors!!!
 				// stderr.writeln(format!"Dude now I'm a %s"(jvCal["varType"].str));
 				bScalar = (jvCal["varType"].str == "scalar");
+
+				pCalProps = _makeCalVarProps(sPhysDim, jvCal);
 
 				if(!bScalar){
 					sSystem = jvCal["system"].str;
@@ -1290,6 +1327,16 @@ static if(SF == StreamFmt.v30){
 					nComp, sUse, sValType, sStorage, _shape(jvVar["shape"]), 
 					sSystem, sDirs, sUnits
 				);
+			}
+
+			// If these are calibrated data, add properties indicating the calibration methods
+			// to *this specific variable* not the dimension as a whole
+			if(pCalProps.length > 0){
+				packet.write("      <properties>\n        ".rep);
+				packet.write( 
+					pCalProps.map!(p => p.toXmlStr!(StreamFmt.v30)).join("\n        ").rep
+				);
+				packet.write("\n      </properties>\n".rep);
 			}
 
 			// Data can be header values, a sequence, or packet data
