@@ -572,7 +572,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				Value pData = mVarRow["vardata"];
 				switch(sSemantic){
 				case "integer":  jvVar["values"] = _pgAryToJv!int(pData);    break;
-				case "real": jvVar["values"] = _pgAryToJv!real(pData);   break;
+				case "real": jvVar["values"] = _pgAryToJv!double(pData);   break;
 				case "bool": jvVar["values"] = _pgAryToJv!bool(pData);   break;
 				default:     jvVar["values"] = _pgAryToJv!string(pData); break;
 				}

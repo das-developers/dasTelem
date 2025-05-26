@@ -187,15 +187,31 @@ private string _getAxisCoord(string sAxis, ref JsonValue jvCoords){
 
 // TODO: Update das-stream spec to handle sequences of vectors or 
 //       other types with an internal shape.
-double[] _genSequence(ref JsonValue jvSeq, ref JsonValue jvShape)
+double[] _genSequence(string sSemantic, ref JsonValue jvSeq, ref JsonValue jvShape)
 {
 	long nIter = 1;
 	foreach(ref jv; jvShape.array){
 		long n = jv.integer;
 		if(n > 0) nIter *= n;
 	}
-	double fMinVal = jvSeq["minval"].floating;
-	double fInterVal = jvSeq["interval"].floating;
+
+	double fMinVal, fInterVal;
+	switch(sSemantic){
+	case "real":
+		fMinVal = jvSeq["minval"].floating;
+		fInterVal = jvSeq["interval"].floating;
+		break;
+	case "integer":
+		fMinVal = to!double(jvSeq["minval"].integer);
+		fInterVal = to!double(jvSeq["interval"].integer);
+		break;
+	default:
+		throw new ProdException(StreamExc.Server, format!(
+			"Do not know how to make a liner sequence for "~
+			"Semantic value type %s ")(sSemantic)
+		);
+	}
+
 	double[] pVals;
 	pVals.length = nIter;
 	foreach(i; 0..nIter)
@@ -206,8 +222,9 @@ double[] _genSequence(ref JsonValue jvSeq, ref JsonValue jvShape)
 // The trick here, is if the values are a vector we need to know the 
 // number of components to calibrate at a time.
 
-string[] _calHdrValues(string[] pConfPath, ref JsonValue jvVar, ref JsonValue jvCal, double[] pVals = [])
-{
+string[] _calHdrValues(
+	string[] pConfPath, ref JsonValue jvVar, ref JsonValue jvCal, double[] pVals = []
+){
 	string[] pRet;
 
 	int nComp = ("components" in jvVar) ? jvVar["components"].array.length.to!int : 1;
@@ -1256,15 +1273,15 @@ static if(SF == StreamFmt.v30){
 
 			// Select things that change based on quicklook, or not quicklook
 			string sUnits = jvVar["units"].str;
-			string sValType = jvVar["semantic"].str;
+			string sSemantic = jvVar["semantic"].str;
 			string sValTerm;
 			string sSystem = "cartesian";
 			string sDirs;
 			if(bCalib){
 				jvCal = jvParam["cals"][sUse];
 				sUnits = jvCal["units"].str;
-				sValType = jvCal["semantic"].str;
-				if(sValType == "string"){
+				sSemantic = jvCal["semantic"].str;
+				if(sSemantic == "string"){
 					if("valTerm" in jvCal) sValTerm = jvCal["valTerm"].str;
 				}
 
@@ -1294,27 +1311,29 @@ static if(SF == StreamFmt.v30){
 				}
 			}
 
-			// Look ahead and see with we're going to need to state how to store text items
+			// Set a storage type for header values.  Since these aren't in a 
+			// packet client would have to infer a type otherwise.
 			string sStorage="";
-			if("values" in jvVar){
-				sStorage="storage=\"float\"";
-			}
-			else if("sequence" in jvVar){
-				switch(jvVar["sequence"]["minval"].type){
-					case JSONType.integer:  goto case;
-					case JSONType.uinteger: sStorage="storage=\"long\""; break;
-					case JSONType.float_:   sStorage="storage=\"double\""; break;
-					default:
-						throw new ProdException(StreamExc.Server, format!(
-							"Sequence %s/%s is defined by an unsupported JSON type in the dataset "~
-							"codec configuration "
-						)(pPath.join("/").array, sUse));
-				}
+			switch(sSemantic){
+			case "bool":    sStorage="byte";   break;
+			case "integer": sStorage="long";   break;
+			case "real":    sStorage="double"; break;
+			case "string":  sStorage="string"; break;
+			case "datetime":
+				if(sUnits == "TT2000")   sStorage = "long";
+				else if(sUnits == "UTC") sStorage = "string";
+				else sStorage = "double";
+				break;
+			default:
+				throw new ProdException(StreamExc.Server, format!(
+					"Variable %s/%s has an unknown semantic type: %s"
+				)(pPath.join("/").array, sUse, sSemantic));
+				break;
 			}
 
 			if(bScalar){
-				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" %s %s units=\"%s\">\n"(
-					sUse, sValType, sStorage, _shape(jvVar["shape"]), sUnits
+				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" storage=\"%s\" %s units=\"%s\">\n"(
+					sUse, sSemantic, sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
 			else{
@@ -1322,9 +1341,9 @@ static if(SF == StreamFmt.v30){
 				sDirs=format!"sysorder=\"%s\""(sDirs);
 
 				packet.writef!(
-					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" %s %s %s %s units=\"%s\">\n"
+					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" storage=\"%s\" %s %s %s units=\"%s\">\n"
 				)(
-					nComp, sUse, sValType, sStorage, _shape(jvVar["shape"]), 
+					nComp, sUse, sSemantic, sStorage, _shape(jvVar["shape"]), 
 					sSystem, sDirs, sUnits
 				);
 			}
@@ -1368,7 +1387,9 @@ static if(SF == StreamFmt.v30){
 			}
 			else if ("sequence" in jvVar){
 				if(bCalib){
-					double[] pRVals = _genSequence(jvVar["sequence"], jvVar["shape"]);
+					double[] pRVals = _genSequence(
+						jvVar["semantic"].str, jvVar["sequence"], jvVar["shape"]
+					);
 					string[] pVals = _calHdrValues(
 						pPath ~[sUse], jvParam["vars"][sUse], 
 						jvParam["cals"][sUse], pRVals
