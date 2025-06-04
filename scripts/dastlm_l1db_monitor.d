@@ -9,8 +9,9 @@ import std.algorithm: canFind, map, maxElement;
 import std.array:     array;
 import std.conv:      to;
 import std.datetime:  DateTime;
+import std.json:      JSONValue, parseJSON;
 import std.process:   environment;
-import std.stdio:     stderr, write, writeln, writef;
+import std.stdio:     stderr, stdout, write, writeln, writef;
 import std.string:    format, join, toLower;
 
 import das2.log:      loglevel, infof, errorf, debugf;
@@ -20,6 +21,9 @@ import das2.producer: getCmdOpts;
 
 import dastelem.dbase:  as, rangify, Answer, Connection, QueryParams;
 import dastelem.config: decompConfig, unsegConfig, codecConfig;
+
+alias JsonValue = JSONValue;
+alias parseJson = parseJSON; 
 
 // This list of properties comes up all the time, def one to avoid typos.
 enum ALARM_PROPS = "'warnMin','nominalMin','nominalMax','warnMax'";
@@ -115,27 +119,49 @@ int main(string[] aArgs)
 
 	// Get a summary of all the configuration we will need to monitor 
 	// these parameters
-	AsmInfo assembly = AsmInfo(conn, aArgs[1], aArgs[2], aArgs[3]);
-	if(!assembly.valid) return 3;
+	AsmInfo assembly = AsmInfo(conn, aArgs[1].toLower(), aArgs[2], aArgs[3]);
+	if(!assembly.bValid) return 3;
 
 	// Get the list of L0 IDs that we'll need to monitor
-	if(assembly.aIds.length == 0){
+	if(assembly.pId.length == 0){
 		errorf("No monitorable L0 packet IDs found.");
 		return 4;
 	}
 	
 	//writeln( "Will monitor IDs:");
-	//writeln( pIds.map!(u => format!"x%03X"(u)).join(", ") );
+	//writeln( pId.map!(u => format!"x%03X"(u)).join(", ") );
 
 	// Load the decompression and unsegmentation configuration files
-	JsonValue jvDcmpConf = decompConf(conn, assembly.aIds);
-	JsonValue jvUsegConf = unsegConfig(conn, assembly.aIds);
+	JsonValue jvDcmpConf = decompConfig(conn, assembly.pId);
+	JsonValue jvUsegConf = unsegConfig(conn, assembly.pId);
 
-	// Figure out which codec configs to load, there is one each for
-	// 
+	// Figure out which codec configs to load, there is one each for 
+	// instrument,model pair
+	JsonValue jvCodecs = parseJson(`{}`);
 
+	foreach(ref InstInfo inst; assembly.pInst){
+		infof("Defining codec for: %s-%s  %s\n      Params: %s\n      Packets: %s",
+			inst.sName, inst.sModel, inst.pDs.join(", "), inst.pParam.join(", "),
+			inst.pId.map!(u => format!"x%03X"(u)).join(", ")
+		);
 
-	return 0;
+		jvCodecs.object[inst.sName] = codecConfig(
+			conn, inst.sName, inst.sModel, inst.pId, inst.pDs, inst.pParam, true
+		);
+	}
+
+	if(bPrnConf){
+		JsonValue jv = parseJson(`{}`);
+		jv["codecs"] = jvCodecs;
+		jv["decomp"] = jvDcmpConf;
+		jv["unseg"] = jvUsegConf;
+		stdout.write(jv.toPrettyString());
+		stdout.write("\n");
+		return 0;
+	}
+
+	errorf("Working code not yet implemented, use --config to see status");
+	return 4;
 }
 
 /* ************************************************************************* */
@@ -169,22 +195,56 @@ bool checkName(string sName){
 /* ************************************************************************* */
 /* Determining what to read from just an assembly name */
 
+struct InstInfo{
+	string sName;    // The instrument type to monitor
+	string sModel;   // The specific model of the instrument to monitor
+	ushort[] pId;    // The Level 0 IDs to monitor
+	string[] pDs;    // The datasets to monitor
+	string[] pParam; // The params in the dataset to monitor (data only)
+	                 // coords are automatic
+
+	this(string instrument, string model){
+		this.sName = instrument;
+		this.sModel = model;
+	}
+
+	void addId(ushort uIdL0){
+		if(!this.pId.canFind(uIdL0))
+			this.pId ~= [uIdL0];
+	}
+
+	void addDs(string sDs){
+		if(!this.pDs.canFind(sDs))
+			this.pDs ~= [sDs];
+	}
+
+	void addParam(string sParam){
+		if(!pParam.canFind(sParam))
+			this.pParam ~= [sParam];
+	}
+}
+
 struct AsmInfo{
-	string name;
-	string info;
-	bool valid = false;
-	DasTime beg;
-	DasTime end;
-	ushort[] aIds;         // All IDs for alls datasets
-	InstInfo[] aCodecInfo; // Info needed for all codec sets
+	string sName;
+	string sInfo;
+	bool bValid = false;
+	DasTime dtBeg;
+	DasTime dtEnd;
+	ushort[] pId;    // All IDs for alls datasets
+	InstInfo[] pInst; // Info needed for all codec sets
+
+	private void _addId(ushort uIdL0){
+		if(!this.pId.canFind(uIdL0))
+			this.pId ~= [uIdL0];
+	}
 
 	this(ref Connection conn, string sAsm, string sBeg, string sEnd){
 		
-		this.name = sAsm.toLower();
+		this.sName = sAsm.toLower();
 	
 		if(! checkName(sAsm)){
 			errorf("Invalid characters found in assembly name: \"%s\"!", sAsm);
-			return assembly;
+			return;
 		}
 		QueryParams q = query!("select assembly,notes from asm_t where assembly = '%s';")(sAsm);
 		immutable Answer mTbl = conn.execParams(q);
@@ -194,12 +254,12 @@ struct AsmInfo{
 			return;
 		}
 	
-		this.info = mTbl[0]["notes"].isNull() ? "" : mTbl[0]["notes"].as!string;
+		this.sInfo = mTbl[0]["notes"].isNull() ? "" : mTbl[0]["notes"].as!string;
 	
 		// Now see if it has any members in the given time range
 		try{
-			this.beg = DasTime(sBeg);
-			this.end = DasTime( (sEnd == "forever") ? "2093-07-10" : sEnd);
+			this.dtBeg = DasTime(sBeg);
+			this.dtEnd = DasTime( (sEnd == "forever") ? "2093-07-10" : sEnd);
 		}
 		catch(Exception ex){
 			errorf(ex.msg);
@@ -209,14 +269,14 @@ struct AsmInfo{
 		q = query!(
 			"select count(*) from asm_member_t where assembly = '%s' and "~
 			"ttbeg < to_tt2k('%s') and ttend > to_tt2k('%s');"
-		)(this.name, this.end.isoc(0), assembly.beg.isoc(0));
+		)(this.sName, this.dtEnd.isoc(0), this.dtBeg.isoc(0));
 	
 		immutable Answer mTbl2 = conn.execParams(q);	
 		if(mTbl2[0]["count"].as!long > 0)
-			this.valid = true;
+			this.bValid = true;
 		else
 			errorf("Assmebly '%s' has no instruments between %s and %s",
-				this.name, this.beg.isoc(0), this.end.isoc(0)			
+				this.sName, this.dtBeg.isoc(0), this.dtEnd.isoc(0)			
 			);
 	
 		// Now load up the list of all IDs and the per/instrument codec items
@@ -227,14 +287,17 @@ struct AsmInfo{
 		q = query!(
 			"select distinct instrument,model from asm_member_t where assembly = "~
 			"'%s' and ttbeg < to_tt2k('%s') and ttend > to_tt2k('%s');"
-		)(assembly.name, assembly.end.isoc(0), assembly.beg.isoc(0)); 
+		)(this.sName, this.dtEnd.isoc(0), this.dtBeg.isoc(0)); 
 
-		// Loop over instrument models...
+		// Loop over model in the assembly...
 		foreach(row; conn.execParams(q).rangify()){
-
+	
 			string sInst = row[0].as!string;
 			string sModel = row[1].as!string;
+			InstInfo inst = InstInfo(sInst, sModel);
 
+			// Add in the Level 0 IDs, to both the instrument and the assembly
+			// Add the datasets and params to the instrument item only
 			QueryParams qSub = query!(
 "with t as (
   (
@@ -247,20 +310,27 @@ struct AsmInfo{
       instrument = '%s'
   )
 )
-select distinct l0id as tbl from ds_var_chan_t where 
-  instrument = '%s' and param in (select * from t) order by tbl
+select distinct dataset, param, l0id from ds_var_chan_t 
+  where instrument = '%s' and param in (select * from t)
+  order by dataset,l0id,param
 ;"		
 			)(sInst, sModel, sInst, sInst);
 
-			// Add in unique IDs to both the global list and the instrument list
+			size_t uParamsWithLimits = 0;
 			foreach(subRow; conn.execParams(qSub).rangify()){
-				ushort uId = subRow[0].as!ushort;
-				if(! pIds.canFind(uId))
-					pIds ~= [uId];
+				ushort uId = subRow["l0id"].as!ushort;
+				string sDs = subRow["dataset"].as!string;
+				string sParam = subRow["param"].as!string;
+				_addId(uId);
+				inst.addId(uId);
+				inst.addDs(sDs);
+				inst.addParam(sParam);
+				++uParamsWithLimits;
 			}
 
+			if(uParamsWithLimits > 0)
+				this.pInst ~= [inst];
 		}
-
 	}
 }
 
