@@ -5,21 +5,24 @@
    dependency "dastelem" version="*" path="../"
 +/
 
-import std.algorithm: map, maxElement;
+import std.algorithm: canFind, map, maxElement;
 import std.array:     array;
 import std.conv:      to;
 import std.datetime:  DateTime;
 import std.process:   environment;
 import std.stdio:     stderr, write, writeln, writef;
-import std.string:    format, join;
+import std.string:    format, join, toLower;
 
 import das2.log:      loglevel, infof, errorf, debugf;
 import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
-import das2.producer:  getCmdOpts;
+import das2.producer: getCmdOpts;
 
-import dastelem.dbase: as, rangify, Answer, Connection,
-                       QueryParams;
+import dastelem.dbase:  as, rangify, Answer, Connection, QueryParams;
+import dastelem.config: decompConfig, unsegConfig, codecConfig;
+
+// This list of properties comes up all the time, def one to avoid typos.
+enum ALARM_PROPS = "'warnMin','nominalMin','nominalMax','warnMax'";
 
 /* ************************************************************************ */
 
@@ -29,6 +32,7 @@ int main(string[] aArgs)
 	string sLevel = "warning";
 	bool bListAsm = false;
 	string sOutDir = ".";
+	bool bPrnConf = false;
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
 		sDbConn = environment["DASTELEM"];
@@ -78,6 +82,12 @@ int main(string[] aArgs)
 		the given directory instead, which will be created if it does
 		not exist", &sOutDir,
 
+		"config",
+		"A debug option.  Don't actually output any data, just print the 
+		decompression and codec configurations that would have been used for
+		packet translation.",
+		&bPrnConf,
+
 		"list|L",
 		"Ignore all positional command arguments and just print a list of
 		available assemblies to monitor.  Note that if none of the required
@@ -94,71 +104,207 @@ int main(string[] aArgs)
 	if(bListAsm)
 		return listMonitorables(conn);
 
-	// Used args have been removed by getCmdOpts
-	if(aArgs.length < 3){
+
+	// All other operations require an assembly name
+	if(aArgs.length < 4){
 		stderr.write(
 			"Usage: "~sProg~" [options] ASSEMBLY BEGIN END.  Use '-h' for help.\n"
 		);
 		return 3;
 	}
 
-	// Get the assembly members that actual have something to monitor
+	// Get a summary of all the configuration we will need to monitor 
+	// these parameters
+	AsmInfo assembly = AsmInfo(conn, aArgs[1], aArgs[2], aArgs[3]);
+	if(!assembly.valid) return 3;
 
+	// Get the list of L0 IDs that we'll need to monitor
+	if(assembly.aIds.length == 0){
+		errorf("No monitorable L0 packet IDs found.");
+		return 4;
+	}
+	
+	//writeln( "Will monitor IDs:");
+	//writeln( pIds.map!(u => format!"x%03X"(u)).join(", ") );
+
+	// Load the decompression and unsegmentation configuration files
+	JsonValue jvDcmpConf = decompConf(conn, assembly.aIds);
+	JsonValue jvUsegConf = unsegConfig(conn, assembly.aIds);
+
+	// Figure out which codec configs to load, there is one each for
+	// 
 
 
 	return 0;
 }
 
 /* ************************************************************************* */
+/* Small helpers */
 
-string[] _getTblsToMonitor(ref Connection conn, string sInst, string sModel)
-{
+// Avoid typing debugf over and over again
+QueryParams query(alias fmt, Args...)(Args args){
+	string sQuery = format!(fmt, Args)(args);
+	QueryParams p; 
+	p.sqlCommand = sQuery;
+	debugf("\n%s",sQuery);
+	return p;
+}
 
-	string sQuery = format!(
+// To protect the DB (even though we are using a read-only account) 
+// Checks for valid ASCII DB item names.  Allows special chars: ",-./:_"
+bool checkName(string sName){
+	foreach(c; sName){
+		if(
+			(c < 44)||         // ',' or lower
+			((c>58)&&(c<65))|| // The chars: ;<=>?@
+			((c>90)&&(c<95))|| // The chars: []\^
+			(c == 96)||        // '`'
+			(c > 122)          // '{' or higher 
+		)
+			return false;
+	}
+	return true;
+}
+
+/* ************************************************************************* */
+/* Determining what to read from just an assembly name */
+
+struct AsmInfo{
+	string name;
+	string info;
+	bool valid = false;
+	DasTime beg;
+	DasTime end;
+	ushort[] aIds;         // All IDs for alls datasets
+	InstInfo[] aCodecInfo; // Info needed for all codec sets
+
+	this(ref Connection conn, string sAsm, string sBeg, string sEnd){
+		
+		this.name = sAsm.toLower();
+	
+		if(! checkName(sAsm)){
+			errorf("Invalid characters found in assembly name: \"%s\"!", sAsm);
+			return assembly;
+		}
+		QueryParams q = query!("select assembly,notes from asm_t where assembly = '%s';")(sAsm);
+		immutable Answer mTbl = conn.execParams(q);
+	
+		if(mTbl.length != 1){
+			errorf("Assembly '%s' not found in the database", sAsm);
+			return;
+		}
+	
+		this.info = mTbl[0]["notes"].isNull() ? "" : mTbl[0]["notes"].as!string;
+	
+		// Now see if it has any members in the given time range
+		try{
+			this.beg = DasTime(sBeg);
+			this.end = DasTime( (sEnd == "forever") ? "2093-07-10" : sEnd);
+		}
+		catch(Exception ex){
+			errorf(ex.msg);
+			return;
+		}
+	
+		q = query!(
+			"select count(*) from asm_member_t where assembly = '%s' and "~
+			"ttbeg < to_tt2k('%s') and ttend > to_tt2k('%s');"
+		)(this.name, this.end.isoc(0), assembly.beg.isoc(0));
+	
+		immutable Answer mTbl2 = conn.execParams(q);	
+		if(mTbl2[0]["count"].as!long > 0)
+			this.valid = true;
+		else
+			errorf("Assmebly '%s' has no instruments between %s and %s",
+				this.name, this.beg.isoc(0), this.end.isoc(0)			
+			);
+	
+		// Now load up the list of all IDs and the per/instrument codec items
+		
+		// For each instrument model, see which params have alarm settings and
+		// from the params, which L0 IDs we needed to read.
+
+		q = query!(
+			"select distinct instrument,model from asm_member_t where assembly = "~
+			"'%s' and ttbeg < to_tt2k('%s') and ttend > to_tt2k('%s');"
+		)(assembly.name, assembly.end.isoc(0), assembly.beg.isoc(0)); 
+
+		// Loop over instrument models...
+		foreach(row; conn.execParams(q).rangify()){
+
+			string sInst = row[0].as!string;
+			string sModel = row[1].as!string;
+
+			QueryParams qSub = query!(
 "with t as (
   (
     select distinct param from cal_dim_prop_t where
-      pname in ('warnMin','nominalMin','nominalMax','warnMax') and 
+      pname in ("~ALARM_PROPS~") and 
       instrument = '%s' and (model is null or model = '%s')
   ) union (
     select distinct param from ds_dim_prop_t where
-      pname in ('warnMin','nominalMin','nominalMax','warnMax') and 
+      pname in ("~ALARM_PROPS~") and 
+      instrument = '%s'
+  )
+)
+select distinct l0id as tbl from ds_var_chan_t where 
+  instrument = '%s' and param in (select * from t) order by tbl
+;"		
+			)(sInst, sModel, sInst, sInst);
+
+			// Add in unique IDs to both the global list and the instrument list
+			foreach(subRow; conn.execParams(qSub).rangify()){
+				ushort uId = subRow[0].as!ushort;
+				if(! pIds.canFind(uId))
+					pIds ~= [uId];
+			}
+
+		}
+
+	}
+}
+
+/* ************************************************************************* */
+
+string[] _getTblsToMonitor(ref Connection conn, string sInst, string sModel)
+{
+	QueryParams q = query!(
+"with t as (
+  (
+    select distinct param from cal_dim_prop_t where
+      pname in ("~ALARM_PROPS~") and 
+      instrument = '%s' and (model is null or model = '%s')
+  ) union (
+    select distinct param from ds_dim_prop_t where
+      pname in ("~ALARM_PROPS~") and 
       instrument = '%s'
   )
 )
 select distinct l0table(l0id, '%s') as tbl from ds_var_chan_t where 
   instrument = '%s' and param in (select * from t) order by tbl
-;")(sInst, sModel, sInst, sModel, sInst);
+;"		
+	)(sInst, sModel, sInst, sModel, sInst);
 
-	QueryParams p; p.sqlCommand = sQuery;
-	debugf("\n%s",sQuery);
-
-	return conn.execParams(p).rangify().map!(r => r[0].as!string).array;
+	return conn.execParams(q).rangify().map!(r => r[0].as!string).array;
 }
-
 
 int listMonitorables(ref Connection conn){
 	
-	string sQuery = 
+	QueryParams q = query!(
 "with t as (
   (select instrument, count(distinct param) as alarms from cal_dim_prop_t 
-    where pname in ('warnMin','nominalMin','nominalMax','warnMax')
-    group by instrument
+    where pname in ("~ALARM_PROPS~") group by instrument
   )
   union
   (select instrument, count(distinct param) as alarms from ds_dim_prop_t
-    where pname in ('warnMin','nominalMin','nominalMax','warnMax')
-    group by instrument
+    where pname in ("~ALARM_PROPS~") group by instrument
   )
 ) 
-select t.instrument, sum(alarms) from t group by instrument order by instrument;";
-	
-	debugf("\n%s", sQuery);
-
-	QueryParams p; p.sqlCommand = sQuery;
+select t.instrument, sum(alarms) from t group by instrument order by instrument;"
+	);
 	string[] pInsts;
 	int[string] mAlarms;
-	foreach(row; conn.execParams(p).rangify()){
+	foreach(row; conn.execParams(q).rangify()){
 		pInsts ~= [row[0].as!string];
 		mAlarms[pInsts[$-1]] = to!int(row[1].as!string);
 	}
@@ -175,7 +321,7 @@ select t.instrument, sum(alarms) from t group by instrument order by instrument;
 	// Okay get the assemblies that contain this instrument, not that
 	// this is likely too many assemblies as the model number is not 
 	// being considered at this point.
-	sQuery = format!(
+	q = query!(
 "with t as (
   select assembly,from_tt2k(min(ttbeg)) as utc_begin 
   from asm_member_t where instrument in ('%s') group by assembly
@@ -189,12 +335,9 @@ from t left join asm_t using (assembly) order by utc_begin;"
 		"   %%-%us  FROM: %%s to %%s  MON_PARAMS: %%2d  SOURCE: %%s\n"
 	)(uMaxInst+4);
 
-	debugf("\n%s", sQuery);
-
 	// Loop over all the assemblies and print summaries on 
 	// which models can be monitored
-	p.sqlCommand = sQuery;
-	foreach(row; conn.execParams(p).rangify()){
+	foreach(row; conn.execParams(q).rangify()){
 
 		writef("ASSEMBLY: %s \"%s\" contains... \n",
 			row["assembly"].as!string, row["notes"].as!string
@@ -205,7 +348,7 @@ from t left join asm_t using (assembly) order by utc_begin;"
 		//writeln("   Instrument | Model | Associate  | Dissociate");
 		//writeln("   -----------+-------+------------+-----------");
 
-		string sSubQuery = format!(
+		QueryParams qSub = query!(
 "select 
   instrument,model,from_tt2k(ttbeg) as associate,from_tt2k(ttend) as dissociate
 from 
@@ -214,10 +357,7 @@ order by
   instrument;"
 )(row["assembly"].as!string, pInsts.join("','"));
 
-		debugf("\n%s", sQuery);
-		QueryParams subP; subP.sqlCommand = sSubQuery;
-
-		foreach(subRow; conn.execParams(subP).rangify()){
+		foreach(subRow; conn.execParams(qSub).rangify()){
 
 			DateTime dt = subRow["associate"].as!DateTime;
 			string sAsc = format!"%04d-%02d-%02d"(dt.year,dt.month,dt.day);

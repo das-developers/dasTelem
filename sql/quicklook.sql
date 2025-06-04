@@ -122,7 +122,9 @@ create table cal_var_t (
 	compsys   varchar(32) default null references cal_compsys_t (compsys),
 	dirs  int[] default null,
 
-	caltype varchar(16) not null check(caltype in ('poly','map','linerp','map_t','linerp_t','polyset_t')),
+	caltype varchar(16) not null check(caltype in (
+		'poly','mat_poly','map','linerp','map_t','linerp_t','polyset_t'
+	)),
 	caldata text[][] not null,
 	units text not null,
 	semantic varchar(8) not null check (semantic in ('bool','integer','real','string','datetime')),
@@ -164,7 +166,9 @@ comment on column cal_var_t.caltype is
 'Of the cabration function types, "polyset_t" is the most
 complex.  It is a polynomial calibration where the polynomial
 set to used is based of the un-calibrated value of another
-variable in the same dataset.
+variable in the same dataset.  Poly and mat_poly are 
+basically the same thing but mat_ploy allows for cross terms
+and is more strict on the number of components.
 ';
 
 

@@ -25,7 +25,7 @@ carefully and probably changed:
 /* Static ***************************************************************** */
 
 string DBCONN = "postgresql://tlm_ro@localhost/dastelem";
-const string PROG = "dastlm_l0file_import.d";
+const string PROG = "dastlm_l0file_import";
 
 /* ************************************************************************ */
 
