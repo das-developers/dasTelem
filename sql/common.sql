@@ -48,6 +48,15 @@
 -- 3) Load (or relead) your mission specific decision tree data.  Typically
 --    this works the same as the statement above, other then the filenames.
 
+-- L2: Ancillary data Tables
+drop table if exists cat_ds_var_prop_t;
+drop table if exists cat_ds_var_t;
+drop table if exists cat_ds_dim_prop_t;
+drop table if exists cat_ds_dim_t;
+drop table if exists cat_ds_prop_t;
+drop table if exists cat_ds_t;
+drop table if exists cat_prop_t;
+drop table if exists cat_t;
 
 -- QL: Calibration Tables
 drop table if exists cal_var_t;

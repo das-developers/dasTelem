@@ -18,7 +18,7 @@ LIB_SRC_FILES=$(patsubst %, src/dastelem/%, $(LIB_SRC))
 
 # What I'm loading ######################################################### #
 
-SQL=common hardware level0 level1 quicklook
+SQL=common hardware level0 level1 quicklook level2
 SQL_FILES=$(patsubst %, sql/%.sql, $(SQL))
 SQL_ARGS_LIST=$(patsubst %, -f%, $(SQL_FILES))
 
