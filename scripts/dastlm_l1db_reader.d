@@ -104,8 +104,8 @@ int main(string[] argv){
 		are converted to Level 1 data and passed to standard output as a das 
 		stream.\v
 		\v
-		The first manditory parameter the INSTrument which is one of:\v
-		'cdpu', 'ace', 'aci', 'efi', 'mag', 'msc', or 'magic', \v
+		The first manditory parameter is the INSTrument which can be found
+		using the listing (-L) option.
 		\v
 		The second parameter is the MODEL which varies by instrument.  To get a 
 		list of all models for a particular instrument use the -L option below.\v
