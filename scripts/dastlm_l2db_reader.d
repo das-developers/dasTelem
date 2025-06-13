@@ -60,5 +60,19 @@ int main(string[] argv){
 
 	if(! getRdrOpts!DASVER(argv,
 		PROG, // name
-		"Read calibrated table data from PostgreSQL and write a das "~STREAM_VER~" stream", // summary
-		
+		"Read calibrated table data from PostgreSQL and write a das "~STREAM_VER~
+		" stream", // summary
+		// description
+		PROG ~ " opens a connection to the database and reads Level 2 table
+		data for a given CATegory and over the time range BEGIN to END.  General
+		Table data is converted using metadata in cat_* tables into a das stream.\v
+		\v
+		The first manditory parameter is the category which can be found using
+		the listing (-L) option.\v
+		\v
+		The second and third are the BEGIN time and the END time for the data
+		query.  ISO-8601 style strings are prefered, but other time formats may
+		work depending on the capabilities of the linked das2C library.\v
+		\v
+		Filtering:  By default all tables in a category are queried at once 
+
