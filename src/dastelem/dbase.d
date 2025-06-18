@@ -17,7 +17,7 @@ import std.stdio:     stderr;
 import std.string:    join, representation, indexOf, split, toLower, toUpper;
 import std.typecons:  Tuple, tuple;
 
-import das2.log:      infof, errorf;
+import das2.log:      debugf, infof, errorf;
 import das2.units:    UNIT_TT2000;
 
 import dastelem.packet;
@@ -130,23 +130,26 @@ ushort[] lv1ToLv0ByInst(ref Connection conn, string sInst, string[] pStreams = [
 		);
 	}
 
+	string sQuery;
 	if(pStreams.length == 0){
-		p.sqlCommand = "select distinct l0id from ds_var_chan_t where instrument = $1;";	
+		sQuery = "select distinct l0id from ds_var_chan_t where instrument = $1;";	
 	}
 	else{
-		string sQuery = "select distinct l0id from ds_var_chan_t where instrument = $1 "~
-		                "and ( dataset ~~* ";
+		sQuery = "select distinct l0id from ds_var_chan_t where instrument = $1 "~
+		                "and ( lower(dataset) =  ";
 		for(int i = 0; i < pStreams.length; ++i){
 			if(i > 0)
-				sQuery ~= " or dataset ~~*";
-			sQuery ~= format!" '%%%s%%'"(pStreams[i]);
+				sQuery ~= " or lower(dataset) = ";
+			sQuery ~= format!" lower('%s')"(pStreams[i]);
 		}
 		sQuery ~= ");";
-
-		p.sqlCommand = sQuery;
 	}
 
+	debugf("Query: %s [%s]", sQuery, sInst.toUpper());
+	
+	p.sqlCommand = sQuery;
 	p.argsVariadic(sInst.toUpper());
+
 	immutable Answer aTbl = conn.execParams(p);
 	if(aTbl.length == 0)
 		return [];
