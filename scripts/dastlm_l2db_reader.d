@@ -22,7 +22,17 @@
 	}
 +/
 
-import das2.producer: getRdrOpts;
+import std.algorithm: map;
+import std.array:     array;
+import std.process:   environment;
+import std.string:    format, split, strip;
+import std.stdio:     writeln;
+
+import das2.log:      loglevel, debugf, infof, errorf;
+import das2.producer: getRdrOpts, StreamFmt;
+import das2.time:     DasTime;
+
+import dastelem.dbase: as, rangify, Answer, Connection, QueryParams;
 
 
 // A single threaded das2/3 reader for calbirated table data
@@ -44,7 +54,7 @@ version(das3){
 
 /* ************************************************************************ */
 
-int main(string[] pArgv){
+int main(string[] pArgs){
 
 	string sLevel = "info";
 
@@ -60,7 +70,7 @@ int main(string[] pArgv){
 	if("DASTELEM" in environment)
 		sDbConn = environment["DASTELEM"];
 
-	if(! getRdrOpts!DASVER(pArgv,
+	if(! getRdrOpts!DASVER(pArgs,
 		PROG, // name
 		"Read calibrated table data from PostgreSQL and write a das "~STREAM_VER~
 		" stream", // summary
@@ -133,14 +143,14 @@ int main(string[] pArgv){
 	string[] pDs;
 	DasTime dtBeg = DasTime(1900,1,1);
 	DasTime dtEnd = DasTime(1900,1,1);;
-	if(pArgv.length > 1)
-		sCat = pArgv[1];
-	if(pArgv.length > 2)
-		pDs = pArgv[2].split(",").map!(s => s.strip()).array;
-	if(pArgv.length > 3)
-		dtBeg = DasTime(pArg[3]);
-	if(pArgv.length > 4)
-		dtEnd = Dastime(pArgv[4]);
+	if(pArgs.length > 1)
+		sCat = pArgs[1];
+	if(pArgs.length > 2)
+		pDs = pArgs[2].split(",").map!(s => s.strip()).array;
+	if(pArgs.length > 3)
+		dtBeg = DasTime(pArgs[3]);
+	if(pArgs.length > 4)
+		dtEnd = DasTime(pArgs[4]);
 
 	infof("Connecting to %s", sDbConn);
 	Connection conn = new Connection(sDbConn);
@@ -160,33 +170,62 @@ int main(string[] pArgv){
 /* ************************************************************************ */
 
 struct Item{
-	string sName;
 	string sTitle;
 	string sSummary;
-	Item[] pSub;     // Sub items
+	Item[string] mSub;     // Sub items
+	this(string t, string s = []){
+		sTitle = t; sSummary = s;
+	}
 }
 
-int listInfo(ref Connection, string sCat, string[] pDs)
+int listInfo(ref Connection pConn, string sOnlyCat, string[] pDs)
 {
-	string pCats = (sCat.length > 0) ? [sCat] : [];
-	Item[] pCats;
+	Item[string] mCats;
+	if(sOnlyCat.length > 0) mCats[sOnlyCat] = Item();
 
-		
-
-	if(pCats.length == 0){
+	string sQuery;
+	QueryParams p;
+	if(mCats.length == 1){
 		// Get just this one category's properties
-		sQuery = 
-
+				sQuery = "select category, pval from 
+cat_t left join cat_prop_t using(category) 
+where pname = 'title' and category = $1";
+		debugf("Query: %s [%s]", sQuery, sOnlyCat);
+		p.sqlCommand = sQuery;
+		p.argsVariadic(sOnlyCat);
+		immutable Answer mTbl = pConn.execParams(p);
+		if(mTbl.length == 0){
+			errorf("Level 2 data category '%s' does not exist", sOnlyCat);
+			return 3;
+		}
+		if(! mTbl[0]["pname"].isNull)
+			mCats[sOnlyCat].sTitle = mTbl[0]["pval"].as!string;
 	}
-	if(pCats.length == 0){
+	else{
 		// Get a list of categories if none provided
-		string sQuery = "
+		sQuery = "select category, pval 
+from cat_t left join cat_prop_t using(category) 
+where pname = 'title' order by category;";
+		debugf("Query: %s", sQuery);
+		p.sqlCommand = sQuery;
+		foreach(row; pConn.execParams(p).rangify()){
+			mCats[ row["category"].as!string ] = Item(row["pval"].as!string) ;
+		}
+		if(mCats.length == 0){
+			errorf("No level 2 data categories defined!");
+			return 3;
+		}
+	}
 
-		"
+	// Get category properties
+	foreach(sCat, ref Item cat; mCats){
+		writeln(format!"%s - %s\n"(sCat, cat.sTitle));
 
+		// Get all the datasets
 
 	}
 
+	return 0;
 }
 
 
