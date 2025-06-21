@@ -22,17 +22,21 @@
 	}
 +/
 
+import core.stdc.stdlib: exit;
+
 import std.algorithm: map;
+import std.ascii:     isAlphaNum;
 import std.array:     array;
+import std.conv:      to;
 import std.process:   environment;
-import std.string:    format, split, strip;
+import std.string:    format, join, split, strip;
 import std.stdio:     writeln;
 
 import das2.log:      loglevel, debugf, infof, errorf;
 import das2.producer: getRdrOpts, StreamFmt;
 import das2.time:     DasTime;
 
-import dastelem.dbase: as, rangify, Answer, Connection, QueryParams;
+import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, Value;
 
 
 // A single threaded das2/3 reader for calbirated table data
@@ -168,48 +172,148 @@ int main(string[] pArgs){
 }
 
 /* ************************************************************************ */
+/* Utilities */
 
-struct Item{
+/* Keeping wierd stuff out of DB queries */
+ref string tok_or_exit(ref string s){
+	foreach(c; s){
+		if(!isAlphaNum(c)){
+			errorf("'%s' is not an ASCII alphanumeric value.", s);
+			exit(3);
+		}
+	}
+	return s;
+}
+
+/* Make query code with debugging shorter */
+ref QueryParams query(Targs ...)(ref QueryParams p, string sQuery, Targs t_args){
+	string[] pArgs;
+	pArgs.length = t_args.length;
+
+	static foreach(i, T; Targs){
+		pArgs[i] = format!"%s"(t_args[i]);
+	}
+
+	debugf("%s [%s]", sQuery,  pArgs.join(","));
+	p.sqlCommand = sQuery;
+
+	static if(t_args.length > 0){
+		p.argsVariadic(t_args);
+	}
+	return p;
+}
+
+
+/* ************************************************************************ */
+
+string _s(in Value v){ return v.as!(string); }
+
+struct VarInfo{
+	short nComps;
+	int[] pShape;
+	string[] pComps;
+	string[] pCol;
+	string sFrame;
+	string sCompSys;
+	string sUnits;
+
+	void print(string sUse, string sIndent){
+
+		string sShape = format!"[*;%s]"(pShape.map!(n => format!"%s"(n)).join(";").array);
+		string sFrom  = to!string(pCol.join(";").array);
+		if(pComps.length > 0){
+			writeln(format!"%s%s: from %s, as %s, in %s, with shape %s"(
+				sIndent,sUse,sFrom,sUnits,sFrame,sShape
+			));
+		}
+		else{
+			writeln(format!"%s%s: from %s, as %s, with shape %s"(sIndent,sUse,sFrom,sUnits,sShape));
+		}
+	}
+}
+
+struct DimInfo{
+	string sPhysDim;
+	string sTitle;
+	string sAxis;
+	VarInfo[string] mVars;
+	this(string _pdim){ sPhysDim = _pdim; }
+
+	void print(string sName, string sIndent){
+		if(sAxis.length > 0)
+			writeln(format!"%sCoord %s: %s [%s]- %s"(sIndent, sAxis, sName, sPhysDim, sTitle));
+		else
+			writeln(format!"%sData:     %s [%s]- %s"(sIndent, sName, sPhysDim, sTitle));
+
+		foreach(sUse, ref VarInfo var; mVars)
+			var.print(sUse, sIndent ~ "   ");
+	}
+}
+
+struct DsInfo{
 	string sTitle;
 	string sSummary;
-	Item[string] mSub;     // Sub items
-	this(string t, string s = []){
-		sTitle = t; sSummary = s;
+	string sSource;
+	string sTable;
+	DimInfo[string] mDims;
+
+	void print(string sName, string sIndent){
+		writeln(format!"%s%s - %s"(sIndent, sName, sTitle));
+		writeln(format!"%sTable: %s"(sIndent, sTable));
+		if(sSource.length > 1)
+			writeln(format!"%s%s"(sIndent, sSummary));
+		if(sSource.length > 1)
+			writeln(format!"%sSource: %s"(sIndent, sSource));
+
+		foreach(sDim, ref DimInfo dim; mDims)
+			dim.print(sDim, sIndent ~ "   ");
+	}
+}
+
+struct CatInfo{
+	string sTitle;
+	string sSummary;
+	DsInfo[string] mDs;
+	this(string t){sTitle = t; }
+
+	void print(string sName){
+
+		writeln(format!"%s - %s"(sName, sTitle));
+		if(sSummary.length > 0) writeln(format!"    %s"(sSummary));
+
+		foreach(sDs, ref DsInfo ds; mDs)
+			ds.print(sDs, "   ");
 	}
 }
 
 int listInfo(ref Connection pConn, string sOnlyCat, string[] pDs)
 {
-	Item[string] mCats;
-	if(sOnlyCat.length > 0) mCats[sOnlyCat] = Item();
+	CatInfo[string] mCats;
+	if(sOnlyCat.length > 0) mCats[sOnlyCat] = CatInfo();
 
 	string sQuery;
 	QueryParams p;
 	if(mCats.length == 1){
 		// Get just this one category's properties
-				sQuery = "select category, pval from 
-cat_t left join cat_prop_t using(category) 
-where pname = 'title' and category = $1";
-		debugf("Query: %s [%s]", sQuery, sOnlyCat);
-		p.sqlCommand = sQuery;
-		p.argsVariadic(sOnlyCat);
+		p.query("select category, pval from cat_t left join cat_prop_t using(category) 
+where pname = 'title' and category = $1", sOnlyCat);
+
 		immutable Answer mTbl = pConn.execParams(p);
 		if(mTbl.length == 0){
 			errorf("Level 2 data category '%s' does not exist", sOnlyCat);
 			return 3;
 		}
 		if(! mTbl[0]["pname"].isNull)
-			mCats[sOnlyCat].sTitle = mTbl[0]["pval"].as!string;
+			mCats[sOnlyCat].sTitle = _s(mTbl[0]["pval"]);
 	}
 	else{
 		// Get a list of categories if none provided
-		sQuery = "select category, pval 
-from cat_t left join cat_prop_t using(category) 
-where pname = 'title' order by category;";
-		debugf("Query: %s", sQuery);
-		p.sqlCommand = sQuery;
+		p.query("select category, pval 
+  from cat_t left join cat_prop_t using(category) 
+  where pname = 'title' order by category;");
+
 		foreach(row; pConn.execParams(p).rangify()){
-			mCats[ row["category"].as!string ] = Item(row["pval"].as!string) ;
+			mCats[ row["category"].as!string ] = CatInfo(row["pval"].as!string);
 		}
 		if(mCats.length == 0){
 			errorf("No level 2 data categories defined!");
@@ -217,13 +321,81 @@ where pname = 'title' order by category;";
 		}
 	}
 
-	// Get category properties
-	foreach(sCat, ref Item cat; mCats){
-		writeln(format!"%s - %s\n"(sCat, cat.sTitle));
+	// Make the dataset level info
+	foreach(sCat, ref CatInfo cat; mCats){
+		
+		p.query("select dataset,datatbl,pname,pval 
+  from cat_ds_t left join cat_ds_prop_t using(category,dataset)
+  where category = $1 order by dataset, pname;", sCat);
 
-		// Get all the datasets
+		foreach(row; pConn.execParams(p).rangify()){
+			string sDs = _s(row["dataset"]);
+			if(!(sDs in cat.mDs)){
+				cat.mDs[sDs] = DsInfo(_s(row["datatbl"]));
+			}
 
+			string sPropVal  = _s(row["pval"]);
+			switch(_s(row["pname"])){
+			case "title":  cat.mDs[sDs].sTitle = sPropVal; break;
+			case "source": cat.mDs[sDs].sSummary = sPropVal; break;
+			default: break;
+			}
+		}
 	}
+
+	// Make the dimension level
+	foreach(sCat, ref CatInfo cat; mCats){
+
+		p.query("select dataset,param,pdim,axis,pname,pval 
+from cat_ds_dim_t left join cat_ds_dim_prop_t using (category,dataset,param)
+where category = $1 order by dataset, param, pname;", sCat);
+
+		foreach(row; pConn.execParams(p).rangify()){
+			string sDs = _s(row["dataset"]);
+			string sDim = _s(row["param"]);
+			if(!(sDim in cat.mDs[sDs].mDims))
+				cat.mDs[sDs].mDims[sDim] = DimInfo(_s(row["pdim"]) );
+
+			DimInfo* pDim = &(cat.mDs[sDs].mDims[sDim]);
+			if(_s(row["pname"]) == "title")
+				pDim.sTitle = _s(row["pval"]);
+			if(!row["axis"].isNull()) pDim.sAxis = _s(row["axis"]);
+		}
+	}
+
+	// Fill in variable info
+	// NOTE: We mhave postgresql casting the varchar(N)[] array as general text
+	//       so that we can put data in string[] instead of char[32][].
+	foreach(sCat, ref CatInfo cat; mCats){
+		p.query("select
+dataset,param,use,comps,cnames::text[],vardata as col, units, shape, frame, compsys, dirs 
+from cat_ds_var_t where category = $1 and datasrc = 'col' 
+order by dataset,param,use;", sCat);
+
+		foreach(row; pConn.execParams(p).rangify()){
+			string sDs = _s(row["dataset"]);
+			string sDim = _s(row["param"]);
+			string sUse = _s(row["use"]);
+
+			if(!(sUse in cat.mDs[sDs].mDims[sDim].mVars))
+				cat.mDs[sDs].mDims[sDim].mVars[sUse] = VarInfo();
+			VarInfo* pInfo = &(cat.mDs[sDs].mDims[sDim].mVars[sUse]);
+
+			pInfo.pCol   = row["col"].as!(string[]);
+			pInfo.pShape = row["shape"].as!(int[]);
+			pInfo.nComps = row["comps"].isNull() ? 1 : row["comps"].as!short;
+			if(!row["dirs"].isNull()){
+				pInfo.pComps = row["cnames"].as!(string[]);
+				pInfo.sFrame = _s(row["frame"]);
+				pInfo.sCompSys = _s(row["compsys"]);
+				pInfo.sUnits = _s(row["units"]);
+			}
+		}
+	}
+
+	// Now write out the merged info
+	foreach(sCat, ref CatInfo cat; mCats)
+		cat.print(sCat);
 
 	return 0;
 }
