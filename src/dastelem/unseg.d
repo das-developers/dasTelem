@@ -131,7 +131,7 @@ struct Unsegmentor(R)
 	alias L0PKT = ElementType!R;
 
 	R         _packets;            // The upstream range
-	CcsdsSegSet!(L0PKT)[ushort] _mSegSet;
+	CcsdsSegSet!(L0PKT)[uint] _mSegSet;
 	int       _dropped;
 
 	// zero is never a legal packet ID, if this is 0, emitt upstream front,

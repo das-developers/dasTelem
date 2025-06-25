@@ -160,6 +160,19 @@ int main(string[] aArgs)
 		return 0;
 	}
 
+	// Main processing loop:
+	// dbReader -> decomp -> unsegment -> Monitor 
+	//
+	// Monitor continuous dumps a web page 
+	try{
+		lv0Db
+
+
+	}
+	catch(Exception ex){
+
+	}
+
 	errorf("Working code not yet implemented, use --config to see status");
 	return 4;
 }
