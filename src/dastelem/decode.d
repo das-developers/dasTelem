@@ -53,7 +53,7 @@ package struct ChanDecoder {
 	bool _isSeq;             // True if this is a sequence
 	RefType _refType;        // Special reference values
 	long[MAX_COMP] _refVal;  // The reference value
-	double[MAX_COMP] _incVal;  // the increment amount (can be non integer)
+	double[MAX_COMP] _incVal;// the increment amount (can be non integer)
 
 	// Packet data channels
 	int _bits;               // Size of each item

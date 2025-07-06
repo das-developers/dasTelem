@@ -10,6 +10,7 @@ import std.array:     array;
 import std.conv:      to;
 import std.datetime:  DateTime;
 import std.json:      JSONValue, parseJSON;
+import std.range:     tee;
 import std.process:   environment;
 import std.stdio:     stderr, stdout, write, writeln, writef;
 import std.string:    format, join, toLower;
@@ -44,7 +45,7 @@ int main(string[] aArgs)
 	if(! getCmdOpts(aArgs,
 		sProg,  // prog name
 		"Monitor for out-of-range telemetry and write HTML pages",
-		sProg ~ " [options] ASM BEGIN END", // usage
+		sProg ~ " [options] ASM BEGIN END ", // usage
 
 		// Description
 		sProg ~ " listens for packets with defined red/yellow limits and 
@@ -137,22 +138,23 @@ int main(string[] aArgs)
 
 	// Figure out which codec configs to load, there is one each for 
 	// instrument,model pair
-	JsonValue jvCodecs = parseJson(`{}`);
+	JsonValue jvInstCodecs = parseJson(`{}`);
 
 	foreach(ref InstInfo inst; assembly.pInst){
+
 		infof("Defining codec for: %s-%s  %s\n      Params: %s\n      Packets: %s",
 			inst.sName, inst.sModel, inst.pDs.join(", "), inst.pParam.join(", "),
 			inst.pId.map!(u => format!"x%03X"(u)).join(", ")
 		);
 
-		jvCodecs.object[inst.sName] = codecConfig(
+		jvInstCodecs.object[inst.sName] = codecConfig(
 			conn, inst.sName, inst.sModel, inst.pId, inst.pDs, inst.pParam, true
 		);
 	}
 
 	if(bPrnConf){
 		JsonValue jv = parseJson(`{}`);
-		jv["codecs"] = jvCodecs;
+		jv["codecs"] = jvInstCodecs;
 		jv["decomp"] = jvDcmpConf;
 		jv["unseg"] = jvUsegConf;
 		stdout.write(jv.toPrettyString());
@@ -160,21 +162,43 @@ int main(string[] aArgs)
 		return 0;
 	}
 
+	File fileOut = stdout;
+
+	// Just tell the dbWriter the sets of:
+	//   (inst,model,l0ID) to read 
+
 	// Main processing loop:
-	// dbReader -> decomp -> unsegment -> Monitor 
+	// dbReader -> decomp -> unsegment -> Monitor -> eventWrite 
 	//
-	// Monitor continuous dumps a web page 
+	// textEventWriter() logs to a given file
+	// statusPage() continuously updates HTML pages
+	
+	size_t uPkts = 0;
+	size_t uRngEvents = 0;
 	try{
-		lv0Db
-
-
+		lv0DBReader(conn, pTables, ttBeg, ttEnd, bWait, bRealTime)
+			.plugDecomp(plugins)
+			.tee!( _ => uPkts++)
+			.unsegment(jvUsegConf)	
+			.monitor(jvInstCodecs)
+			//.statusPage()
+			.tee!( _ => uRngEvents++)
+			.textEventWriter()
+			.copy(fileOut.LockingTextWriter());
 	}
 	catch(Exception ex){
-
+		errorf(ex.msg);
+		return 13;
 	}
-
-	errorf("Working code not yet implemented, use --config to see status");
-	return 4;
+	
+	if(uRngEvents == 0){
+		stderr.writeln(format!"No out of range events in %d packets"(uRngEvents));
+		return 0;
+	}
+	else{
+		stderr.writeln(format!"%d out of range events in %d packets"(uRngEvents, uPkts));
+		return 3;
+	}
 }
 
 /* ************************************************************************* */

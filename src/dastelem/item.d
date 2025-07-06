@@ -297,6 +297,44 @@ struct Item {
 		return true;
 	}
 
+	int opCmp(ref const Item other) const {
+		if(comps != 1 || other.comps != 1)
+			throw new MatchException(
+				"Ordered comparisions require Items with only a single component"
+			);
+
+		return tryMatch!(
+			(void* _1, void* _2) => 0,
+
+			// Automatically works because true implicity converts to 1 and 
+			//   false implicity converts to 0 !
+			//
+			// Automatically fails when comparison operators aren't defined between
+			// the two basic types because the "compiles" template condition is not 
+			// satisfied
+			( _1, _2) => ( (_1[0] > _2[0] ) - (_1[0] < _2[0]) ) , 
+
+			// For string and byte types, do a standard alphabetic style comparison
+			( _1, _2) {
+				long len1 = to!long(_1[0].length);
+				long len2 = to!long(_2[0].length);
+
+				foreach(i; 0 .. ((len1 < len2) ? len1 : len2) ){
+					int n = ( (_1[0][i] > _2[0][i] ) - (_1[0][i] < _2[0][i]) );
+					if(n != 0) return n;
+				}
+
+				// At this point, whoever has more remaining data wins
+				if(len1 > len2) return 1;
+				else if(len2 > len1) return -1;
+				return 0;
+			}
+
+			// Nothing else compiles, throw match exception
+
+		)(values, other.values);
+	}
+
 
 	/++ Perform a binary operation on two items.  The return type
 	 + will be same as the type on the LEFT!  The type on the RIGHT is converted

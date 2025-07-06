@@ -30,6 +30,206 @@ import dastelem.calib:  VarCalib;
 
 alias JsonValue = JSONValue;
 
+/* ************************************************************************* */
+/* Encoding Utilities */
+
+/++ Get the channel data encoding for packet data in a variable
+ + 
+ + Returns: (encoding, bytes/item )
+ +/
+Encoding chanEncode(ref JsonValue jvVar, string[] pPath){
+
+	// Check all channels have same encoding
+	string sEnc;
+	short nByte;
+	string sL0Id;
+	short eight = 8;
+
+	if("sequence" in jvVar){
+		// Base the encoding off the semantic
+		switch(jvVar["semantic"].str){
+		case "integer": return tuple("LEint", eight);
+		case "real":    return tuple("LEreal", eight);
+		case "datetime": 
+			if(jvVar["units"].str == "TT2000") return tuple("LEint", eight);
+			else return tuple("LEreal", eight);
+		default:
+			throw new ProdException(StreamExc.Server, format!(
+				"Don't know how to pick an encoding for sequences with semantic '%s'."
+			)(jvVar["semantic"].str));
+		}
+	}
+	
+	// Only DB columns and packet extraction return per/packet data
+	if("column" in jvVar){
+		sEnc = jvVar["column"]["enc"].str;
+		nByte = jvVar["column"]["bytes"].integer.to!short;
+		return tuple(sEnc, nByte);
+	}
+	
+	int nChans = 0;
+	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
+		++nChans;
+
+		JsonValue jvChan = jvVar["packet"]["channels"][sChan];
+
+		string sChanEnc = jvChan["enc"].str;
+		short nChanByte = to!short(jvChan["bytes"].integer);
+
+		// TODO: REMOVE THIS HACK!
+		//
+		// Over in ChanDecoder.encoding() there is logic that says if the channel
+		// is a sequence, the output is LE_INT:8.  Since the channel doesn't exist
+		// yet, we can't ask what logic it's using for it's sequence generation.
+		// 
+		// Maybe the DsCodec constructor needs to be re-ordered so that all the 
+		// encoders & decoders are instantiated *before* headers are written to
+		// resolve this problem, but for now we have... this hack.
+		if("seqdata" in jvChan){
+			sChanEnc = "LEint";  // <-- assumes machine not BE!
+			nChanByte = 8;
+		}
+
+		if(sEnc.length == 0){
+			sEnc = sChanEnc;
+			sL0Id = sChan;
+			nByte = nChanByte;
+		}
+		else{
+			if((sEnc != sChanEnc)||(nChanByte != nByte))
+				throw new ProdException(StreamExc.Server, format!(
+					"Encoding mismatch between source channel %s and %s for %s"~
+					"/packet/channels"
+				)(sChan, sL0Id, pPath.join("/")));
+		}
+	}
+
+	if(nChans == 0){
+		throw new ProdException(StreamExc.Server, format!(
+			"No L0 channels are defined for '%s' packet data.")(pPath.join("/"))
+		);
+	}
+
+	return tuple(sEnc, nByte);
+}
+
+/++ Get the calibrated data encoding for data in a variable
+ + 
+ + Returns: (encoding, bytes/item )
+ +/
+Encoding calEncode(
+	ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
+){
+
+	// Start with the encoding of the underlying Level 1 data
+	Encoding encL1 = chanEncode(jvVar, pPath);
+	string sL1Enc = encL1[0];
+	ushort uL1Len = encL1[1];
+
+	// HACK ALERT:
+	//
+	//  We are duplicating logic that should be in the VarCalib struct!
+	//
+	//  Reorder the DsCodec constructor so that the VarCalib structs are 
+	//  created BEFORE the header is output
+	
+	if(!("semantic" in jvCal))
+		throw new ProdException(StreamExc.Server, format!(
+			"Calibrated data 'semantic' missing for '%s' packet data"
+		)(pPath.join("/")));
+
+	// Here we work backwards, given the output type of an expected 
+	// calibrator, pick an useful das3 encoding.  since we (once again)
+	// HAVE not created the calibrator! we don't know how to answer
+	// this question correctly!
+
+	// Furthermore: Calibrators should wrap parameters completely but
+	//              provide the same external interface.
+
+	string sEnc;
+	short nSize;  //<-- This is too short for some string data outputs
+
+	// See quicklook.sql, cal_var_t.semantic for a list of acceptable values
+	switch(jvCal["semantic"].str){
+		case "bool": sEnc = "byte"; nSize = 1; break;
+
+		// Int conversions are almost never going to come up.  Just hard lock
+		// to 4-bytes for now
+		case "integer":
+			version(LittleEndian){ sEnc = "LEint"; }
+			version(BigEndian){    sEnc = "BEint"; }
+			nSize = 4;
+			break;
+
+		case "real":
+			// Just use floats unless input is greater then 23 bits, which
+			// is the mantissa of a IEEE single precision floating point value
+			version(LittleEndian){ sEnc = "LEreal"; }
+			version(BigEndian){    sEnc = "BEreal"; }
+			nSize = (uL1Len < 3) ? 4: 8;
+			break;
+		case "string": sEnc = "utf8"; nSize = VAR_ITEM_LEN; break;  // <-- varible length
+
+		// Use preference for TT2K here.  Could go to solar sys barycenter
+		// ephemeris for planetary missions
+		case "datetime": 
+			version(LittleEndian){ sEnc = "LEint"; }
+			version(BigEndian){    sEnc = "BEint"; }
+			nSize = 8; 
+			break;
+
+		default:
+			assert(0);
+	}
+	
+	return tuple(sEnc, nSize);
+}
+
+
+// Given a channel encoding, decide what value encoding it should output
+Encoding valEncode(StreamFmt SF)(Encoding encode)
+{
+	static if(SF == StreamFmt.v22){
+		if(encode[0] == "utf8")
+			throw new ProdException(StreamExc.Server, "Das2 does not support string data");
+
+		if((encode[0].length < 4)||(encode[1] < 1))
+			throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
+		
+		if(encode[1] > 4)
+			return tuple("LEreal", cast(short)8);
+		else
+			return tuple("LEreal", cast(short)4);
+	}
+	else{
+		// Just pass through anything that's not BE
+		if(encode[0][0..2] == "BE")
+			return tuple("LE" ~ encode[0][2..$], encode[1]);
+		else
+			return tuple(encode[0], encode[1]);
+	}
+}
+
+// Convert from the new encoding to the old das2 encoding.  Basically
+// everything gets squashed down to floats or doubles and there is 
+// no unsigned.  Strings just can't be transmitted.
+string legacyEncode(Encoding encode){
+
+	// encode = string type, item bytes
+	if(encode[1] > 4){
+		if(encode[0].startsWith("BE")) return "sun_real8";
+		if(encode[0].startsWith("LE")) return "little_endian_real8";
+		throw new ProdException(StreamExc.Server, format!(
+			"Encoding %s of %d bytes is not representable in a das2 stream"
+		)(encode[0], encode[1]));
+	}
+	
+	if(encode[0].startsWith("BE")) return "sun_real4";
+	return "little_endian_real4";
+}
+
+/* ************************************************************************* */
+/* Value handling Utilities */
 
 // Write the fill value as a string
 string fillValue(StreamFmt SF)(ref JsonValue jvVar, string sEnc, short nLen)
@@ -279,11 +479,13 @@ package struct ColDecoder
 	ubyte[] nextItemBytes(){
 		Item _out = _reference + _minval + _interval * Item(_index);
 
+		/*
 		double[5] aTest;
 		aTest = [
 			_out.as!double(0), _reference.as!double(0), _minval.as!double(0),
 			_interval.as!double(0), cast(double)_index
 		];
+		*/
 
 		size_t uBytes = _out.write!endian(_colData[]);
 		++_index;
@@ -310,6 +512,8 @@ private:
 	ChanDecoder[int] _channels; // Will be zero for columns
 	int _curChan;
 	string _units;
+	Units _dasUnits;  // Only filled in if needed
+	bool _bUnitsConverted;
 	// ColumnSel _colSel = ColumnSel.NONE;
 	ColDecoder _colDecoder;
 
@@ -362,6 +566,7 @@ public:
 		}
 
 		_units = jvVar["units"].str;
+		_bUnitsConverted = false;
 		_fill = fillBytes(jvVar, sEnc, nLen, calib);
 
 		_comps = 1;
@@ -405,6 +610,17 @@ public:
 		}
 
 	}
+
+	@property Units units(){
+		if(!_bUnitsConverted){
+			_dasUnits = Units(_units);
+			_bUnitsConverted = true;
+		}
+
+		return _dasUnits;
+	}
+
+	@property string unitsStr(){ return _units; }
 
 	@property string name(){return _name;}
 
@@ -770,6 +986,71 @@ public:
 		}
 		
 		return false;
+	}
+
+	/++ Get all converted items read from the packet, regardless of output boundaries 
+	 +
+	 + This fuction is useful if you just want the data and don't care about 
+	 + per-packet structure and packing into output byte buffers
+	 +/
+	size_t getItems(ref Appender!(Item[]) output){
+		
+		// For column values that have a sequence we can't return all the items
+		// because there are an infinite number
+		enforce(!_colDecoder.valid, 
+			"Can't request all values of a sequence, use getItems(output, number) instead"
+		);
+
+		// The number of items to output per packet is based off of my shape.
+		if(_curChan < 0) return 0;
+
+		int nItems = _channels[_curChan].readyItems();  // An item can be a vector
+
+		if(nItems < 1)
+			return 0;
+
+		return getItems(output, to!size_t(nItems));
+	}
+
+	size_t getItems(ref Appender!(Item[]) output, size_t uMax){
+
+		// Special checks if pulling data from a packet channel
+		if(!_colDecoder.valid){
+			
+			if(_curChan < 0)  
+				return 0;     // no channel to pull from
+
+			int nItems = _channels[_curChan].readyItems();
+			if(nItems < 1)
+				return 0;
+
+			size_t uItems = to!size_t(nItems);		
+			uMax = (uItems < uMax) ? uItems : uMax; // <-- don't pull past end
+		}
+
+		ubyte[] pSrc;
+		size_t uWritten = 0;
+		for(size_t u = 0; u < uMax; ++u){
+
+			if(_colDecoder.valid){
+				output.put(_colDecoder.nextItem());
+				++uWritten;
+				continue;
+			}
+
+			pSrc = _channels[_curChan].nextItemBytes();
+			if(pSrc.length == 0)
+				break;
+
+			Item item = _getItem(pSrc, _comps, _srcType, _srcLen);
+
+			if(!_calibrator.identity)
+				item = _calibrator.calibrate(item);
+			
+			output.put(item);
+			++uWritten;
+		}
+
 	}
 
 }

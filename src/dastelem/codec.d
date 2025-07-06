@@ -27,7 +27,7 @@ import das2.time:     DasTime;
 import das2.units:    Units;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
-import dastelem.encode: VarEncoder, fillValue;
+import dastelem.encode: VarEncoder, fillValue, chanEncode, calEncode, valEncode;
 import dastelem.dtypes: jval, Encoding;
 import dastelem.calib:  VarCalib, makeCalInfo;
 import dastelem.item:   Item, VAR_ITEM_LEN;
@@ -615,12 +615,8 @@ private:
 				// NOT TRUE.
 				//
 				// An issue could be entered saying that center calibrations of 
-				// ref+offset parameters is not supported.
-				//
-				// 2nd Limitation:  It is assumed that only DATA (not coordinates)
-				// are calibrated.  We know from MAG data that this is not always 
-				// true.
-
+				// ref+offset parameters are not supported.
+				
 				foreach(sUse; jvParam["vars"].object.byKey()){
 					string[] pPath = [_name, "data", sParam, sUse];
 
@@ -948,7 +944,7 @@ private:
 			return;
 
 		// If I don't have a channel then I can't convert packet data, and
-		// if I don't have a DB column then I can report per-packet data either
+		// if I don't have a DB column then I can't report per-packet data either
 		if(!("column" in jvVar) && (
 			!("packet" in jvVar) || !("channels" in jvVar["packet"]))
 		)
@@ -1792,201 +1788,6 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
 	}
 
 	return missing;
-}
-
-/++ Get the channel data encoding for packet data in a variable
- + 
- + Returns: (encoding, bytes/item )
- +/
-Encoding chanEncode(ref JsonValue jvVar, string[] pPath){
-
-	// Check all channels have same encoding
-	string sEnc;
-	short nByte;
-	string sL0Id;
-	short eight = 8;
-
-	if("sequence" in jvVar){
-		// Base the encoding off the semantic
-		switch(jvVar["semantic"].str){
-		case "integer": return tuple("LEint", eight);
-		case "real":    return tuple("LEreal", eight);
-		case "datetime": 
-			if(jvVar["units"].str == "TT2000") return tuple("LEint", eight);
-			else return tuple("LEreal", eight);
-		default:
-			throw new ProdException(StreamExc.Server, format!(
-				"Don't know how to pick an encoding for sequences with semantic '%s'."
-			)(jvVar["semantic"].str));
-		}
-	}
-	
-	// Only DB columns and packet extraction return per/packet data
-	if("column" in jvVar){
-		sEnc = jvVar["column"]["enc"].str;
-		nByte = jvVar["column"]["bytes"].integer.to!short;
-		return tuple(sEnc, nByte);
-	}
-	
-	int nChans = 0;
-	foreach(sChan; jvVar["packet"]["channels"].object.byKey()){
-		++nChans;
-
-		JsonValue jvChan = jvVar["packet"]["channels"][sChan];
-
-		string sChanEnc = jvChan["enc"].str;
-		short nChanByte = to!short(jvChan["bytes"].integer);
-
-		// TODO: REMOVE THIS HACK!
-		//
-		// Over in ChanDecoder.encoding() there is logic that says if the channel
-		// is a sequence, the output is LE_INT:8.  Since the channel doesn't exist
-		// yet, we can't ask what logic it's using for it's sequence generation.
-		// 
-		// Maybe the DsCodec constructor needs to be re-ordered so that all the 
-		// encoders & decoders are instantiated *before* headers are written to
-		// resolve this problem, but for now we have... this hack.
-		if("seqdata" in jvChan){
-			sChanEnc = "LEint";  // <-- assumes machine not BE!
-			nChanByte = 8;
-		}
-
-		if(sEnc.length == 0){
-			sEnc = sChanEnc;
-			sL0Id = sChan;
-			nByte = nChanByte;
-		}
-		else{
-			if((sEnc != sChanEnc)||(nChanByte != nByte))
-				throw new ProdException(StreamExc.Server, format!(
-					"Encoding mismatch between source channel %s and %s for %s"~
-					"/packet/channels"
-				)(sChan, sL0Id, pPath.join("/")));
-		}
-	}
-
-	if(nChans == 0){
-		throw new ProdException(StreamExc.Server, format!(
-			"No L0 channels are defined for '%s' packet data.")(pPath.join("/"))
-		);
-	}
-
-	return tuple(sEnc, nByte);
-}
-
-/++ Get the calibrated data encoding for data in a variable
- + 
- + Returns: (encoding, bytes/item )
- +/
-Encoding calEncode(
-	ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
-){
-
-	// Start with the encoding of the underlying Level 1 data
-	Encoding encL1 = chanEncode(jvVar, pPath);
-	string sL1Enc = encL1[0];
-	ushort uL1Len = encL1[1];
-
-	// HACK ALERT:
-	//
-	//  We are duplicating logic that should be in the VarCalib struct!
-	//
-	//  Reorder the DsCodec constructor so that the VarCalib structs are 
-	//  created BEFORE the header is output
-	
-	if(!("semantic" in jvCal))
-		throw new ProdException(StreamExc.Server, format!(
-			"Calibrated data 'semantic' missing for '%s' packet data"
-		)(pPath.join("/")));
-
-	// Here we work backwards, given the output type of an expected 
-	// calibrator, pick an useful das3 encoding.  since we (once again)
-	// HAVE not created the calibrator! we don't know how to answer
-	// this question correctly!
-
-	// Furthermore: Calibrators should wrap parameters completely but
-	//              provide the same external interface.
-
-	string sEnc;
-	short nSize;  //<-- This is too short for some string data outputs
-
-	// See quicklook.sql, cal_var_t.semantic for a list of acceptable values
-	switch(jvCal["semantic"].str){
-		case "bool": sEnc = "byte"; nSize = 1; break;
-
-		// Int conversions are almost never going to come up.  Just hard lock
-		// to 4-bytes for now
-		case "integer":
-			version(LittleEndian){ sEnc = "LEint"; }
-			version(BigEndian){    sEnc = "BEint"; }
-			nSize = 4;
-			break;
-
-		case "real":
-			// Just use floats unless input is greater then 23 bits, which
-			// is the mantissa of a IEEE single precision floating point value
-			version(LittleEndian){ sEnc = "LEreal"; }
-			version(BigEndian){    sEnc = "BEreal"; }
-			nSize = (uL1Len < 3) ? 4: 8;
-			break;
-		case "string": sEnc = "utf8"; nSize = VAR_ITEM_LEN; break;  // <-- varible length
-
-		// Use preference for TT2K here.  Could go to solar sys barycenter
-		// ephemeris for planetary missions
-		case "datetime": 
-			version(LittleEndian){ sEnc = "LEint"; }
-			version(BigEndian){    sEnc = "BEint"; }
-			nSize = 8; 
-			break;
-
-		default:
-			assert(0);
-	}
-	
-	return tuple(sEnc, nSize);
-}
-
-
-// Given a channel encoding, decide what value encoding it should output
-Encoding valEncode(StreamFmt SF)(Encoding encode)
-{
-	static if(SF == StreamFmt.v22){
-		if(encode[0] == "utf8")
-			throw new ProdException(StreamExc.Server, "Das2 does not support string data");
-
-		if((encode[0].length < 4)||(encode[1] < 1))
-			throw new ProdException(StreamExc.Server, "Invalid packet item encoding");
-		
-		if(encode[1] > 4)
-			return tuple("LEreal", cast(short)8);
-		else
-			return tuple("LEreal", cast(short)4);
-	}
-	else{
-		// Just pass through anything that's not BE
-		if(encode[0][0..2] == "BE")
-			return tuple("LE" ~ encode[0][2..$], encode[1]);
-		else
-			return tuple(encode[0], encode[1]);
-	}
-}
-
-// Convert from the new encoding to the old das2 encoding.  Basically
-// everything gets squashed down to floats or doubles and there is 
-// no unsigned.  Strings just can't be transmitted.
-string legacyEncode(Encoding encode){
-
-	// encode = string type, item bytes
-	if(encode[1] > 4){
-		if(encode[0].startsWith("BE")) return "sun_real8";
-		if(encode[0].startsWith("LE")) return "little_endian_real8";
-		throw new ProdException(StreamExc.Server, format!(
-			"Encoding %s of %d bytes is not representable in a das2 stream"
-		)(encode[0], encode[1]));
-	}
-	
-	if(encode[0].startsWith("BE")) return "sun_real4";
-	return "little_endian_real4";
 }
 
 ref Property _info2Summary(ref Property p){
