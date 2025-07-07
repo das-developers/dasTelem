@@ -211,6 +211,28 @@ struct Item {
 		);	
 	}
 
+	@property bool isReal(){
+		return values.match!(
+			(float[3] _) => true,
+			(double[3] _) => true,
+			_ => false
+		);
+	}
+
+	@property bool isInteger(){
+		return values.match!(
+			(byte[3]   _) => true,
+			(ubyte[3]  _) => true,
+			(short[3]  _) => true,
+			(ushort[3] _) => true,
+			(int[3]    _) => true,
+			(uint[3]   _) => true,
+			(long[3]   _) => true,
+			(ulong[3]  _) => true,
+			_ => false
+		);
+	}	
+
 	@property string typeStringOf(){
 		return values.match!(
 			a => typeof(a).stringof   // Matches everything

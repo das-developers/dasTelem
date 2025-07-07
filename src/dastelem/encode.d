@@ -228,6 +228,27 @@ string legacyEncode(Encoding encode){
 	return "little_endian_real4";
 }
 
+
+/++ Get the first component of an item as a DasTime in the given units 
+ +
+ + Note: This function takes care to convert long integer items as 
+ +       integers instead for passing through a double representation
+ +       that loses precision.
+ +/
+DasTime itemTime(Item item, Units units)
+{
+	if(item.isReal){
+		double dTime = item.as!double(0);
+		DasTime dt = units.toTime(dTime);
+	}
+	else{
+		long nTime = item.as!long(0);
+		DasTime dt = units.toTime(nTime);
+	}
+
+	return dt;
+}
+
 /* ************************************************************************* */
 /* Value handling Utilities */
 

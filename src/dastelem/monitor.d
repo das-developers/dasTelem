@@ -5,7 +5,7 @@ module dastelem.monitor;
 import std.json:      JSONType, JSONValue;
 
 import dastelem.item: Item, VAR_ITEM_LEN;
-import dastelem.encode: VarEncoder, chanEncode, calEncode, valEncode;
+import dastelem.encode: VarEncoder, chanEncode, calEncode, valEncode, itemTime;
 
 alias JsonValue = JSONValue;
 alias DAS3 = StreamFmt.v30;
@@ -341,7 +341,7 @@ private struct DsEventSrc(L0PKT)
 
 		_items.clear();
 		_timeEnocder.getItems(_items, 0);
-		DasTime dtEvent = _item2Time(_items[0], _timeEncoder.units());
+		DasTime dtEvent = _items[0].itemTime(_timeEncoder.units());
 		auto events = appender(pEvents);
 
 		// Get everything else

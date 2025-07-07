@@ -347,6 +347,48 @@ string getL0Table(ref Connection conn, ushort uPktId, char[3] aModel){
 /* ************************************************************************ */
 /* Database Output */
 
+private union IDIO {
+	ulong u;
+	char[8] c;   // Ignore vals 4..8, they are used for the packet ID
+	ushort[4] s; // Ignore vals 0..2, they are used for the model
+}
+
+/++ Identifies a packet store, aka a table +/
+public struct PktSrcId {
+	// Saves both the model and the packet ID in one hashable item
+	ulong id = 0L;
+
+	this(char[3] model, ushort id){
+		IDIO b;
+		b.c[0..3] = model[0..3];
+		b.s[2]    = id;
+	}
+
+	@property char[3] mtok(){
+		IDIO b;
+		b.u = _both;
+		return b.c[0..3];
+	}
+
+	@property void mtok(char[3] model){
+		IDIO b;
+		b.u = _both;
+		b.c[0..3] = model[0..3];
+	}
+
+	@property ushort l0id(){
+		IDIO b;
+		b.u = _both;
+		return b.s[2];
+	}
+
+	@property void l0id(ushort id){
+		IDIO b;
+		b.u = _both;
+		b.s[2] = id;
+	}
+}
+
 /++ A potentially long running DB reader.
  +
  + The DB reader has two modes, realtime and not realtime.  
@@ -369,13 +411,13 @@ struct Lv0DbReader
 	Connection _cConn;  // connection is a class, uses reference semantics
 	
 	bool   _empty;
-	L0Pkt!()  _row;        // The current output row, model is fixed
+	L0Pkt!()  _row;     // The current output row
 	bool   _wait;
 	bool   _realTime;
 	bool   _monotonic;  // Skip packets that aren't increasing in time
 	long   _ttHighest;  // The highest time that has been returned
 	long   _ttLimit;    // The highest time to return, stop querying if get this
-	ushort[16] _aId;
+	PktSrcId[16] _aSrc;
 	ushort _validId;
 
 	// zero points for pseudo-realtime output
@@ -389,14 +431,12 @@ struct Lv0DbReader
 	void _issueQuery(long ttBeg, long ttEnd)
 	{
 		// For each inst, model and L0 Pkt ID get the proper table
-		string[ushort] mTbl;
+		string[PktSrcId] mTbl;
 		
 		for(ushort i = 0; i < _validId; ++i){
-			ushort l0id = _aId[i];
-
-			string sTbl = 	getL0Table(_cConn, l0id, _row.mtok);
+			string sTbl = 	getL0Table(_cConn, _aSrc[i].l0id, _aSrc[i].mtok);
 			if(sTbl.length > 0) 
-				mTbl[l0id] = sTbl;
+				mTbl[ _aSrc[i] ] = sTbl;
 		}
 
 		// If there are no tables for the given request, just set empty
@@ -410,11 +450,11 @@ struct Lv0DbReader
 		// this only runs every great now and then
 
 		string[] aSubQueries;
-		foreach(l0id; mTbl.byKey()){
+		foreach(store; mTbl.byKey()){
 
 			aSubQueries ~= format!
-"(select tt2k, segno, crc, packet from \"%s\" where tt2k >= %d and tt2k <= %d)"
-			(mTbl[l0id], ttBeg, ttEnd);
+"(select '%s' as mtok, tt2k, segno, crc, packet from \"%s\" where tt2k >= %d and tt2k <= %d)"
+			(store.mtok, mTbl[store], ttBeg, ttEnd);
 		}
 
 		string sQuery = aSubQueries.join("\nunion all\n");
@@ -435,14 +475,13 @@ struct Lv0DbReader
 	void _setNotifications(){
 
 		// For each inst, model and L0 pkt ID get the proper table
-		string[ushort] mTbl;
+		string[PktSrcId] mTbl;
 		ushort id;
 		for(ushort i = 0; i < _validId; ++i){
-			id = _aId[i];
-
+			
 			// TODO: Add platform lookup by date 
 
-			string sTbl = 	getL0Table(_cConn, id, _row.mtok);
+			string sTbl = 	getL0Table(_cConn, _aSrc[i].l0id, _aSrc[i].mtok);
 			if(sTbl.length > 0){
 				infof(format!"listen %s;"(sTbl));
 				_cConn.exec(format!"listen %s;"(sTbl));
@@ -490,7 +529,8 @@ struct Lv0DbReader
 				stderr.writefln("ERROR: More then one row returned!");
 			}
 
-			_row.ttCal = aTbl[0][0].as!long;
+			_row.mtok  = aTbl[0][0].as!(char[3]);
+			_row.ttCal = aTbl[0][1].as!long;
 			
 			if(_row.ttCal > _ttHighest){ 
 				_ttHighest = _row.ttCal;
@@ -531,17 +571,17 @@ struct Lv0DbReader
 				}
 			}
 
-			if(!aTbl[0][1].isNull)
-				_row.segno = aTbl[0][1].as!short;
+			if(!aTbl[0][2].isNull)
+				_row.segno = aTbl[0][2].as!short;
 			else
 				_row.segno = NOT_SEGMENTED;
 
-			if(!aTbl[0][2].isNull)
-				_row.crc = aTbl[0][2].as!int;
+			if(!aTbl[0][3].isNull)
+				_row.crc = aTbl[0][3].as!int;
 			else
 				_row.crc = -1;
 
-			auto src = aTbl[0][3].as!PGbytea;
+			auto src = aTbl[0][4].as!PGbytea;
 			src.copy(_row.pkt.data[]);
 			//ushort id = _row.pkt.id;
 			//_log.infof("Read ID 0x%03X", id);
@@ -570,11 +610,11 @@ struct Lv0DbReader
 	}
 
 	this(
-		Connection cConn, char[3] aModel, const(ushort[]) pIds, 
+		ref Connection pConn, char[3] aModel, const(ushort[]) pIds, 
 		long ttBeg, long ttEnd, bool bWait = false, bool bRealTime = false, 
 		bool bMonotonic = true
 	){
-		_cConn = cConn;
+		_cConn = pConn;
 		_realTime = bRealTime;
 		_wait = bWait;
 		_monotonic = bMonotonic;
@@ -583,12 +623,15 @@ struct Lv0DbReader
 		_hasTime0  = false;
 
 		for(int i = 0; i < pIds.length; ++i){ 
-			_aId[i] = pIds[i];
-			if(i == 15) break;
+			_aSrc[i].pktId = pIds[i];
+			_aSrc[i].model = aModel;
+
+			enforce( i < 16, "More than 16 table joins are not supported. Use "~
+				"multiple connections and split the request into multiple streams."
+			)
 		}
 
 		_validId = to!ushort(pIds.length);
-		_row.mtok = aModel;
 		_empty = false;
 
 		// If we're going to be realtime setup a listener, if there
@@ -597,6 +640,38 @@ struct Lv0DbReader
 
 		if(!_empty) _issueQuery(ttBeg, ttEnd);
 		if(!_empty) popFront();
+	}
+
+	this(
+		ref Connection pConn, const(PktSrcId[]) pIds, long ttBeg, long ttEnd, 
+		bool bWait = false, bool bRealTime = false, bool bMonotonic = true
+	){
+		_cConn = pConn;
+		_realTime = bRealTime;
+		_wait = bWait;
+		_monotonic = bMonotonic;
+		_ttHighest = ttBeg;
+		_ttLimit   = ttEnd;
+		_hasTime0  = false;
+
+		for(int i = 0; i < pIds.length; ++i){ 
+			_aSrc[i].pktId = pIds[i].pktId;
+			_aSrc[i].model = pIds[i].model;
+			
+			enforce( i < 16, "More than 16 table joins are not supported. Use "~
+				"multiple connections and split the request into multiple streams."
+			)
+		}
+
+		_validId = to!ushort(pIds.length);
+		_empty = false;
+
+		// If we're going to be realtime setup a listener, if there
+		// are no tables that match our request, then
+		if(_wait) _setNotifications();
+
+		if(!_empty) _issueQuery(ttBeg, ttEnd);
+		if(!_empty) popFront();		
 	}
 
 	@property ref L0Pkt!() front() return { return _row;}
@@ -612,4 +687,11 @@ Lv0DbReader lv0DbReader(
 	long ttBeg, long ttEnd, bool bWait, bool bRealTime, bool bMonotonic = true
 ){
 	return Lv0DbReader(conn, aModel, pL0Ids, ttBeg, ttEnd, bWait, bRealTime, bMonotonic);
+}
+
+Lv0DbReader lv0DbReader(
+	Connection conn, const(PktSrcId[]) pIds, long ttBeg, long ttEnd,
+	bool bWait, bool bRealTime, bool bMonotonic = true
+){
+	return Lv0DbReader(conn, pIds, ttBeg, ttEnd, bWait, bRealTime, bMonotonic);
 }

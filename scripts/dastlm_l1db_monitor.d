@@ -20,7 +20,8 @@ import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 import das2.producer: getCmdOpts;
 
-import dastelem.dbase:  as, rangify, Answer, Connection, QueryParams;
+import dastelem.dbase:  as, rangify, Answer, Connection, QueryParams,
+                        PktSrcId;
 import dastelem.config: decompConfig, unsegConfig, codecConfig;
 
 alias JsonValue = JSONValue;
@@ -124,7 +125,7 @@ int main(string[] aArgs)
 	if(!assembly.bValid) return 3;
 
 	// Get the list of L0 IDs that we'll need to monitor
-	if(assembly.pId.length == 0){
+	if(assembly.pSrc.length == 0){
 		errorf("No monitorable L0 packet IDs found.");
 		return 4;
 	}
@@ -176,7 +177,7 @@ int main(string[] aArgs)
 	size_t uPkts = 0;
 	size_t uRngEvents = 0;
 	try{
-		lv0DBReader(conn, pTables, ttBeg, ttEnd, bWait, bRealTime)
+		lv0DBReader(conn, assembly.pSrc, ttBeg, ttEnd, bWait, bRealTime)
 			.plugDecomp(plugins)
 			.tee!( _ => uPkts++)
 			.unsegment(jvUsegConf)	
@@ -267,12 +268,22 @@ struct AsmInfo{
 	bool bValid = false;
 	DasTime dtBeg;
 	DasTime dtEnd;
-	ushort[] pId;    // All IDs for alls datasets
-	InstInfo[] pInst; // Info needed for all codec sets
+	PktSrcId[] pSrcs;  // All models + packet IDs for all datasets
+	InstInfo[] pInst;  // Info needed for all codec sets
 
-	private void _addId(ushort uIdL0){
-		if(!this.pId.canFind(uIdL0))
-			this.pId ~= [uIdL0];
+	private void _addSrc(char[3] model, ushort uIdL0){
+		PktSrcId src;
+		src.mtok = model;
+		src.l0id = uIdL0;
+		if(!this.pSrc.canFind(src))
+			this.pSrc ~= [src];
+	}
+
+	private char[3] _str2Model(string sModel){
+		char[3] token = '\0';
+		foreach(i; 0 .. sModel.length)
+			token[i] = sModel[i];
+		return token;
 	}
 
 	this(ref Connection conn, string sAsm, string sBeg, string sEnd){
@@ -358,7 +369,7 @@ select distinct dataset, param, l0id from ds_var_chan_t
 				ushort uId = subRow["l0id"].as!ushort;
 				string sDs = subRow["dataset"].as!string;
 				string sParam = subRow["param"].as!string;
-				_addId(uId);
+				_addSrc(_str2Model(sModel), uId);
 				inst.addId(uId);
 				inst.addDs(sDs);
 				inst.addParam(sParam);
