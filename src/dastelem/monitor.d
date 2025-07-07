@@ -2,7 +2,8 @@
 
 module dastelem.monitor;
 
-import std.json:      JSONType, JSONValue;
+import std.json:     JSONType, JSONValue;
+import std.range:    ElementType, isInputRange;
 
 import dastelem.item: Item, VAR_ITEM_LEN;
 import dastelem.encode: VarEncoder, chanEncode, calEncode, valEncode, itemTime;
@@ -15,12 +16,14 @@ alias DAS3 = StreamFmt.v30;
 
 enum Alarm {none=0, redLo, yellowLo, yellowHi, redHi};
 
-public struct Event{
+/* Note, returning to normal IS an event! */
+public struct PointEvent{
+	string param;       /++ The full instrument/dataset/param that triggered +/
 	Alarm alarm;        /++ The triggered alarm +/
 	DasTime dt;         /++ The time of the event +/
-	string name;        /++ The full instrument/dataset/param that triggered +/
 	Item compare;       /++ The comparison value +/
 	Item value;         /++ Event value +/
+	Units units;        /++ Value units +/
 }
 
 /++ An input stream that coverts raw packets to alarm events +/
@@ -29,7 +32,7 @@ public Monitor!(PR) monitor(PR)(PR packets, JsonValue jvInstConf){
 }
 
 public struct Monitor(PR)
-	if(isInputRange!R && isUsableL0Pkt!(ElementType!R) )
+	if(isInputRange!PR && isUsableL0Pkt!(ElementType!PR) )
 {
 	alias L0PKT = ElementType!PR;
 
@@ -55,8 +58,7 @@ public struct Monitor(PR)
 			}
 		}
 
-		// Read until events not empty or packets run out
-		_loadQueue();
+		_loadQueue();  // Read until events not empty or packets run out
 	}
 
 	/++ Reads packets until out-of-range events are found.
@@ -74,7 +76,7 @@ public struct Monitor(PR)
 
 private:
 	DsEventSource[] _pCodecs;
-	Event[] _pEvents;
+	PointEvent[] _pEvents;
 	int[]   _pL0Ids;  // would like to make this a stack item
 
 	void _loadQueue()
@@ -114,7 +116,6 @@ private:
 	}
 }
 
-
 /* ************************************************************************* */
 /* Per Dataset event extraction */
 
@@ -141,11 +142,18 @@ Item propValToItem(string sPath, ref JsonValue jvProp)
 	return item;
 }
 
+/++ An input range that produces alarm state events. 
+ +
+ + Each out-of range generates an event.  Data that was out of range
+ + but returns to in-range generates an event as well.
+ +/
 private struct DsEventSrc(L0PKT) 
 	if(isUsableL0Pkt!L0PKT)
 {
 	VarEncoder   _timeEncoder;
 	VarEncoder[] _dataEncoders;
+	Alarm[] _dataAlarm;
+	PR _packets;
 
 	// Name the indicies
 	enum Limit:size_t {validMin = 0, warnMin, nomMin, nomMax, warnMax, validMax };
@@ -156,8 +164,9 @@ private struct DsEventSrc(L0PKT)
 	string _sInst;
 	string _Ds;
 
-	this(string sInst, string sDs, ref JsonValue jvDs)
+	this(PR pktRange, string sInst, string sDs, ref JsonValue jvDs)
 	{
+		_packets = pktRange;
 		_sInst = sInst;
 		_sDs = sDs;
 		_setTimeEncoder(jvDs);  // Time is special and always 1st
@@ -170,7 +179,7 @@ private struct DsEventSrc(L0PKT)
 		// Ask my var codects which L0 packet IDs they care about. Only looks at
 		// the data encoders since time is assumed to be in the associated packet.
 		int[] pIds;
-		foreach(ref encoder; _varEncoders){
+		foreach(ref encoder; _dataEncoders){
 			foreach(int nL0Id; encoder.idLevel0())
 				if(!pIds.canFind(nL0Id)) pIds ~= [nL0Id];
 		}
@@ -246,7 +255,7 @@ private struct DsEventSrc(L0PKT)
 		// 
 		VarCalib calibrator = VarCalib(jvCal, sConfPath, chanEncode(jvVar, pPath));
 
-		_varEncoders ~= [ 
+		_dataEncoders ~= [ 
 			VarEncoder(jvVar, DATA, sConfPath, tQLEnc[0], tQLEnc[1], calibrator) 
 		];
 
@@ -259,7 +268,7 @@ private struct DsEventSrc(L0PKT)
 		// format dependent
 		Encoding tEnc = valEncode!SF(chanEncode(jvVar, pPath));
 
-		_varEncoders ~= [ VarEncoder(jvVar, DATA, sConfPath, tEnc[0], tEnc[1]) ];
+		_dataEncoders ~= [ VarEncoder(jvVar, DATA, sConfPath, tEnc[0], tEnc[1]) ];
 	}
 
 	private void _varLimits(ref JsonValue jvProps, string sConfPath)
@@ -317,6 +326,9 @@ private struct DsEventSrc(L0PKT)
 				if(!bTryCal)
 					_varCodec(jvParam["vars"][sUse], sPath, DATA);
 
+				// Default to last packet being in an "all clear" state
+				_dataAlarm ~= [Alarm.none];
+
 				// Now get the limits for this item
 				_varLimits(jvParam["properties"], sPath);
 			}
@@ -357,7 +369,8 @@ private struct DsEventSrc(L0PKT)
 				if(!_limits[Limit.validMax].isNull && (item > _limits[Limit.VAL_MAX]))
 					continue;
 
-				Event event;
+				PointEvent event;
+				event.alarm = Alarm.none;
 
 				// Check boundaries from outside to inside.
 				// NOTE: A single packet can generate multiple events!
@@ -379,14 +392,210 @@ private struct DsEventSrc(L0PKT)
 					event.compare = _limits[Limit.nomMax];
 				}
 
-				// If the event alarm state isn't none, then this is a keeper
-				if(event.alarm != Alarm.none){
+				// If the alarm state has changed, generate an event
+				if(event.alarm != _dataAlarm[iEnc]){
 					event.dt = dtEvent;
 					event.value = item;
-					event.name  = _dataEncoders[iEnc].name();
+					event.param = _dataEncoders[iEnc].name();
+					event.units = _dataEncoders[iEnc].units();
 					events.put(event);
 				}
 			}
 		}
+	}
+}
+
+/* ************************************************************************* */
+/* Event Accumlation into Alarm Blocks */
+
+EventAccum!PR eventAccum(PR)(PR rng){
+	return EventAccum!PR(rng);
+}
+
+struct BlockEvent {
+	//string param;   /++ Full parameter name +/
+	Alarm  alarm;     /++ The highest problem +/
+	bool   oscil;     /++ The values had both min and max extreams +/
+	bool   ended;     /++ The event has a known end time +/
+	DasTime[2] dtRng; /++ The time range of the event +/
+	double extream;   /++ The furthest departure from a range +/
+	double limit;     /++ The limit that was most egregiously surpassed +/
+	Units  units;     /++ The value units +/
+}
+
+/++ Extended event input range
+ + 
+ + A single out of range value starts an extended event as long as values
+ + are out of range the event continues.  Once data return to normal the, 
+ + extended event ends. If the upstream range is empty, all open entended
+ + events are closed.
+ +/
+struct EventAccum(ER) 
+	if(isInputRange!ER && is (ElementType!ER : PointEvent) )	
+{
+public:
+	this(ER eventRng){
+		_pointEvents = eventRng;
+		_empty = true;
+		if(!_pointEvents.empty()){
+			// If this hit an event right away we're loaded, else, start pop-in
+			if(!_setCurrentEvent(_pointEvents.front)) 
+
+				popFront();  // since lead event could be alarm.none, we may need more.
+		}
+	}
+
+	@property BlockEvent front() { return _curEvent; }
+
+	@property bool empty() { return _empty; }
+
+	void popFront(){
+		/* Event rounting:
+
+	  	New PointEvent Exists ->
+	   1. If new point event is none, see if it closes any open block events
+
+	      -> If it doesn't ignore it (next event)
+		   -> If it does, close the event and set it current 
+		        Then remove the closed event from the event list (done)
+
+      2. If a new point event is non-none see if it contributes to an
+		   existing block event.
+		
+		   -> If it doesn't, start a new event and set it current (done)
+		   -> if it does update the corresponding block event (next event)
+
+		PointEvent source drained ->
+
+			Start closing events each time popFront is called.
+			If no more events to close, set empty
+
+		*/
+		while(true){
+			bool bDrain = _pointEvents.empty;
+
+			if(!bDrain){
+				_pointEvents.popFront();
+				bDrain = _pointEvents.empty;
+			}
+
+			if(bDrain){
+				_empty = ! _setCurrentEvent();
+				return;
+			}
+
+			// Not in drain mode, loop until we hit drain mode or we have something
+			if(_setCurrentEvent(_pointEvents.front))
+				break;
+		}
+	}
+
+private:
+	bool _empty;
+	BlockEvent _curEvent;
+	BlockEvent[string] _mBlkEvents;
+	ER _pointEvents;
+
+	/* Drain Mode:
+	   This version of the function closes out the oldest open block event 
+	   and sets it current.  If no open block events exist, it return false. 
+	
+		If this returns false, you're empty.
+	*/
+	private bool _setCurrentEvent(){
+		bool bSetOne = false;
+		foreach(string sParam, ref BlockEvent event; _mBlkEvents){
+			// Close off the event and set it current
+			event.dtRng[1] = event.dtRng[0] + 8.0;
+			_curEvent = event;
+			_mBlkEvents.remove(sParam);
+			bSetOne = true;
+			break;
+		}
+		return bSetOne;
+	}
+
+	/* Fill Mode:
+		This version of the function updates block events from input point events
+	   and returns true if enough events were provided to set one current. 
+	
+		Basically if this returns false, keep feeding events if you have more
+	*/
+	private bool _setCurrentEvent(ref PointEvent point){
+		/+ 
+		New PointEvent Exists ->
+	   1. If new point event is none, see if it closes any open block events
+
+	      -> If it doesn't ignore it (next event)
+		   -> If it does, close the event and set it current 
+		        Then remove the closed event from the event list (done)
+
+      2. If a new point event is non-none see if it contributes to an
+		   existing block event.
+		
+		   -> If it doesn't, start a new event and set it current (done)
+		   -> if it does update the corresponding block event (next event)
+		+/
+		if(point.alarm == Alarm.none){
+			if(point.param in _mBlkEvents){
+				_curEvent = _mBlkEvents[point.param];
+				_mBlkEvents.remove(point.param);
+				_curEvent.dtRng[1] = point.dt;
+				_curEvent.ended = true;
+				return true;  // <-- has a current event to emit
+			}
+			return false;    // <-- none alarm closed nothing
+		}
+		else{
+			if(point.param in _mBlkEvents){
+				// Can be used to update an event
+				_mBlkEvents[point.param].;
+
+				
+				CALC_EXTREAM_UPDATE;
+				CHECK_OSCIL;
+
+				return false;  // <-- event not closed, need more points
+			}
+			else{
+				// Start a new event and make it current
+				BlockEvent event;
+				event.alarm = point.alarm;
+				event.oscil = false;
+				event.ended = false;
+				event.dtRng[0] = point.dt;
+				event.units = point.units;
+				event.limit = point.compare.as!double(0);
+				Item tmp = point.value - point.compare;
+				event.extream = fabs(tmp.as!double(0));
+				_mBlkEvents[point.param] = event;
+				_curEvent = event;
+				return true;  // <-- has a current event to emit!
+			}
+		}
+	}
+
+	
+}
+
+/* ************************************************************************* */
+/* Writing Alarm Blocks as text logs */
+
+TextEventWriter!ER textEventWriter(ER)(ER _blkEventRng){
+	return TextEventWriter!ER(_blkEventRng);
+}
+
+struct TextEventWriter(ER)
+	if(isInputRange!ER && is (ElementType!ER : BlockEvent) )
+{
+	string _description;
+
+	@property string front(){ return _description; }
+
+	@property bool empty(){return (_description.length == 0); }
+
+	void popFront(){
+
+
 	}
 }

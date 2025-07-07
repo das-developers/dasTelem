@@ -10,7 +10,7 @@ import std.array:     array;
 import std.conv:      to;
 import std.datetime:  DateTime;
 import std.json:      JSONValue, parseJSON;
-import std.range:     tee;
+import std.range:     ElementType, isInputRange, tee;
 import std.process:   environment;
 import std.stdio:     stderr, stdout, write, writeln, writef;
 import std.string:    format, join, toLower;
@@ -20,9 +20,10 @@ import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 import das2.producer: getCmdOpts;
 
-import dastelem.dbase:  as, rangify, Answer, Connection, QueryParams,
-                        PktSrcId;
-import dastelem.config: decompConfig, unsegConfig, codecConfig;
+import dastelem.dbase:   as, rangify, Answer, Connection, QueryParams,
+                         PktSrcId;
+import dastelem.config:  decompConfig, unsegConfig, codecConfig;
+import dastelem.monitor: monitor, Alarm, PointEvent;
 
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON; 
@@ -182,6 +183,7 @@ int main(string[] aArgs)
 			.tee!( _ => uPkts++)
 			.unsegment(jvUsegConf)	
 			.monitor(jvInstCodecs)
+			.eventAccum()
 			//.statusPage()
 			.tee!( _ => uRngEvents++)
 			.textEventWriter()
@@ -193,11 +195,11 @@ int main(string[] aArgs)
 	}
 	
 	if(uRngEvents == 0){
-		stderr.writeln(format!"No out of range events in %d packets"(uRngEvents));
+		stderr.writeln(format!"No out of range regions in %d packets"(uRngEvents));
 		return 0;
 	}
 	else{
-		stderr.writeln(format!"%d out of range events in %d packets"(uRngEvents, uPkts));
+		stderr.writeln(format!"%d out of range regions in %d packets"(uRngEvents, uPkts));
 		return 3;
 	}
 }
