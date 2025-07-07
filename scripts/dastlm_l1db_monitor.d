@@ -178,16 +178,16 @@ int main(string[] aArgs)
 	size_t uPkts = 0;
 	size_t uRngEvents = 0;
 	try{
-		lv0DBReader(conn, assembly.pSrc, ttBeg, ttEnd, bWait, bRealTime)
+		uRngEvents = 
+			lv0DBReader(conn, assembly.pSrc, ttBeg, ttEnd, bWait, bRealTime)
 			.plugDecomp(plugins)
 			.tee!( _ => uPkts++)
 			.unsegment(jvUsegConf)	
-			.monitor(jvInstCodecs)
+			.limitMonitor(jvInstCodecs)
 			.eventAccum()
 			//.statusPage()
-			.tee!( _ => uRngEvents++)
-			.textEventWriter()
-			.copy(fileOut.LockingTextWriter());
+			.eventWriter(stdout)
+			.count();
 	}
 	catch(Exception ex){
 		errorf(ex.msg);

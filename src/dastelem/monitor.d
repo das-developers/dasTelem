@@ -2,6 +2,7 @@
 
 module dastelem.monitor;
 
+import std.conv:     to;
 import std.json:     JSONType, JSONValue;
 import std.range:    ElementType, isInputRange;
 
@@ -16,6 +17,17 @@ alias DAS3 = StreamFmt.v30;
 
 enum Alarm {none=0, redLo, yellowLo, yellowHi, redHi};
 
+string toString(Alarm alarm){
+
+	switch(alarm){
+	case Alarm.none: return "none";
+	case Alarm.none: return "red_low";
+	case Alarm.none: return "yellow_low";
+	case Alarm.none: return "yellow_high";
+	case Alarm.none: return "red_high";
+	}
+}
+
 /* Note, returning to normal IS an event! */
 public struct PointEvent{
 	string param;       /++ The full instrument/dataset/param that triggered +/
@@ -27,11 +39,11 @@ public struct PointEvent{
 }
 
 /++ An input stream that coverts raw packets to alarm events +/
-public Monitor!(PR) monitor(PR)(PR packets, JsonValue jvInstConf){
-	return Monitor!(PR)(packets, jvInstConf);	
+public LimitMonitor!(PR) limitMonitor(PR)(PR packets, JsonValue jvInstConf){
+	return LimitMonitor!(PR)(packets, jvInstConf);	
 }
 
-public struct Monitor(PR)
+public struct LimitMonitor(PR)
 	if(isInputRange!PR && isUsableL0Pkt!(ElementType!PR) )
 {
 	alias L0PKT = ElementType!PR;
@@ -413,12 +425,12 @@ EventAccum!PR eventAccum(PR)(PR rng){
 }
 
 struct BlockEvent {
-	//string param;   /++ Full parameter name +/
+	string param;   /++ Full parameter name +/
 	Alarm  alarm;     /++ The highest problem +/
 	bool   oscil;     /++ The values had both min and max extreams +/
 	bool   ended;     /++ The event has a known end time +/
 	DasTime[2] dtRng; /++ The time range of the event +/
-	double extream;   /++ The furthest departure from a range +/
+	double extreme;   /++ The furthest departure from a range +/
 	double limit;     /++ The limit that was most egregiously surpassed +/
 	Units  units;     /++ The value units +/
 }
@@ -505,8 +517,15 @@ private:
 	private bool _setCurrentEvent(){
 		bool bSetOne = false;
 		foreach(string sParam, ref BlockEvent event; _mBlkEvents){
-			// Close off the event and set it current
-			event.dtRng[1] = event.dtRng[0] + 8.0;
+
+			// Close off an event, extend time since we don't know how long the
+			// problem persisted since a valid point never came in.
+			if(event.dtRng[1].year < 2000 )
+				event.dtRng[1] = event.dtRng[0] + 8.0;
+			else
+				event.dtRng[1] += 8.0;
+			event.ended = false;  // <-- didn't actually see an in-range value!
+			
 			_curEvent = event;
 			_mBlkEvents.remove(sParam);
 			bSetOne = true;
@@ -549,17 +568,33 @@ private:
 		else{
 			if(point.param in _mBlkEvents){
 				// Can be used to update an event
-				_mBlkEvents[point.param].;
+				BlockEvent* pEvent = &(_mBlkEvents[point.param]);
 
-				
-				CALC_EXTREAM_UPDATE;
-				CHECK_OSCIL;
+				pEvent.dtRng[1] = point.dt; // Extend known time of problem
+
+				assert(point.units == pEvent.units);   // Sanity check
+
+				Item tmp = point.value - point.compare;
+				double fNewExtream = tmp.as!double(0);
+
+				if(fabs(fNewExtream) > fabs(pEvent.extream)){ 
+					pEvent.extream = fNewExtream;
+					pEvent.limit = point.compare.as!double(0);
+					pEvent.alarm = point.alarm;
+					if(!pEvent.oscil){
+						// If the sign of the extream changed, we have an oscillation
+						int a = (fNewExtream >= 0) ? 1 : -1;
+						int b = (pEvent.extream >= 0) ? 1 : -1;
+						pEvent.oscil = (a - b)  // if same we get 0 => false.
+					}
+				}
 
 				return false;  // <-- event not closed, need more points
 			}
 			else{
 				// Start a new event and make it current
 				BlockEvent event;
+				event.param = point.param;
 				event.alarm = point.alarm;
 				event.oscil = false;
 				event.ended = false;
@@ -567,7 +602,7 @@ private:
 				event.units = point.units;
 				event.limit = point.compare.as!double(0);
 				Item tmp = point.value - point.compare;
-				event.extream = fabs(tmp.as!double(0));
+				event.extream = tmp.as!double(0);
 				_mBlkEvents[point.param] = event;
 				_curEvent = event;
 				return true;  // <-- has a current event to emit!
@@ -581,21 +616,66 @@ private:
 /* ************************************************************************* */
 /* Writing Alarm Blocks as text logs */
 
-TextEventWriter!ER textEventWriter(ER)(ER _blkEventRng){
+TextEventWriter!ER eventWriter(ER)(ER _blkEventRng){
 	return TextEventWriter!ER(_blkEventRng);
 }
 
-struct TextEventWriter(ER)
+struct eventWriter(ER)
 	if(isInputRange!ER && is (ElementType!ER : BlockEvent) )
 {
-	string _description;
 
-	@property string front(){ return _description; }
+	this(ER events, File outfile, string sAsmInfo = ""){
+		_events  = events;
+		_outfile = outfile;
+		_empty = _events.empty;
+		_asmInfo = sAsmInfo;
+		if(!_empty){
+			_curEvent = _events.front;
+			_writeCurrent(true);
+		}
+	}
 
-	@property bool empty(){return (_description.length == 0); }
+	@property string front(){ return _curEvent; }
+
+	@property bool empty(){return _empty; }
 
 	void popFront(){
+		_events.popFront();
+		_empty = _events.empty;
 
+		if(!_empty){
+			_curEvent = _events.front;
+			_writeCurrent();
+		}
+	}
 
+private:
+	ER _events;
+	ElementType!ER _curEvent;
+	bool _empty;
+	File _outfile;
+	string _asmInfo;
+
+	void _writeCurrent(bool bAddHdr = false){
+
+		if(bAddHdr){
+			if(_asmInfo.length > 0)
+				outfile.write(format!"\"%s\",,,,,,,\r\n");
+			
+			outfile.write(
+				"\"Begin\",\"End\",\"Param\",\"Alarm\",\"Limit\",\"Extreme\",\"Units\",\"Returned\"\r\n"
+			);
+		}
+
+		_outfile.write(format!"%s,%s,\"%s\",\"%s\",%.4e,%.4.,\"%s\",\"%s\"\r\n"(
+			_curEvent.dtRng[0].isoc(3),
+			_curEvent.dtRng[1].isoc(3),
+			_curEvent.param,
+			toString(_curEvent.alarm),
+			_curEvent.limit,
+			_curEvent.extreme,
+			_curEvent.units,
+			_curEvent.ended ? "yes" : "no"
+		));
 	}
 }
