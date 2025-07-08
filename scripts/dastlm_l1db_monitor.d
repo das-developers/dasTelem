@@ -5,7 +5,7 @@
    dependency "dastelem" version="*" path="../"
 +/
 
-import std.algorithm: canFind, map, maxElement;
+import std.algorithm: canFind, count, map, maxElement;
 import std.array:     array;
 import std.conv:      to;
 import std.datetime:  DateTime;

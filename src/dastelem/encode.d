@@ -565,6 +565,14 @@ private:
 	VarCalib _calibrator;
 
 public:
+
+	// Post-blit fix-ups
+	this(this){
+		_pL0Ids = _pL0Ids.dup;
+		_channels = _channels.dup;
+		_fill = _fill.dup;
+	}
+
 	this(
 		ref JsonValue jvVar, bool bCoord, string sConfPath, string sEnc,
 		short nLen, VarCalib calib = VarCalib.init

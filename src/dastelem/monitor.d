@@ -10,6 +10,7 @@ import std.format:    format;
 import std.json:      JSONType, JSONValue;
 import std.math:      fabs;
 import std.range:     ElementType, isInputRange;
+import std.stdio:     File;
 import std.string:    join;
 
 import das2.log:      warnf;
@@ -535,7 +536,7 @@ public:
 			}
 
 			if(bDrain){
-				_empty = ! _setCurrentEvent();
+				_empty = ! _setCurrentEvent(); // if can't drain, I'm done
 				return;
 			}
 
@@ -659,8 +660,10 @@ private:
 /* ************************************************************************* */
 /* Writing Alarm Blocks as text logs */
 
-EventWriter!ER eventWriter(ER)(ER _blkEventRng){
-	return EventWriter!ER(_blkEventRng);
+EventWriter!ER eventWriter(ER)(
+	ER _blkEventRng, File outfile, string sAsmDesc = ""
+){
+	return EventWriter!ER(_blkEventRng, outfile, sAsmDesc);
 }
 
 struct EventWriter(ER)
@@ -678,7 +681,7 @@ struct EventWriter(ER)
 		}
 	}
 
-	@property string front(){ return _curEvent; }
+	@property BlockEvent front(){ return _curEvent; }
 
 	@property bool empty(){return _empty; }
 
@@ -703,14 +706,14 @@ private:
 
 		if(bAddHdr){
 			if(_asmInfo.length > 0)
-				outfile.write(format!"\"%s\",,,,,,,\r\n");
+				_outfile.write(format!"\"%s\",,,,,,,\r\n"(_asmInfo));
 			
-			outfile.write(
+			_outfile.write(
 				"\"Begin\",\"End\",\"Param\",\"Alarm\",\"Limit\",\"Extreme\",\"Units\",\"Returned\"\r\n"
 			);
 		}
 
-		_outfile.write(format!"%s,%s,\"%s\",\"%s\",%.4e,%.4.,\"%s\",\"%s\"\r\n"(
+		_outfile.write(format!"%s,%s,\"%s\",\"%s\",%.4e,%.4e,\"%s\",\"%s\"\r\n"(
 			_curEvent.dtRng[0].isoc(3),
 			_curEvent.dtRng[1].isoc(3),
 			_curEvent.param,
