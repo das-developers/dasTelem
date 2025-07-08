@@ -74,12 +74,26 @@ int main(string[] aArgs)
 		format unless the special strings `now` or `forever` are used.
 		",
 
+		// Footer
 		"ENVIRONMENT\v
 		DASTELEM - Sets default PostgreSQL connection string, may still be
 		overridden using the -d option.\v
 		\v
+		EXAMPLES\v
+		Display all assemblies that can be monitored for limit violations:\v
+		\v
+		\f"~sProg~" -L\v
+		\v
+		Look for limit violations of assembly MEB1 in a past time range:\v
+		\v
+		\f"~sProg~" MEB1 2024-07-01 2024-08-01\v
+		\v
+		Start a real time watch of assembly SV2 that runs indefinitly:\v
+		\v
+		\f"~sProg~" -w SV2 now forever > limit_check.csv\v
+		\v
 		AUTHOR\v
-		Chris Piker <chris-piker@uiowa.edu>", // footer
+		Chris Piker <chris-piker@uiowa.edu>\v", // footer
 
 		// arguments
 		"level|l",
