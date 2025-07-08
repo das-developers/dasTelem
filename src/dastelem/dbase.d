@@ -356,36 +356,39 @@ private union IDIO {
 /++ Identifies a packet store, aka a table +/
 public struct PktSrcId {
 	// Saves both the model and the packet ID in one hashable item
-	ulong id = 0L;
+	ulong _id = 0L;
 
 	this(char[3] model, ushort id){
 		IDIO b;
 		b.c[0..3] = model[0..3];
 		b.s[2]    = id;
+		_id = b.u;
 	}
 
 	@property char[3] model() const {
 		IDIO b;
-		b.u = id;
+		b.u = _id;
 		return b.c[0..3];
 	}
 
 	@property void model(char[3] model){
 		IDIO b;
-		b.u = id;
+		b.u = _id;
 		b.c[0..3] = model[0..3];
+		_id = b.u;
 	}
 
 	@property ushort pktId() const {
 		IDIO b;
-		b.u = id;
+		b.u = _id;
 		return b.s[2];
 	}
 
 	@property void pktId(ushort id){
 		IDIO b;
-		b.u = id;
+		b.u = _id;
 		b.s[2] = id;
+		_id = b.u;
 	}
 }
 

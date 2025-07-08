@@ -346,9 +346,7 @@ struct Item {
 	}
 
 	int opCmp(const Item other) const {
-		if( ((comps != 0) && (other.comps != 0)) ||
-			 ((comps != 1) && (other.comps != 1))
-		)
+		if( (comps != other.comps) || (comps > 1) )
 			throw new MatchException(
 				"Ordered comparisions require Items with only a single component"
 			);

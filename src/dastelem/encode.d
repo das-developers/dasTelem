@@ -1050,7 +1050,21 @@ public:
 		return getItems(output, to!size_t(nItems));
 	}
 
-	size_t getItems(ref Appender!(Item[]) output, size_t uMax){
+	/++ Directly get intermediate multi-type items from encoder storage.
+	 +
+	 + Params:
+	 +    output = An appender to store the returned items
+	 +
+	 +    uMax = The maximum number of items to read.  Since there's no point
+	 +       in calling this fuction to retrieve nothing, a value of 0 indicates
+	 +       "all items available".
+	 +
+	 + Returns:
+	 +    Intermediate stage `Item` values for each parsed input field.
+	 +    Items are a discriminated union that can hold scalars, vectors, or 
+	 +    text and byte strings.
+	 +/
+	size_t getItems(ref Appender!(Item[]) output, size_t uMax = 0){
 
 		// Special checks if pulling data from a packet channel
 		if(!_colDecoder.valid){

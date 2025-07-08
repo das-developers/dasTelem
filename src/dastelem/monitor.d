@@ -13,7 +13,7 @@ import std.range:     ElementType, isInputRange;
 import std.stdio:     File;
 import std.string:    join;
 
-import das2.log:      warnf;
+import das2.log:      debugf, warnf, errorf;
 import das2.producer: ProdException, StreamExc, StreamFmt;
 import das2.time:     DasTime;
 import das2.units:    Units;
@@ -131,6 +131,7 @@ private:
 
 				bool bRead = false;
 				foreach(ref codec; _pCodecs){
+					// Calling readPkt clears out any data hanging around
 					if(codec.readPkt(_packets.front))
 						bRead = true;
 				}
@@ -156,7 +157,7 @@ Item propValToItem(string sPath, ref JsonValue jvProp)
 {
 	Item item = Item(null);
 
-	if(!("value" in jvProp) || !("time" in jvProp) || !("name" in jvProp)){ 
+	if(!("value" in jvProp) ||  !("name" in jvProp)){ 
 		warnf("Invalid property in %s", sPath);
 		return item;
 	}
@@ -164,7 +165,7 @@ Item propValToItem(string sPath, ref JsonValue jvProp)
 	switch(jvProp["type"].str){
 
 	case "real":    item = to!double(jvProp["value"].str); break;
-	case "integer": item = to!long(jvProp["[value"].str);  break;
+	case "integer": item = to!long(jvProp["value"].str);  break;
 	default:
 		warnf(
 			"Don't know how to compare against non-numeric limits in %s property %s",
@@ -189,6 +190,8 @@ private struct DsEventSrc(L0PKT)
 
 	enum COORD = true;
 	enum DATA  = false;
+	enum MAX_IDS = 16;
+	enum sMAX_IDS = "16";
 
 	// Name the indicies
 	enum Limit:size_t {validMin = 0, warnMin, nomMin, nomMax, warnMax, validMax };
@@ -198,11 +201,17 @@ private struct DsEventSrc(L0PKT)
 
 	string _sInst;
 	string _sDs;
+	int[MAX_IDS] _aPktIds;       // My packets, don't care about others
+	size_t _nIds;
+
+	bool _hasData;  // <-- support for the readPkt() addEvents() chain
 
 	this(string sInst, string sDs, ref JsonValue jvDs)
 	{
 		_sInst = sInst;
 		_sDs = sDs;
+		_nIds = 0;
+		_hasData = false;
 		_setTimeEncoder(jvDs);  // Time is special and always 1st
 		_setDataEncoders(jvDs);  // Data params are different
 	}
@@ -304,6 +313,14 @@ private struct DsEventSrc(L0PKT)
 			VarEncoder(jvVar, DATA, sConfPath, tQLEnc[0], tQLEnc[1], calibrator) 
 		];
 
+		foreach(id; _dataEncoders[$-1].idLevel0()){
+			if((_nIds == 0) || (!(_aPktIds[0.._nIds].canFind(id)))){
+				enforce(_nIds < MAX_IDS, "At most "~sMAX_IDS~" packet IDs supported per dataset");
+				_aPktIds[_nIds] = id;
+				++_nIds;
+			}
+		}
+
 		return true;
 	}
 
@@ -355,13 +372,13 @@ private struct DsEventSrc(L0PKT)
 
 				bool bTryCal = ("cals" in jvDim) && (sUse in jvDim["cals"]);
 
-				if(!("shape" in jvDim) || (jvDim["shape"].array[0].integer == 0))
+				if(!("shape" in jvVar) || (jvVar["shape"].array[0].integer == 0))
 					throw new ProdException(StreamExc.Server, format!(
 						"Packet shape data missing for %s")(pPath.join("/"))
 					);
 				
-				if(!("column" in jvDim) && 
-					(!("packet" in jvDim) || !("channels" in jvDim["packet"]))
+				if(!("column" in jvVar) && 
+					(!("packet" in jvVar) || !("channels" in jvVar["packet"]))
 				)
 					throw new ProdException(StreamExc.Server, format!(
 						"No defined column or packet source for %s")(pPath.join("/"))
@@ -385,26 +402,56 @@ private struct DsEventSrc(L0PKT)
 		}
 	}
 
-
-	/++ Read all data for a packet +/
+	/++ Read any data you can from this packet 
+	 +
+	 + Returns:
+	 +   true if this packet provides data this Dataset reader cares about,
+	 +   false otherwise
+	 +/
 	bool readPkt(ref L0PKT packet){
+
+		int nPktId = to!int(packet.id);
+
+		// If this is not a packet I care about, don't try to read it 
+		// and clear out existing good data!
+		if(!_aPktIds[0.._nIds].canFind(nPktId))
+			return false;
+
+		// Tell my time codec to ingest data, return false if it can't
+		if(!_timeEncoder.readPkt(packet)){
+			errorf(format!"Couldn't get time values for the '%s' variable from an x%03x packet"(
+				_timeEncoder.name, packet.id
+			));
+			return false;
+		}
+
 		// Tell all my codecs to ingest a packet, return true if read anything
-		bool bAny = false;
+		_hasData = false;
 		foreach(ref encoder; _dataEncoders){
 			if(encoder.readPkt(packet)) 
-				bAny = true;
+				_hasData = true;
 		}
-		return bAny;
+
+		debugf("New data for %s/%s", _sInst, _sDs);
+
+		return _hasData;
 	}
 
 
 	/++ Check the data for limit violations +/
-	size_t addEvents(PointEvent[] pEvents){
-
+	size_t addEvents(PointEvent[] pEvents)
+	{
 		size_t uAdded = 0;
 
+		if(!_hasData)
+			return 0;
+
 		_items.clear();
-		_timeEncoder.getItems(_items, 0);
+		if(_timeEncoder.getItems(_items, 1) == 0){
+			errorf(format!"No time data in %s"(_timeEncoder.name));
+			return 0;
+		}
+
 		Item[] pItems = _items[];
 		DasTime dtEvent = pItems[0].itemTime(_timeEncoder.units());
 		auto events = appender(pEvents);

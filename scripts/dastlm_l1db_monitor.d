@@ -231,7 +231,7 @@ int main(string[] aArgs)
 			.count();
 	}
 	catch(Exception ex){
-		errorf(ex.msg);
+		errorf(ex.toString() /* ex.msg */);
 		return 13;
 	}
 	
