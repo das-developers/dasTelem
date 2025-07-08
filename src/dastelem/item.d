@@ -1,4 +1,30 @@
 /++ Container for any type of das3 value, both scalars and vectors +/
+
+
+/* Debugging Note ************************************************************* 
+
+ NOTE: This code makes heavy use of SumType.
+
+ SumType code is sometimes hard to debug because match handlers are checked
+ using compile time reflection via:
+
+     __traits(compiles)
+
+ As of dmd frontend 2.109 there is in general no nice way to get the 
+ compiler error when __traits(compiles) fails.  One way to work around the
+ problem is build with -v:
+
+    dub build --single --vverbose
+
+ then copy-n-paste the compiler invocation that failed adding extra args:
+
+    dmd [bunch of stuff] -verrors=spec  > temp.txt 2>&1
+
+ then grep for this module, i.e.:
+
+    grep 'dastelem/item.d' verrors.txt
+
+ *************************************************************************** */
 module dastelem.item;
 
 import core.exception: RangeError;
@@ -319,14 +345,18 @@ struct Item {
 		return true;
 	}
 
-	int opCmp(ref const Item other) const {
-		if(comps != 1 || other.comps != 1)
+	int opCmp(const Item other) const {
+		if( ((comps != 0) && (other.comps != 0)) ||
+			 ((comps != 1) && (other.comps != 1))
+		)
 			throw new MatchException(
 				"Ordered comparisions require Items with only a single component"
 			);
 
 		return tryMatch!(
-			(void* _1, void* _2) => 0,
+
+			// Watch it!  If Item is const, then members must be const too! 
+			(const void* _1, const void* _2) => 0,
 
 			// Automatically works because true implicity converts to 1 and 
 			//   false implicity converts to 0 !
@@ -334,7 +364,9 @@ struct Item {
 			// Automatically fails when comparison operators aren't defined between
 			// the two basic types because the "compiles" template condition is not 
 			// satisfied
-			( _1, _2) => ( (_1[0] > _2[0] ) - (_1[0] < _2[0]) ) , 
+			( _1, _2) {
+				return ( (_1[0] > _2[0] ) - (_1[0] < _2[0]) );
+			}, 
 
 			// For string and byte types, do a standard alphabetic style comparison
 			( _1, _2) {

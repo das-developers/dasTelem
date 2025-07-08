@@ -27,7 +27,8 @@ import das2.time:     DasTime;
 import das2.units:    Units;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
-import dastelem.encode: VarEncoder, fillValue, chanEncode, calEncode, valEncode;
+import dastelem.encode: VarEncoder, fillValue, chanEncode, calEncode, valEncode, 
+                        legacyEncode;
 import dastelem.dtypes: jval, Encoding;
 import dastelem.calib:  VarCalib, makeCalInfo;
 import dastelem.item:   Item, VAR_ITEM_LEN;

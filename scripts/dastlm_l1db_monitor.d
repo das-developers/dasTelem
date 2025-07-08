@@ -12,7 +12,7 @@ import std.datetime:  DateTime;
 import std.json:      JSONValue, parseJSON;
 import std.range:     ElementType, isInputRange, tee;
 import std.process:   environment;
-import std.stdio:     stderr, stdout, write, writeln, writef;
+import std.stdio:     File, stderr, stdout, write, writeln, writef;
 import std.string:    format, join, toLower;
 
 import das2.log:      loglevel, infof, errorf, debugf;
@@ -21,9 +21,13 @@ import das2.units:    UNIT_TT2000;
 import das2.producer: getCmdOpts;
 
 import dastelem.dbase:   as, rangify, Answer, Connection, QueryParams,
-                         PktSrcId;
+                         PktSrcId, lv0DbReader;
+
 import dastelem.config:  decompConfig, unsegConfig, codecConfig;
-import dastelem.monitor: monitor, Alarm, PointEvent;
+import dastelem.decomp:  Plugin, plugDecomp, loadPlugins;
+import dastelem.unseg:  unsegment;
+
+import dastelem.monitor: limitMonitor, eventAccum, eventWriter;
 
 alias JsonValue = JSONValue;
 alias parseJson = parseJSON; 
@@ -38,7 +42,9 @@ int main(string[] aArgs)
 	string sProg = "dastlm_l1db_monitor";
 	string sLevel = "warning";
 	bool bListAsm = false;
-	string sOutDir = ".";
+	bool bRealTime = false;
+	bool bWait     = false;
+	// string sOutDir = ".";
 	bool bPrnConf = false;
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
 	if("DASTELEM" in environment)
@@ -84,16 +90,27 @@ int main(string[] aArgs)
 		"A postgres connection string.  Defaults to \""~sDbConn~"\"",
 		&sDbConn,
 
+		/*
 		"out-dir|o",
 		"Instead of writing output to the current directory, write to 
 		the given directory instead, which will be created if it does
 		not exist", &sOutDir,
+		*/
 
 		"config",
 		"A debug option.  Don't actually output any data, just print the 
 		decompression and codec configurations that would have been used for
 		packet translation.",
 		&bPrnConf,
+
+		"wait|w",
+		"Instead of closing the output after a single query, continue to wait
+		for new data within the given range.", &bWait,
+
+		"realtime|r",
+		"Instead of outputing data as fast as possible, rate limit packets
+		so that they output no faster then they would have been collected",
+		&bRealTime,
 
 		"list|L",
 		"Ignore all positional command arguments and just print a list of
@@ -120,13 +137,17 @@ int main(string[] aArgs)
 		return 3;
 	}
 
+	string sAsm = aArgs[1].toLower();
+	string sBeg = aArgs[2];
+	string sEnd = aArgs[3];
+
 	// Get a summary of all the configuration we will need to monitor 
 	// these parameters
-	AsmInfo assembly = AsmInfo(conn, aArgs[1].toLower(), aArgs[2], aArgs[3]);
+	AsmInfo assembly = AsmInfo(conn, sAsm, sBeg, sEnd);
 	if(!assembly.bValid) return 3;
 
 	// Get the list of L0 IDs that we'll need to monitor
-	if(assembly.pSrc.length == 0){
+	if(assembly.pSrcs.length == 0){
 		errorf("No monitorable L0 packet IDs found.");
 		return 4;
 	}
@@ -135,8 +156,8 @@ int main(string[] aArgs)
 	//writeln( pId.map!(u => format!"x%03X"(u)).join(", ") );
 
 	// Load the decompression and unsegmentation configuration files
-	JsonValue jvDcmpConf = decompConfig(conn, assembly.pId);
-	JsonValue jvUsegConf = unsegConfig(conn, assembly.pId);
+	JsonValue jvDcmpConf = decompConfig(conn, assembly.allIds());
+	JsonValue jvUsegConf = unsegConfig(conn, assembly.allIds());
 
 	// Figure out which codec configs to load, there is one each for 
 	// instrument,model pair
@@ -164,6 +185,12 @@ int main(string[] aArgs)
 		return 0;
 	}
 
+	// Load plugins, this doesn't throw, but does generate extra properties
+	Plugin[] plugins = loadPlugins(jvDcmpConf);
+
+	long ttBeg = DasTime(sBeg).toTt2k();
+	long ttEnd = DasTime(sEnd).toTt2k();
+
 	File fileOut = stdout;
 
 	// Just tell the dbWriter the sets of:
@@ -179,7 +206,7 @@ int main(string[] aArgs)
 	size_t uRngEvents = 0;
 	try{
 		uRngEvents = 
-			lv0DBReader(conn, assembly.pSrc, ttBeg, ttEnd, bWait, bRealTime)
+			lv0DbReader(conn, assembly.pSrcs, ttBeg, ttEnd, bWait, bRealTime)
 			.plugDecomp(plugins)
 			.tee!( _ => uPkts++)
 			.unsegment(jvUsegConf)	
@@ -275,10 +302,10 @@ struct AsmInfo{
 
 	private void _addSrc(char[3] model, ushort uIdL0){
 		PktSrcId src;
-		src.mtok = model;
-		src.l0id = uIdL0;
-		if(!this.pSrc.canFind(src))
-			this.pSrc ~= [src];
+		src.model = model;
+		src.pktId = uIdL0;
+		if(!this.pSrcs.canFind(src))
+			this.pSrcs ~= [src];
 	}
 
 	private char[3] _str2Model(string sModel){
@@ -286,6 +313,15 @@ struct AsmInfo{
 		foreach(i; 0 .. sModel.length)
 			token[i] = sModel[i];
 		return token;
+	}
+
+	public ushort[] allIds() const {
+		ushort[] pIds;
+		pIds.length = pSrcs.length;
+		foreach(i; 0 .. pSrcs.length )
+			pIds[i] = pSrcs[i].pktId;
+		
+		return pIds;
 	}
 
 	this(ref Connection conn, string sAsm, string sBeg, string sEnd){

@@ -311,8 +311,8 @@ int main(string[] argv){
 			long nPad = to!long(fabs(rPad)*1e9);
 			dtBeg = DasTime(sBeg);
 			dtEnd = DasTime(sEnd);
-			ttBeg = cast(long) UNIT_TT2000.convert(dtBeg) - nPad;
-			ttEnd = cast(long) UNIT_TT2000.convert(dtEnd) + nPad;
+			ttBeg = dtBeg.toTt2k() - nPad;
+			ttEnd = dtEnd.toTt2k() + nPad;
 		}
 	}
 	catch(Exception ex){

@@ -3,13 +3,14 @@
 module dastelem.encode;
 
 import std.algorithm: canFind, map;
-import std.array:     array, staticArray;
+import std.array:     array, staticArray, Appender;
 import std.bitmanip:  read, write;
 import std.conv:      to;
+import std.exception: enforce;
 import std.format:    format;
 import std.json:      JSONValue;
 import std.range:     chunks, takeExactly;
-import std.string:    representation;
+import std.string:    join, representation, startsWith;
 import std.system:    Endian, endian;
 import std.typecons:  Tuple, tuple;
 
@@ -17,16 +18,19 @@ alias rep = representation;
 
 import das2.producer: LE, BE, ProdException, StreamExc, StreamFmt;
 
-// Hack
-import das2.units:   UNIT_TT2000, UNIT_US2000;
+import das2.units:   Units, UNIT_TT2000, UNIT_US2000;
+import das2.time:    DasTime;
 
 import das2.log:      debugf;
 
-import dastelem.dtypes: jval, dval, EncodingType, encodingType, toString;
+import dastelem.dtypes: jval, dval;
+public import dastelem.dtypes: Encoding, EncodingType, encodingType, toString;
 import dastelem.packet: isUsableL0Pkt;
 import dastelem.decode: ChanDecoder;
 import dastelem.item:   Item, VAR_ITEM_LEN;
 import dastelem.calib:  VarCalib;
+
+
 
 alias JsonValue = JSONValue;
 
@@ -239,14 +243,12 @@ DasTime itemTime(Item item, Units units)
 {
 	if(item.isReal){
 		double dTime = item.as!double(0);
-		DasTime dt = units.toTime(dTime);
+		return units.toTime(dTime);
 	}
 	else{
 		long nTime = item.as!long(0);
-		DasTime dt = units.toTime(nTime);
+		return units.toTime(nTime);
 	}
-
-	return dt;
 }
 
 /* ************************************************************************* */
@@ -513,6 +515,13 @@ package struct ColDecoder
 
 		return _colData[0..uBytes];
 	}
+
+	Item nextItem(){
+		Item _out = _reference + _minval + _interval * Item(_index);
+		++_index;
+		return _out;		
+	}
+
 }
 
 
@@ -1072,6 +1081,7 @@ public:
 			++uWritten;
 		}
 
+		return uWritten;
 	}
 
 }

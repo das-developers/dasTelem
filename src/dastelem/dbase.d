@@ -364,27 +364,27 @@ public struct PktSrcId {
 		b.s[2]    = id;
 	}
 
-	@property char[3] mtok(){
+	@property char[3] model() const {
 		IDIO b;
-		b.u = _both;
+		b.u = id;
 		return b.c[0..3];
 	}
 
-	@property void mtok(char[3] model){
+	@property void model(char[3] model){
 		IDIO b;
-		b.u = _both;
+		b.u = id;
 		b.c[0..3] = model[0..3];
 	}
 
-	@property ushort l0id(){
+	@property ushort pktId() const {
 		IDIO b;
-		b.u = _both;
+		b.u = id;
 		return b.s[2];
 	}
 
-	@property void l0id(ushort id){
+	@property void pktId(ushort id){
 		IDIO b;
-		b.u = _both;
+		b.u = id;
 		b.s[2] = id;
 	}
 }
@@ -434,7 +434,7 @@ struct Lv0DbReader
 		string[PktSrcId] mTbl;
 		
 		for(ushort i = 0; i < _validId; ++i){
-			string sTbl = 	getL0Table(_cConn, _aSrc[i].l0id, _aSrc[i].mtok);
+			string sTbl = 	getL0Table(_cConn, _aSrc[i].pktId, _aSrc[i].model);
 			if(sTbl.length > 0) 
 				mTbl[ _aSrc[i] ] = sTbl;
 		}
@@ -454,7 +454,7 @@ struct Lv0DbReader
 
 			aSubQueries ~= format!
 "(select '%s' as mtok, tt2k, segno, crc, packet from \"%s\" where tt2k >= %d and tt2k <= %d)"
-			(store.mtok, mTbl[store], ttBeg, ttEnd);
+			(store.model, mTbl[store], ttBeg, ttEnd);
 		}
 
 		string sQuery = aSubQueries.join("\nunion all\n");
@@ -481,7 +481,7 @@ struct Lv0DbReader
 			
 			// TODO: Add platform lookup by date 
 
-			string sTbl = 	getL0Table(_cConn, _aSrc[i].l0id, _aSrc[i].mtok);
+			string sTbl = 	getL0Table(_cConn, _aSrc[i].pktId, _aSrc[i].model);
 			if(sTbl.length > 0){
 				infof(format!"listen %s;"(sTbl));
 				_cConn.exec(format!"listen %s;"(sTbl));
@@ -529,7 +529,11 @@ struct Lv0DbReader
 				stderr.writefln("ERROR: More then one row returned!");
 			}
 
-			_row.mtok  = aTbl[0][0].as!(char[3]);
+			_row.mtok  = '\0';
+			string sTmp = aTbl[0][0].as!(string);
+			size_t n = (sTmp.length < 3) ? sTmp.length : 3;
+			_row.mtok[0..n] = sTmp[0..n];
+
 			_row.ttCal = aTbl[0][1].as!long;
 			
 			if(_row.ttCal > _ttHighest){ 
@@ -628,7 +632,7 @@ struct Lv0DbReader
 
 			enforce( i < 16, "More than 16 table joins are not supported. Use "~
 				"multiple connections and split the request into multiple streams."
-			)
+			);
 		}
 
 		_validId = to!ushort(pIds.length);
@@ -660,7 +664,7 @@ struct Lv0DbReader
 			
 			enforce( i < 16, "More than 16 table joins are not supported. Use "~
 				"multiple connections and split the request into multiple streams."
-			)
+			);
 		}
 
 		_validId = to!ushort(pIds.length);

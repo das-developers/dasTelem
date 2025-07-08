@@ -49,7 +49,7 @@ $(INST_NAT_BIN)/%:scripts/%
 
 #env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard $<
 $(BD)/%:scripts/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single  $<
+	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)

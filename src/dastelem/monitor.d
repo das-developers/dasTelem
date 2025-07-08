@@ -2,12 +2,25 @@
 
 module dastelem.monitor;
 
-import std.conv:     to;
-import std.json:     JSONType, JSONValue;
-import std.range:    ElementType, isInputRange;
+import std.algorithm: canFind;
+import std.array:     Appender, appender;
+import std.conv:      to;
+import std.exception: enforce;
+import std.format:    format;
+import std.json:      JSONType, JSONValue;
+import std.math:      fabs;
+import std.range:     ElementType, isInputRange;
+import std.string:    join;
 
-import dastelem.item: Item, VAR_ITEM_LEN;
-import dastelem.encode: VarEncoder, chanEncode, calEncode, valEncode, itemTime;
+import das2.log:      warnf;
+import das2.producer: ProdException, StreamExc, StreamFmt;
+import das2.time:     DasTime;
+import das2.units:    Units;
+
+import dastelem.calib:  VarCalib;
+import dastelem.packet: isUsableL0Pkt, NOT_SEGMENTED;
+import dastelem.item:   Item, VAR_ITEM_LEN;
+import dastelem.encode: Encoding, VarEncoder, chanEncode, calEncode, valEncode, itemTime;
 
 alias JsonValue = JSONValue;
 alias DAS3 = StreamFmt.v30;
@@ -19,12 +32,12 @@ enum Alarm {none=0, redLo, yellowLo, yellowHi, redHi};
 
 string toString(Alarm alarm){
 
-	switch(alarm){
-	case Alarm.none: return "none";
-	case Alarm.none: return "red_low";
-	case Alarm.none: return "yellow_low";
-	case Alarm.none: return "yellow_high";
-	case Alarm.none: return "red_high";
+	final switch(alarm){
+	case Alarm.none:     return "none";
+	case Alarm.redLo:    return "red_low";
+	case Alarm.yellowLo: return "yellow_low";
+	case Alarm.yellowHi: return "yellow_high";
+	case Alarm.redHi:    return "red_high";
 	}
 }
 
@@ -48,19 +61,25 @@ public struct LimitMonitor(PR)
 {
 	alias L0PKT = ElementType!PR;
 
-	@property MonitorEvent front() { return _pEvents[0]; }
+	@property PointEvent front() { return _pEvents[0]; }
 
 	@property bool empty() { return (_pEvents.length == 0); }
 
 	this(PR packets, JsonValue jvCodecs){
 
-		// Primary job setup value decoders
-		foreach(sInst, ref jvInst; jvCodecs.object.byKeyValue()){
+		_packets = packets;
 
+		// Primary job setup value decoders
+		foreach(inst; jvCodecs.object.byKeyValue()){
+			string sInst = inst.key;
+			JsonValue jvInst = inst.value;
 			if(!("datasets" in jvInst)) continue;
 
-			foreach(sDs, ref jvDs; jvInst["datasets"].object.byKeyValue()){
-				_pCodecs ~= [ DsEventSrc(sInst, sDs, jvDs) ];
+			foreach(ds; jvInst["datasets"].object.byKeyValue()){
+				string sDs = ds.key;
+				JsonValue jvDs = ds.value;
+
+				_pCodecs ~= [ DsEventSrc!L0PKT(sInst, sDs, jvDs) ];
 
 				// Save off list of packet ID's I care about
 				foreach(id; _pCodecs[$-1].idLevel0()){
@@ -87,7 +106,8 @@ public struct LimitMonitor(PR)
 	}
 
 private:
-	DsEventSource[] _pCodecs;
+	PR _packets;
+	DsEventSrc!(L0PKT)[] _pCodecs;
 	PointEvent[] _pEvents;
 	int[]   _pL0Ids;  // would like to make this a stack item
 
@@ -102,7 +122,7 @@ private:
 			size_t uNewEvents = 0;
 			int nL0Id = _packets.front.id;  
 
-			if(_aL0Ids[].canFind(nL0Id)){   // ... is it a packet I handle?
+			if(_pL0Ids[].canFind(nL0Id)){   // ... is it a packet I handle?
 				
 				enforce(_packets.front.segno == NOT_SEGMENTED,
 					"Logic error, segmented packet in stream to events monitor"
@@ -136,7 +156,7 @@ Item propValToItem(string sPath, ref JsonValue jvProp)
 	Item item = Item(null);
 
 	if(!("value" in jvProp) || !("time" in jvProp) || !("name" in jvProp)){ 
-		warningf("Invalid property in %s", sPath);
+		warnf("Invalid property in %s", sPath);
 		return item;
 	}
 
@@ -145,7 +165,7 @@ Item propValToItem(string sPath, ref JsonValue jvProp)
 	case "real":    item = to!double(jvProp["value"].str); break;
 	case "integer": item = to!long(jvProp["[value"].str);  break;
 	default:
-		warningf(
+		warnf(
 			"Don't know how to compare against non-numeric limits in %s property %s",
 			sPath, jvProp["name"].str
 		);
@@ -165,7 +185,9 @@ private struct DsEventSrc(L0PKT)
 	VarEncoder   _timeEncoder;
 	VarEncoder[] _dataEncoders;
 	Alarm[] _dataAlarm;
-	PR _packets;
+
+	enum COORD = true;
+	enum DATA  = false;
 
 	// Name the indicies
 	enum Limit:size_t {validMin = 0, warnMin, nomMin, nomMax, warnMax, validMax };
@@ -174,11 +196,10 @@ private struct DsEventSrc(L0PKT)
 	Appender!(Item[]) _items;  // A reusable heap buffer
 
 	string _sInst;
-	string _Ds;
+	string _sDs;
 
-	this(PR pktRange, string sInst, string sDs, ref JsonValue jvDs)
+	this(string sInst, string sDs, ref JsonValue jvDs)
 	{
-		_packets = pktRange;
 		_sInst = sInst;
 		_sDs = sDs;
 		_setTimeEncoder(jvDs);  // Time is special and always 1st
@@ -202,6 +223,7 @@ private struct DsEventSrc(L0PKT)
 	void _setTimeEncoder(ref JsonValue jvDs){
 
 		JsonValue jvTime;
+		string[] pPath;
 		
 		// Coordinates, look for primary time coord. Monitoring isn't going to look
 		// at fine time.  The whole point is to alert someone to check the data
@@ -210,14 +232,21 @@ private struct DsEventSrc(L0PKT)
 				"Can't get time values for %s/%s. Coordinates block is missing",
 			)(_sInst, _sDs));
 
-		TIME: foreach(sCoord, ref jvCoord; jvDs["coords"].object.byKeyValue()){
+		TIME: foreach(coord; jvDs["coords"].object.byKeyValue()){
+
+			string sCoord = coord.key;
+			JsonValue jvCoord = coord.value;
 
 			if(("physDim" in jvCoord)&&(jvCoord["physDim"].str == "time")){
 				if("vars" in jvCoord){
-					foreach(sUse, ref jvVar; jvCoord["vars"].object.byKeyValue()){
+					foreach(var; jvCoord["vars"].object.byKeyValue()){
+
+						string sUse = var.key;
+						JsonValue jvVar = var.value;
+
 						if((sUse == "center")||(sUse == "reference")){
-							jvTime = jvCoord;
-							sPath = [_sInst, _sDs, sCoord, sUse].join("/");
+							jvTime = jvVar;
+							pPath = [_sInst, _sDs, sCoord, sUse];
 							break TIME;  // If only
 						}
 					}
@@ -232,7 +261,7 @@ private struct DsEventSrc(L0PKT)
 			
 		if(!("shape" in jvTime) || (jvTime["shape"].array[0].integer == 0)){
 			throw new ProdException(StreamExc.Server, format!(
-				"Packet shape data missing for %s")(sPath)
+				"Packet shape data missing for %s")(pPath.join("/"))
 			);
 		}
 
@@ -240,12 +269,13 @@ private struct DsEventSrc(L0PKT)
 			(!("packet" in jvTime) || !("channels" in jvTime["packet"]))
 		)
 			throw new ProdException(StreamExc.Server, format!(
-				"No defined column or packet source for %s")(sPath)
+				"No defined column or packet source for %s")(pPath.join("/"))
 			);
 
 		// Leaving time as it's native encoding since dastime can handle 
 		// the conversions
 		Encoding tEnc = valEncode!DAS3(chanEncode(jvTime, pPath));
+		string sPath = pPath.join("/");
 		_timeEncoder = VarEncoder(jvTime, COORD, sPath, tEnc[0], tEnc[1]);
 	}
 
@@ -254,13 +284,15 @@ private struct DsEventSrc(L0PKT)
 	   true automatically for them.
 	*/
 	private bool _varCalCodec(
-		ref JsonValue jvVar, ref JsonValue jvCal, string sConfPath
+		ref JsonValue jvVar, ref JsonValue jvCal, string[] pPath
 	){
 		auto encoding = calEncode(jvVar, jvCal, pPath);
 
 		// Tell the var how it should encode itself.  This is stream output
 		// format dependent
 		Encoding tQLEnc = valEncode!DAS3(calEncode(jvVar, jvCal, pPath));
+
+		string sConfPath = pPath.join("/");
 
 		// Create the calibrator
 		// NOTE: This is backwards!  Calibrator should wrap a non-calibrated source!
@@ -274,26 +306,28 @@ private struct DsEventSrc(L0PKT)
 		return true;
 	}
 
-	private void _varCodec(ref JsonValue jvVar, string sConfPath)
+	private void _varCodec(ref JsonValue jvVar, string[] pPath)
 	{
 		// Tell the var how it should encode itself.  This is stream output
 		// format dependent
-		Encoding tEnc = valEncode!SF(chanEncode(jvVar, pPath));
+		Encoding tEnc = valEncode!DAS3(chanEncode(jvVar, pPath));
 
+		string sConfPath = pPath.join("/");
 		_dataEncoders ~= [ VarEncoder(jvVar, DATA, sConfPath, tEnc[0], tEnc[1]) ];
 	}
 
-	private void _varLimits(ref JsonValue jvProps, string sConfPath)
+	private void _varLimits(ref JsonValue jvProps, string[] pPath)
 	{
 		Item[6] aLimits;
-		foreach(ref jvProp; jvProps.array){
-			switch(jvProp["name"].str){
-			case "validMin":   aLimits[Limit.VAL_MIN ] = propValtoItem(jvProp); break;
-			case "warnMin":    aLimits[Limit.WARN_MIN] = propValToItem(jvProp); break;
-			case "nominalMin": aLimits[Limit.NOM_MIN ] = propValToItem(jvProp); break;
-			case "nominalMax": aLimits[Limit.NOM_MAX ] = propValToItem(jvProp); break;
-			case "warnMax":    aLimits[Limit.WARN_MAX] = propValToItem(jvProp); break;
-			case "validMax":   aLimits[Limit.VAL_MAX ] = propValToItem(jvProp); break;
+		string s = pPath.join("/");
+		foreach(ref jv; jvProps.array){
+			switch(jv["name"].str){
+			case "validMin":   aLimits[Limit.validMin ] = propValToItem(s, jv); break;
+			case "warnMin":    aLimits[Limit.warnMin]   = propValToItem(s, jv); break;
+			case "nominalMin": aLimits[Limit.nomMin ]   = propValToItem(s, jv); break;
+			case "nominalMax": aLimits[Limit.nomMax ]   = propValToItem(s, jv); break;
+			case "warnMax":    aLimits[Limit.warnMax]   = propValToItem(s, jv); break;
+			case "validMax":   aLimits[Limit.validMax ] = propValToItem(s, jv); break;
 			default: break;
 			}
 		}
@@ -311,38 +345,41 @@ private struct DsEventSrc(L0PKT)
 		foreach(jv; jvDs["order"].array){
 			string sDim = jv.str;
 			JsonValue jvDim = jvDs["data"][sDim];
-			string sPath = [_sInst, _sDs, sDim, sUse].join("/");
 
-			foreach(sUse, ref jvVar; jvDim["vars"].object.byKeyValue()){
+			foreach(var; jvDim["vars"].object.byKeyValue()){
 
-				bool bTryCal = bCalib && ("cals" in jvParam) && (sUse in jvParam["cals"]);
+				string sUse = var.key;
+				JsonValue jvVar = var.value;
+				string[] pPath = [_sInst, _sDs, sDim, sUse];
+
+				bool bTryCal = ("cals" in jvDim) && (sUse in jvDim["cals"]);
 
 				if(!("shape" in jvDim) || (jvDim["shape"].array[0].integer == 0))
 					throw new ProdException(StreamExc.Server, format!(
-						"Packet shape data missing for %s")(sPath)
+						"Packet shape data missing for %s")(pPath.join("/"))
 					);
 				
 				if(!("column" in jvDim) && 
 					(!("packet" in jvDim) || !("channels" in jvDim["packet"]))
 				)
 					throw new ProdException(StreamExc.Server, format!(
-						"No defined column or packet source for %s")(sPath)
+						"No defined column or packet source for %s")(pPath.join("/"))
 					);
 
 				if(bTryCal){
 					// If I don't get a calibration codec fall back
-					if(! _varCalCodec(jvDim["vars"][sUse], jvDim["cals"][sUse], sPath))
+					if(! _varCalCodec(jvDim["vars"][sUse], jvDim["cals"][sUse], pPath))
 						bTryCal = false;
 				}
 
 				if(!bTryCal)
-					_varCodec(jvParam["vars"][sUse], sPath, DATA);
+					_varCodec(jvDim["vars"][sUse], pPath);
 
 				// Default to last packet being in an "all clear" state
 				_dataAlarm ~= [Alarm.none];
 
 				// Now get the limits for this item
-				_varLimits(jvParam["properties"], sPath);
+				_varLimits(jvDim["properties"], pPath);
 			}
 		}
 	}
@@ -352,8 +389,8 @@ private struct DsEventSrc(L0PKT)
 	bool readPkt(ref L0PKT packet){
 		// Tell all my codecs to ingest a packet, return true if read anything
 		bool bAny = false;
-		foreach(ref encoder; _varEncoders){
-			if(encoder.readPkt(l0Pkt)) 
+		foreach(ref encoder; _dataEncoders){
+			if(encoder.readPkt(packet)) 
 				bAny = true;
 		}
 		return bAny;
@@ -361,24 +398,28 @@ private struct DsEventSrc(L0PKT)
 
 
 	/++ Check the data for limit violations +/
-	bool addEvents(Event[] pEvents){
+	size_t addEvents(PointEvent[] pEvents){
+
+		size_t uAdded = 0;
 
 		_items.clear();
-		_timeEnocder.getItems(_items, 0);
-		DasTime dtEvent = _items[0].itemTime(_timeEncoder.units());
+		_timeEncoder.getItems(_items, 0);
+		Item[] pItems = _items[];
+		DasTime dtEvent = pItems[0].itemTime(_timeEncoder.units());
 		auto events = appender(pEvents);
 
 		// Get everything else
 		foreach(iEnc; 0.._dataEncoders.length){
 			_items.clear();
 			_dataEncoders[iEnc].getItems(_items);
-			Item[] limits = _limits[iEnc];
+			pItems = _items[];
+			Item[] pLimits = _limits[iEnc];
 
-			foreach(item; _items){
+			foreach(item; pItems){
 				// if the item is outside the valid range, ignore it
-				if(!_limits[Limit.validMin].isNull && (item < _limits[Limit.VAL_MIN]))
+				if(!pLimits[Limit.validMin].isNull && (item < pLimits[Limit.validMin]))
 					continue;
-				if(!_limits[Limit.validMax].isNull && (item > _limits[Limit.VAL_MAX]))
+				if(!pLimits[Limit.validMax].isNull && (item > pLimits[Limit.validMax]))
 					continue;
 
 				PointEvent event;
@@ -386,22 +427,22 @@ private struct DsEventSrc(L0PKT)
 
 				// Check boundaries from outside to inside.
 				// NOTE: A single packet can generate multiple events!
-				if(!_limits[Limit.warnMin] && (item <= _limits[Limit.warnMin])){
+				if(!pLimits[Limit.warnMin].isNull && (item <= pLimits[Limit.warnMin])){
 					event.alarm = Alarm.redLo;
-					event.compare = _limits[Limit.warnMin];
+					event.compare = pLimits[Limit.warnMin];
 				}
-				else if(!_limits[Limit.nomMin] && (item <= _limits[Limit.nomMin])){
+				else if(!pLimits[Limit.nomMin].isNull && (item <= pLimits[Limit.nomMin])){
 					event.alarm = Alarm.yellowLo;
-					event.compare = _limits[Limit.nomMin];
+					event.compare = pLimits[Limit.nomMin];
 				}
 
-				if(!_limits[Limit.warnMax] && (item >= _limits[Limit.warnMax])){
+				if(!pLimits[Limit.warnMax].isNull && (item >= pLimits[Limit.warnMax])){
 					event.alarm = Alarm.redHi;
-					event.compare = _limits[Limit.warnMax];
+					event.compare = pLimits[Limit.warnMax];
 				}
-				else if(!_limits[Limit.nomMax] && (item >= _limits[Limit.nomMax])){
+				else if(!pLimits[Limit.nomMax].isNull && (item >= pLimits[Limit.nomMax])){
 					event.alarm = Alarm.yellowHi;
-					event.compare = _limits[Limit.nomMax];
+					event.compare = pLimits[Limit.nomMax];
 				}
 
 				// If the alarm state has changed, generate an event
@@ -411,9 +452,11 @@ private struct DsEventSrc(L0PKT)
 					event.param = _dataEncoders[iEnc].name();
 					event.units = _dataEncoders[iEnc].units();
 					events.put(event);
+					++uAdded;
 				}
 			}
 		}
+		return uAdded;
 	}
 }
 
@@ -427,7 +470,7 @@ EventAccum!PR eventAccum(PR)(PR rng){
 struct BlockEvent {
 	string param;   /++ Full parameter name +/
 	Alarm  alarm;     /++ The highest problem +/
-	bool   oscil;     /++ The values had both min and max extreams +/
+	bool   oscil;     /++ The values had both min and max extremes +/
 	bool   ended;     /++ The event has a known end time +/
 	DasTime[2] dtRng; /++ The time range of the event +/
 	double extreme;   /++ The furthest departure from a range +/
@@ -540,7 +583,7 @@ private:
 	
 		Basically if this returns false, keep feeding events if you have more
 	*/
-	private bool _setCurrentEvent(ref PointEvent point){
+	private bool _setCurrentEvent(PointEvent point){
 		/+ 
 		New PointEvent Exists ->
 	   1. If new point event is none, see if it closes any open block events
@@ -575,17 +618,17 @@ private:
 				assert(point.units == pEvent.units);   // Sanity check
 
 				Item tmp = point.value - point.compare;
-				double fNewExtream = tmp.as!double(0);
+				double fNewExtreme = tmp.as!double(0);
 
-				if(fabs(fNewExtream) > fabs(pEvent.extream)){ 
-					pEvent.extream = fNewExtream;
+				if(fabs(fNewExtreme) > fabs(pEvent.extreme)){ 
+					pEvent.extreme = fNewExtreme;
 					pEvent.limit = point.compare.as!double(0);
 					pEvent.alarm = point.alarm;
 					if(!pEvent.oscil){
-						// If the sign of the extream changed, we have an oscillation
-						int a = (fNewExtream >= 0) ? 1 : -1;
-						int b = (pEvent.extream >= 0) ? 1 : -1;
-						pEvent.oscil = (a - b)  // if same we get 0 => false.
+						// If the sign of the Extreme changed, we have an oscillation
+						int a = (fNewExtreme >= 0) ? 1 : -1;
+						int b = (pEvent.extreme >= 0) ? 1 : -1;
+						pEvent.oscil = to!bool(a - b);  // if same we get 0 => false.
 					}
 				}
 
@@ -602,7 +645,7 @@ private:
 				event.units = point.units;
 				event.limit = point.compare.as!double(0);
 				Item tmp = point.value - point.compare;
-				event.extream = tmp.as!double(0);
+				event.extreme = tmp.as!double(0);
 				_mBlkEvents[point.param] = event;
 				_curEvent = event;
 				return true;  // <-- has a current event to emit!
@@ -616,11 +659,11 @@ private:
 /* ************************************************************************* */
 /* Writing Alarm Blocks as text logs */
 
-TextEventWriter!ER eventWriter(ER)(ER _blkEventRng){
-	return TextEventWriter!ER(_blkEventRng);
+EventWriter!ER eventWriter(ER)(ER _blkEventRng){
+	return EventWriter!ER(_blkEventRng);
 }
 
-struct eventWriter(ER)
+struct EventWriter(ER)
 	if(isInputRange!ER && is (ElementType!ER : BlockEvent) )
 {
 
