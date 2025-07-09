@@ -40,7 +40,7 @@ enum ALARM_PROPS = "'warnMin','nominalMin','nominalMax','warnMax'";
 int main(string[] aArgs)
 {
 	string sProg = "dastlm_l1db_monitor";
-	string sLevel = "warning";
+	string sLevel = "info";
 	bool bListAsm = false;
 	bool bRealTime = false;
 	bool bWait     = false;
@@ -154,6 +154,10 @@ int main(string[] aArgs)
 	string sAsm = aArgs[1].toLower();
 	string sBeg = aArgs[2];
 	string sEnd = aArgs[3];
+	if(sEnd.toLower() == "forever"){
+		sEnd = "2100-01-01";
+		bWait = true;
+	}
 
 	// Get a summary of all the configuration we will need to monitor 
 	// these parameters
@@ -236,7 +240,7 @@ int main(string[] aArgs)
 	}
 	
 	if(uRngEvents == 0){
-		stderr.writeln(format!"No out of range regions in %d packets"(uRngEvents));
+		stderr.writeln(format!"No out of range regions in %d packets"(uPkts));
 		return 0;
 	}
 	else{

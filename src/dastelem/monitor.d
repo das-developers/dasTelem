@@ -162,7 +162,11 @@ Item propValToItem(string sPath, ref JsonValue jvProp)
 		return item;
 	}
 
-	switch(jvProp["type"].str){
+	string sType = "string";
+	if("type" in jvProp)
+		sType = jvProp["type"].str;
+
+	switch(sType){
 
 	case "real":    item = to!double(jvProp["value"].str); break;
 	case "integer": item = to!long(jvProp["value"].str);  break;

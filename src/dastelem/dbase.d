@@ -466,9 +466,8 @@ struct Lv0DbReader
 		QueryParams p;
 		p.sqlCommand = sQuery;  // TODO make this a params version
 
-		stderr.writefln("INFO:  Sending Query:\n%s", sQuery);
-		
-		//infof("Sending:\n%s", _query);
+		//stderr.writefln("INFO:  Sending Query:\n%s", sQuery);
+		infof("Sending:\n%s", sQuery);
 
 		_cConn.sendQueryParams(p);
 		_cConn.setSingleRowMode();
