@@ -669,8 +669,8 @@ unittest{
 	writeln("Two is:", two.info());
 	writeln("Three is:", three.info());
 
-	Item check = 3;  // For now item types are sticky, no auto promote
-	writeln("Check is:", check.info());
+	Item check = 3.0;  // For now item types are sticky, no auto promote
+	writeln("Check on:", check.info());
 	
 	assert(check == three);
 	writefln("INFO: dastelem.item unittest passed");
