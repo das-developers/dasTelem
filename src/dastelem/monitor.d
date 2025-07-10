@@ -11,7 +11,7 @@ import std.json:      JSONType, JSONValue;
 import std.math:      fabs;
 import std.range:     ElementType, isInputRange;
 import std.stdio:     File;
-import std.string:    join, endsWith;
+import std.string:    indexOf, join, endsWith;
 
 import das2.log:      debugf, warnf, infof, errorf, loglevel, DASLOG_DEBUG;
 import das2.producer: ProdException, StreamExc, StreamFmt;
@@ -93,6 +93,12 @@ public struct LimitMonitor(PR)
 		// Primary job setup value decoders
 		foreach(inst; jvCodecs.object.byKeyValue()){
 			string sInst = inst.key;
+			ptrdiff_t i = sInst.indexOf('_');
+			enforce((i>0) && (i<(sInst.length - 1)), format!(
+				"Missing instrument model from '%s' in the form: INST_MODEL")(sInst)
+			);
+			string sModel = sInst[i+1..$];
+			sInst = sInst[0..i];
 			JsonValue jvInst = inst.value;
 			if(!("datasets" in jvInst)) continue;
 
@@ -100,7 +106,7 @@ public struct LimitMonitor(PR)
 				string sDs = ds.key;
 				JsonValue jvDs = ds.value;
 
-				_pCodecs ~= [ DsEventSrc!L0PKT(sInst, sDs, jvDs) ];
+				_pCodecs ~= [ DsEventSrc!L0PKT(sInst, sModel, sDs, jvDs) ];
 
 				// Save off list of packet ID's I care about
 				foreach(id; _pCodecs[$-1].idLevel0()){
@@ -229,15 +235,17 @@ private struct DsEventSrc(L0PKT)
 	Appender!(Item[]) _items;  // A reusable heap buffer
 
 	string _sInst;
+	string _sModel;
 	string _sDs;
 	int[MAX_IDS] _aPktIds;       // My packets, don't care about others
 	size_t _nIds;
 
 	bool _hasData;  // <-- support for the readPkt() addEvents() chain
 
-	this(string sInst, string sDs, ref JsonValue jvDs)
+	this(string sInst, string sModel, string sDs, ref JsonValue jvDs)
 	{
 		_sInst = sInst;
+		_sModel = sModel;
 		_sDs = sDs;
 		_nIds = 0;
 		_hasData = false;
@@ -285,7 +293,7 @@ private struct DsEventSrc(L0PKT)
 
 						if((sUse == "center")||(sUse == "reference")){
 							jvTime = jvVar;
-							pPath = [_sInst, _sDs, sCoord, sUse];
+							pPath = [_sInst, _sModel, _sDs, sCoord, sUse];
 							break TIME;  // If only
 						}
 					}
@@ -397,7 +405,7 @@ private struct DsEventSrc(L0PKT)
 
 				string sUse = var.key;
 				JsonValue jvVar = var.value;
-				string[] pPath = [_sInst, _sDs, sDim, sUse];
+				string[] pPath = [_sInst, _sModel, _sDs, sDim, sUse];
 
 				bool bTryCal = ("cals" in jvDim) && (sUse in jvDim["cals"]);
 
@@ -844,6 +852,10 @@ private:
 
 		string sEnd = _curEvent.dtRng[1].year > 0 ? _curEvent.dtRng[1].isoc(3) : "";
 
+		string sEnded = "";
+		if(sEnd.length > 0)
+			sEnded = _curEvent.ended ? "yes" : "no";
+
 		string sParam = _curEvent.param;
 		if(sParam.endsWith("/center"))
 			sParam = sParam[0 .. $ - 7];
@@ -858,7 +870,7 @@ private:
 			_curEvent.units,
 			_curEvent.numOut,
 			_curEvent.oscil ? "yes" : "no",
-			_curEvent.ended ? "yes" : "no"
+			sEnded
 		));
 	}
 }

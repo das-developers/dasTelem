@@ -203,7 +203,9 @@ int main(string[] aArgs)
 			inst.pId.map!(u => format!"x%03X"(u)).join(", ")
 		);
 
-		jvInstCodecs.object[inst.sName] = codecConfig(
+		string sKey = format!"%s_%s"(inst.sName, inst.sModel);
+
+		jvInstCodecs.object[sKey] = codecConfig(
 			conn, inst.sName, inst.sModel, inst.pId, inst.pDs, inst.pParam, true
 		);
 	}
