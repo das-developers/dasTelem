@@ -3,7 +3,7 @@
 module dastelem.monitor;
 
 import std.algorithm: canFind;
-import std.array:     Appender, appender;
+import std.array:     RefAppender, Appender, appender;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
@@ -11,9 +11,9 @@ import std.json:      JSONType, JSONValue;
 import std.math:      fabs;
 import std.range:     ElementType, isInputRange;
 import std.stdio:     File;
-import std.string:    join;
+import std.string:    join, endsWith;
 
-import das2.log:      debugf, warnf, errorf;
+import das2.log:      debugf, warnf, infof, errorf, loglevel, DASLOG_DEBUG;
 import das2.producer: ProdException, StreamExc, StreamFmt;
 import das2.time:     DasTime;
 import das2.units:    Units;
@@ -62,9 +62,13 @@ public struct LimitMonitor(PR)
 {
 	alias L0PKT = ElementType!PR;
 
-	@property PointEvent front() { return _pEvents[0]; }
+	@property PointEvent front() { 
+		return _pEvents[0]; 
+	}
 
-	@property bool empty() { return (_pEvents.length == 0); }
+	@property bool empty() { 
+		return (_pEvents.length == 0); 
+	}
 
 	this(PR packets, JsonValue jvCodecs){
 
@@ -137,15 +141,19 @@ private:
 				}
 
 				if(bRead){                  // ... did it have any of my values?
-					foreach(ref codec; _pCodecs)
-						uNewEvents += codec.addEvents(_pEvents);
+					auto app = appender(&_pEvents);
+					foreach(ref codec; _pCodecs){
+						uNewEvents += codec.addEvents(app);
+					}
 				}
 			}
 
 			_packets.popFront(); // Read this one, have next one ready
 
-			if(uNewEvents > 0)             // ... were any out of range?
+			if(uNewEvents > 0){             // ... were any out of range?
+				infof("%d out of range points!", uNewEvents);
 				break;  
+			}
 		}
 	}
 }
@@ -198,6 +206,7 @@ private struct DsEventSrc(L0PKT)
 	enum sMAX_IDS = "16";
 
 	// Name the indicies
+	string[] _sLimits = ["validMin","warnMin","nomMin","nomMax","warnMax","validMax" ];
 	enum Limit:size_t {validMin = 0, warnMin, nomMin, nomMax, warnMax, validMax };
 	Item[6][]    _limits;  // validMin, warnMin, nominialMin, ... validMax
 
@@ -443,7 +452,7 @@ private struct DsEventSrc(L0PKT)
 
 
 	/++ Check the data for limit violations +/
-	size_t addEvents(PointEvent[] pEvents)
+	size_t addEvents(RefAppender!(PointEvent[]) events)
 	{
 		size_t uAdded = 0;
 
@@ -458,16 +467,39 @@ private struct DsEventSrc(L0PKT)
 
 		Item[] pItems = _items[];
 		DasTime dtEvent = pItems[0].itemTime(_timeEncoder.units());
-		auto events = appender(pEvents);
-
+		
 		// Get everything else
 		foreach(iEnc; 0.._dataEncoders.length){
+
+			if(_dataEncoders[iEnc].readyItems() == 0)
+				continue;
+
 			_items.clear();
 			_dataEncoders[iEnc].getItems(_items);
 			pItems = _items[];
 			Item[] pLimits = _limits[iEnc];
 
+			if(pItems.length > 0){
+				debugf("%d items parsed for %s", pItems.length, _dataEncoders[iEnc].name);
+			
+			
+				if(loglevel() <= DASLOG_DEBUG){
+					foreach(i; 0 .. 6){
+						if(!pLimits[i].isNull())
+							debugf("   => %s: %s", _sLimits[i], pLimits[i]);
+					}
+					debugf("   => %s", dtEvent);
+				}
+
+				if(_dataEncoders[iEnc].name == "CDPU/LVPS/efi_p120dv_i/center"){
+					debugf("Howdy");
+				}
+			}
+
 			foreach(item; pItems){
+
+				debugf("   => %s", item.toString());	
+
 				// if the item is outside the valid range, ignore it
 				if(!pLimits[Limit.validMin].isNull && (item < pLimits[Limit.validMin]))
 					continue;
@@ -508,6 +540,7 @@ private struct DsEventSrc(L0PKT)
 				}
 			}
 		}
+		
 		return uAdded;
 	}
 }
@@ -543,18 +576,24 @@ struct EventAccum(ER)
 public:
 	this(ER eventRng){
 		_pointEvents = eventRng;
-		_empty = true;
+		_empty = true;  // <-- in case _setCurrentEvent is never called
+
 		if(!_pointEvents.empty()){
 			// If this hit an event right away we're loaded, else, start pop-in
-			if(!_setCurrentEvent(_pointEvents.front)) 
-
+			if(_setCurrentEvent(_pointEvents.front)) 
+				_empty = false;
+			else
 				popFront();  // since lead event could be alarm.none, we may need more.
 		}
 	}
 
-	@property BlockEvent front() { return _curEvent; }
+	@property BlockEvent front() { 
+		return _curEvent; 
+	}
 
-	@property bool empty() { return _empty; }
+	@property bool empty() { 
+		return _empty; 
+	}
 
 	void popFront(){
 		/* Event rounting:
@@ -578,6 +617,8 @@ public:
 			If no more events to close, set empty
 
 		*/
+		_empty = true;
+
 		while(true){
 			bool bDrain = _pointEvents.empty;
 
@@ -587,13 +628,16 @@ public:
 			}
 
 			if(bDrain){
-				_empty = ! _setCurrentEvent(); // if can't drain, I'm done
+				if(_setCurrentEvent())
+					_empty = false; // if can't drain, I'm done
 				return;
 			}
 
 			// Not in drain mode, loop until we hit drain mode or we have something
-			if(_setCurrentEvent(_pointEvents.front))
+			if(_setCurrentEvent(_pointEvents.front)){
+				_empty = false;
 				break;
+			}
 		}
 	}
 
@@ -610,7 +654,9 @@ private:
 		If this returns false, you're empty.
 	*/
 	private bool _setCurrentEvent(){
+
 		bool bSetOne = false;
+		
 		foreach(string sParam, ref BlockEvent event; _mBlkEvents){
 
 			// Close off an event, extend time since we don't know how long the
@@ -636,6 +682,7 @@ private:
 		Basically if this returns false, keep feeding events if you have more
 	*/
 	private bool _setCurrentEvent(PointEvent point){
+
 		/+ 
 		New PointEvent Exists ->
 	   1. If new point event is none, see if it closes any open block events
@@ -732,9 +779,13 @@ struct EventWriter(ER)
 		}
 	}
 
-	@property BlockEvent front(){ return _curEvent; }
+	@property BlockEvent front(){ 
+		return _curEvent; 
+	}
 
-	@property bool empty(){return _empty; }
+	@property bool empty(){
+		return _empty; 
+	}
 
 	void popFront(){
 		_events.popFront();
@@ -764,10 +815,16 @@ private:
 			);
 		}
 
+		string sEnd = _curEvent.dtRng[1].year > 0 ? _curEvent.dtRng[1].isoc(3) : "";
+
+		string sParam = _curEvent.param;
+		if(sParam.endsWith("/center"))
+			sParam = sParam[0 .. $ - 7];
+
 		_outfile.write(format!"%s,%s,\"%s\",\"%s\",%.4e,%.4e,\"%s\",\"%s\"\r\n"(
 			_curEvent.dtRng[0].isoc(3),
-			_curEvent.dtRng[1].isoc(3),
-			_curEvent.param,
+			sEnd,
+			sParam,
 			toString(_curEvent.alarm),
 			_curEvent.limit,
 			_curEvent.extreme,

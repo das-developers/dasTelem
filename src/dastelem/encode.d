@@ -497,7 +497,7 @@ package struct ColDecoder
 		return tuple(_reference.encoding(), to!short(_reference.sizeEach));
 	}
 
-	int readyItems(){return -1;} // Always more items
+	int readyItems() const {return -1;} // Always more items
 
 	ubyte[] nextItemBytes(){
 		Item _out = _reference + _minval + _interval * Item(_index);
@@ -1024,6 +1024,24 @@ public:
 		}
 		
 		return false;
+	}
+
+	/++ Get the number of ready items that have been pased by the encoder
+	 +
+	 + Returns:
+	 +   -1 if an indeterminent number of ready items are available (always
+	 +      the case with sequences), or the number of item available after
+	 +      a readPkt() call.
+	 +/
+	int readyItems() const 
+	{
+		if(_colDecoder.valid)
+			return _colDecoder.readyItems();
+
+		// The number of items to output per packet is based off of my shape.
+		if(_curChan < 0) return 0;
+
+		return _channels[_curChan].readyItems();  // An item can be a vector
 	}
 
 	/++ Get all converted items read from the packet, regardless of output boundaries 

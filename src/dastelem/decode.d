@@ -374,7 +374,7 @@ package struct ChanDecoder {
 	}
 
 	// The number of items waiting to be read in the channel
-	@property int readyItems(){ 
+	@property int readyItems() const{ 
 		return _ready;
 	}
 

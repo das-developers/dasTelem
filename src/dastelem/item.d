@@ -393,62 +393,57 @@ struct Item {
 	 + to the type on the LEFT as needed, with overflow checks
 	 +/
 	Item opBinary(string op)(Item other)
-	if((op == "+")||(op == "-")||(op == "*")){
+		if((op == "+")||(op == "-")||(op == "*")||(op == "/"))
+	{
 
 		if((comps == 0)||(other.comps == 0))
 			return Item();
 		
-		// Other is single valued, iterate to my size
-		if(other.comps == 1){
-			return tryMatch!(
-				(void* _1, _2) => Item(),
+		// Works for anything except byte[] and string arrays, throws in that case
+		return tryMatch!(
+			(void* _1, _2) => Item(),  // void* always produces an empty item
+			(_1, void* _2) => Item(),
 
-				(_1, _2) {
-					typeof(_1) d;
-					foreach(i; 0..comps){
-						mixin("d[i] = _1[i] "~op~" to!(typeof(_1[0]))( _2[0] );");
-					}
-					return Item(d[0..comps]);
+			(_1, _2) {
+
+				// let standard arithmetic conversions get the type
+				typeof(_1[0] + _2[0])[3] aVals;					
+				size_t uComps;
+
+				if(other.comps == 1){    // If they are single valued iterate to my size
+
+					uComps = comps;
+					foreach(i; 0..uComps)
+						mixin( "aVals[i] = to!(typeof(*(aVals.ptr)))(_1[i] "~op~" _2[0]);" );
+
 				}
-			)(values, other.values);
-		}
+				else if(comps == 1){    // if I'm single valued iterate to thier size
 
-		// I'm single valued, iterate to thier size
-		if(other.comps == 1){
-			return tryMatch!(
-				(void* _1, _2) => Item(),
+					uComps = other.comps;
+					foreach(i; 0..uComps)
+						mixin( "aVals[i] = to!(typeof(*(aVals.ptr)))(_1[0] "~op~" _2[i]);" );	
 
-				(_1, _2) {
-					typeof(_1) d;
-					foreach(i; 0..other.comps){
-						mixin("d[i] = _1[0] "~op~" to!(ElementType!(typeof(_1)))( _2[i] );");
-					}
-					return Item(d[0..other.comps]);
 				}
-			)(values, other.values);
-		}
+				else if(comps == other.comps){ // both multi-valued and same
+						
+					uComps = comps;
+					foreach(i; 0..uComps)
+						mixin( "aVals[i] = to!(typeof(*(aVals.ptr)))(_1[i] "~op~" _2[i]);" );
 
-		// both multi-valuded, iterate both
-		if(comps == other.comps){
-			return tryMatch!(
-				(void* _1, _2) => Item(),  // void* always produces an empty item
-				(_1, void* _2) => Item(),
-
-				(_1, _2) {
-					typeof(_1) d;
-					foreach(i; 0..comps){
-						mixin("d[i] = _1[i] "~op~" to!(ElementType!(typeof(_1)))( _2[i] );");
-					}
-					return Item(d[0..comps]);
+				}
+				else{  // multi-valued and not the same
+					throw new MatchException(format!(
+						"Binary operation '%s' not supported between %s[%d] and %s[%d]"
+					)(op, typeStringOf(), comps, other.typeStringOf(), other.comps));
 				}
 
-			)(values, other.values);
-		}
+				Item output; 		
+				output.values = aVals;
+				output.comps = uComps;
+				return output;
+			}
+		)(values, other.values);
 
-		// both multi-valued but not the same size
-		throw new MatchException(format!(
-			"Binary operation '%s' not supported between %s[%d] and %s[%d]"
-		)(op, typeStringOf(), comps, other.typeStringOf, comps));
 	}
 
 	/++ The length of each item value. 
@@ -500,7 +495,11 @@ struct Item {
 		return format!"%s encoding=%s bytesEa=%s value=%s"(
 			itemOf, encoding().toString(), sBytesEa, sVals
 		);
-	}	
+	}
+
+	string toString(){
+		return info();
+	}
 
 	RT fail(RT)(){
 		throw new MatchException("Requested return type does not match current value type");
