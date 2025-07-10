@@ -603,7 +603,11 @@ public:
 				_itemsPerOutPkt *= pShape[i];
 		}
 
-		_units = jvVar["units"].str;
+		if(_calibrator.identity)
+			_units = jvVar["units"].str;
+		else
+			_units = _calibrator.units();
+
 		_bUnitsConverted = false;
 		_fill = fillBytes(jvVar, sEnc, nLen, calib);
 

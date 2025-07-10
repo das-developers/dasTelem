@@ -331,6 +331,7 @@ private:
 	string _confPath;
 	EncodingType _encTypeOut;
 	short _encLenOut;
+	string _units;
 
 	void _setPoly(JsonValue[] jvPoly, Encoding srcEnc){
 		
@@ -491,6 +492,10 @@ public:
 			_valTerm = to!string(jvCal["valTerm"].str[0]);
 		}
 
+		if("units" in jvCal)
+			_units = jvCal["units"].str;
+		
+
 		string sCalType = jvCal["calType"].jval!string;
 		switch(sCalType){
 			case "poly":  _calType = CalType.POLY; break;
@@ -547,6 +552,10 @@ public:
 		}
 
 		assert(0);
+	}
+
+	@property string units() const { 
+		return _units; 
 	}
 
 	/* Get the value terminator if the encoded value has one */

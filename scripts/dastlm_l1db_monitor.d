@@ -13,7 +13,7 @@ import std.json:      JSONValue, parseJSON;
 import std.range:     ElementType, isInputRange, tee;
 import std.process:   environment;
 import std.stdio:     File, stderr, stdout, write, writeln, writef;
-import std.string:    format, join, toLower;
+import std.string:    format, indexOf, join, toLower, toUpper;
 
 import das2.log:      loglevel, infof, errorf, debugf;
 import das2.time:     DasTime;
@@ -44,6 +44,7 @@ int main(string[] aArgs)
 	bool bListAsm = false;
 	bool bRealTime = false;
 	bool bWait     = false;
+	bool bInstModel;
 	// string sOutDir = ".";
 	bool bPrnConf = false;
 	string sDbConn = "postgresql://tlm_ro@localhost/dastelem";
@@ -92,6 +93,14 @@ int main(string[] aArgs)
 		\v
 		\f"~sProg~" -w SV2 now forever > limit_check.csv\v
 		\v
+		Ignore assembly membership and find violations for the MAG EM2 model:\v
+		\v
+		\f"~sProg~" -I MAG/EM2 2024-07-01 2024-08-01\v
+		\v
+		Ignore assembly membership and find violations a single dataset only:\v
+		\v
+		\f"~sProg~" -I CDPU/FM1/LVPS 2024-07-01 2024-08-01\v
+		\v
 		AUTHOR\v
 		Chris Piker <chris-piker@uiowa.edu>\v", // footer
 
@@ -130,7 +139,12 @@ int main(string[] aArgs)
 		"Ignore all positional command arguments and just print a list of
 		available assemblies to monitor.  Note that if none of the required
 		metadata parameters nominal min/max, warn min/max are present the
-		list will return empty.", &bListAsm
+		list will return empty.", &bListAsm,
+
+		"inst|I",
+		"Ignore assembly information and just check a single instrument instance.
+		When this is given the ASM should instead be INST/MODEL, see example
+		below.", &bInstModel
 	)) return 13;
 
 	loglevel(sLevel);
@@ -151,7 +165,7 @@ int main(string[] aArgs)
 		return 3;
 	}
 
-	string sAsm = aArgs[1].toLower();
+	string sAsm = aArgs[1];
 	string sBeg = aArgs[2];
 	string sEnd = aArgs[3];
 	if(sEnd.toLower() == "forever"){
@@ -161,7 +175,8 @@ int main(string[] aArgs)
 
 	// Get a summary of all the configuration we will need to monitor 
 	// these parameters
-	AsmInfo assembly = AsmInfo(conn, sAsm, sBeg, sEnd);
+	AsmInfo assembly = bInstModel ? AsmInfo(conn, sAsm) : AsmInfo(conn, sAsm, sBeg, sEnd);
+
 	if(!assembly.bValid) return 3;
 
 	// Get the list of L0 IDs that we'll need to monitor
@@ -244,7 +259,7 @@ int main(string[] aArgs)
 		return 0;
 	}
 	else{
-		stderr.writeln(format!"%d out of range regions in %d packets"(uRngEvents, uPkts));
+		stderr.writeln(format!"%d out of range regions in %d packets"(uRngEvents/2, uPkts));
 		return 3;
 	}
 }
@@ -312,7 +327,7 @@ struct InstInfo{
 struct AsmInfo{
 	string sName;
 	string sInfo;
-	bool bValid = false;
+	bool bValid;
 	DasTime dtBeg;
 	DasTime dtEnd;
 	PktSrcId[] pSrcs;  // All models + packet IDs for all datasets
@@ -342,8 +357,12 @@ struct AsmInfo{
 		return pIds;
 	}
 
+	/* ********************************************************************** */
+	/* Whole assembly version */
+
 	this(ref Connection conn, string sAsm, string sBeg, string sEnd){
 		
+		bValid = false; 
 		this.sName = sAsm.toLower();
 	
 		if(! checkName(sAsm)){
@@ -379,7 +398,7 @@ struct AsmInfo{
 		if(mTbl2[0]["count"].as!long > 0)
 			this.bValid = true;
 		else
-			errorf("Assmebly '%s' has no instruments between %s and %s",
+			errorf("Assembly '%s' has no instruments between %s and %s",
 				this.sName, this.dtBeg.isoc(0), this.dtEnd.isoc(0)			
 			);
 	
@@ -435,6 +454,124 @@ select distinct dataset, param, l0id from ds_var_chan_t
 			if(uParamsWithLimits > 0)
 				this.pInst ~= [inst];
 		}
+	}
+
+	/* ***************************************************************************** */
+	/* Specific version */
+
+	this(ref Connection conn, string sInstModel  /* <-- can include DS too! */ )
+	{
+		ptrdiff_t i = sInstModel.indexOf('/');
+		if((i < 1)||(i == (sInstModel.length - 1))){
+			errorf("Invalid instrument and model: '%s'. Provide the instrument and"~
+				    " model in the for: 'INST/MODEL'", sInstModel);
+			bValid = false; 
+			return;
+		}
+
+		string sInst = sInstModel[0..i].toUpper();
+		string sModel = sInstModel[i+1..$];
+		string sDs = "";
+
+		// See if dataset follows the model
+		i = sModel.indexOf('/');
+		if((i > 0)&&(i < (sModel.length - 1))){
+			sDs = sModel[i+1..$];
+			sModel = sModel[0..i];  // order is important
+		}
+
+		sModel = sModel.toLower();
+
+		if(! checkName(sInst) || ! checkName(sModel) || ! checkName(sModel) ){
+			errorf("Invalid characters found in instrument and/or model: \"%s\"!", sInstModel);
+			return;
+		}
+
+		QueryParams qExists = query!(
+			"select count(*) from inst_model_t where instrument = '%s' and model = '%s';"
+		)(sInst, sModel);
+
+		immutable Answer mTbl = conn.execParams(qExists);
+		if(mTbl[0]["count"].as!long == 1){
+			bValid = true;
+		}
+		else {
+			errorf("Invalid instrument/model specification.");
+			return;
+		}
+
+		// Single instrument assmebly covering a huge time range
+		if(sDs.length){
+			this.sName = format!("%s/%s/%s")(sInst, sModel, sDs);
+			this.sInfo = "Single instrument, single dataset";
+		}
+		else{
+			this.sInfo = "Single instrument";
+			this.sName = format!("%s/%s")(sInst, sModel);
+		}
+
+		this.dtBeg = DasTime(1970, 1, 1);
+		this.dtEnd = DasTime(2100, 1, 1);
+
+		// Add in the Level 0 IDs, to both the instrument and the assembly
+		// Add the datasets and params to the instrument item only
+		QueryParams qParams;
+
+		if(sDs.length > 0){
+			 qParams = query!(
+"with t as (
+  (
+    select distinct param from cal_dim_prop_t where
+      pname in ("~ALARM_PROPS~") and 
+      instrument = '%s' and (model is null or model = '%s') and dataset = '%s'
+  ) union (
+    select distinct param from ds_dim_prop_t where
+      pname in ("~ALARM_PROPS~") and 
+      instrument = '%s' and dataset = '%s'
+  )
+)
+select distinct dataset, param, l0id from ds_var_chan_t 
+  where instrument = '%s' and param in (select * from t) and dataset = '%s'
+  order by dataset,l0id,param
+;"		
+			)(sInst, sModel, sDs, sInst, sDs, sInst, sDs);
+		}
+		else{
+			 qParams = query!(
+"with t as (
+  (
+    select distinct param from cal_dim_prop_t where
+      pname in ("~ALARM_PROPS~") and 
+      instrument = '%s' and (model is null or model = '%s')
+  ) union (
+    select distinct param from ds_dim_prop_t where
+      pname in ("~ALARM_PROPS~") and 
+      instrument = '%s'
+  )
+)
+select distinct dataset, param, l0id from ds_var_chan_t 
+  where instrument = '%s' and param in (select * from t)
+  order by dataset,l0id,param
+;"		
+			)(sInst, sModel, sInst, sInst);
+		}
+
+		InstInfo inst = InstInfo(sInst, sModel);
+
+		size_t uParamsWithLimits = 0;
+		foreach(subRow; conn.execParams(qParams).rangify()){
+			ushort uId = subRow["l0id"].as!ushort;
+			string sLoopDs = subRow["dataset"].as!string;
+			string sParam = subRow["param"].as!string;
+			_addSrc(_str2Model(sModel), uId);
+			inst.addId(uId);
+			inst.addDs(sLoopDs);
+			inst.addParam(sParam);
+			++uParamsWithLimits;
+		}
+
+		if(uParamsWithLimits > 0)
+			this.pInst ~= [inst];
 	}
 }
 

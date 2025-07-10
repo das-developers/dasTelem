@@ -31,6 +31,22 @@ alias DAS3 = StreamFmt.v30;
 
 enum Alarm {none=0, redLo, yellowLo, yellowHi, redHi};
 
+private bool _isRed(Alarm alarm){
+	return (alarm == Alarm.redHi) || (alarm == Alarm.redLo);
+}
+
+private bool _isYellow(Alarm alarm){
+	return (alarm == Alarm.yellowHi) || (alarm == Alarm.yellowLo);
+}
+
+private bool _isHi(Alarm alarm){
+	return (alarm == Alarm.yellowHi) || (alarm == Alarm.redHi);
+}
+
+private bool _isLo(Alarm alarm){
+	return (alarm == Alarm.yellowLo) || (alarm == Alarm.redLo);
+}
+
 string toString(Alarm alarm){
 
 	final switch(alarm){
@@ -151,7 +167,7 @@ private:
 			_packets.popFront(); // Read this one, have next one ready
 
 			if(uNewEvents > 0){             // ... were any out of range?
-				infof("%d out of range points!", uNewEvents);
+				//infof("%d out of range points!", uNewEvents);
 				break;  
 			}
 		}
@@ -529,13 +545,15 @@ private struct DsEventSrc(L0PKT)
 					event.compare = pLimits[Limit.nomMax];
 				}
 
-				// If the alarm state has changed, generate an event
-				if(event.alarm != _dataAlarm[iEnc]){
+				// If the alarm state is not none, or has has changed to none, 
+				// generate an event
+				if(event.alarm != Alarm.none || event.alarm != _dataAlarm[iEnc]){
 					event.dt = dtEvent;
 					event.value = item;
 					event.param = _dataEncoders[iEnc].name();
 					event.units = _dataEncoders[iEnc].units();
 					events.put(event);
+					_dataAlarm[iEnc] = event.alarm;
 					++uAdded;
 				}
 			}
@@ -558,6 +576,7 @@ struct BlockEvent {
 	bool   oscil;     /++ The values had both min and max extremes +/
 	bool   ended;     /++ The event has a known end time +/
 	DasTime[2] dtRng; /++ The time range of the event +/
+	ulong  numOut;    /++ Number of points out of range in the event +/
 	double extreme;   /++ The furthest departure from a range +/
 	double limit;     /++ The limit that was most egregiously surpassed +/
 	Units  units;     /++ The value units +/
@@ -699,6 +718,7 @@ private:
 		+/
 		if(point.alarm == Alarm.none){
 			if(point.param in _mBlkEvents){
+				debugf("Closed out of range region for: %s", point.param);
 				_curEvent = _mBlkEvents[point.param];
 				_mBlkEvents.remove(point.param);
 				_curEvent.dtRng[1] = point.dt;
@@ -712,23 +732,29 @@ private:
 				// Can be used to update an event
 				BlockEvent* pEvent = &(_mBlkEvents[point.param]);
 
+				pEvent.numOut += 1;
 				pEvent.dtRng[1] = point.dt; // Extend known time of problem
 
 				assert(point.units == pEvent.units);   // Sanity check
 
-				Item tmp = point.value - point.compare;
-				double fNewExtreme = tmp.as!double(0);
+				double fNewExtreme = point.value.as!double(0);
 
-				if(fabs(fNewExtreme) > fabs(pEvent.extreme)){ 
+				// Handle out of range low or high
+				if( (_isHi(pEvent.alarm) && (fNewExtreme > pEvent.extreme)) ||
+					 (_isLo(pEvent.alarm) && (fNewExtreme < pEvent.extreme))
+				){ 
 					pEvent.extreme = fNewExtreme;
 					pEvent.limit = point.compare.as!double(0);
-					pEvent.alarm = point.alarm;
+					
+					// See if I had a change from a high alarm to a low alarm
 					if(!pEvent.oscil){
-						// If the sign of the Extreme changed, we have an oscillation
-						int a = (fNewExtreme >= 0) ? 1 : -1;
-						int b = (pEvent.extreme >= 0) ? 1 : -1;
-						pEvent.oscil = to!bool(a - b);  // if same we get 0 => false.
+						if(_isHi(pEvent.alarm) != _isHi(point.alarm))
+							pEvent.oscil = true;
 					}
+
+					// Never swap out a red for a yellow, even if we oscillate
+					if(_isYellow(pEvent.alarm))
+						pEvent.alarm = point.alarm;
 				}
 
 				return false;  // <-- event not closed, need more points
@@ -740,11 +766,11 @@ private:
 				event.alarm = point.alarm;
 				event.oscil = false;
 				event.ended = false;
+				event.numOut = 1;
 				event.dtRng[0] = point.dt;
 				event.units = point.units;
 				event.limit = point.compare.as!double(0);
-				Item tmp = point.value - point.compare;
-				event.extreme = tmp.as!double(0);
+				event.extreme = point.value.as!double(0);
 				_mBlkEvents[point.param] = event;
 				_curEvent = event;
 				return true;  // <-- has a current event to emit!
@@ -811,7 +837,8 @@ private:
 				_outfile.write(format!"\"%s\",,,,,,,\r\n"(_asmInfo));
 			
 			_outfile.write(
-				"\"Begin\",\"End\",\"Param\",\"Alarm\",\"Limit\",\"Extreme\",\"Units\",\"Returned\"\r\n"
+				"\"Begin\",\"End\",\"Param\",\"Alarm\",\"Limit\",\"Extreme\","~
+				"\"Units\",\"PtsOutOfRng\",\"Oscillated\",\"Returned\"\r\n"
 			);
 		}
 
@@ -821,7 +848,7 @@ private:
 		if(sParam.endsWith("/center"))
 			sParam = sParam[0 .. $ - 7];
 
-		_outfile.write(format!"%s,%s,\"%s\",\"%s\",%.4e,%.4e,\"%s\",\"%s\"\r\n"(
+		_outfile.write(format!"%s,%s,\"%s\",\"%s\",%.4e,%.4e,\"%s\",%d,\"%s\",\"%s\"\r\n"(
 			_curEvent.dtRng[0].isoc(3),
 			sEnd,
 			sParam,
@@ -829,6 +856,8 @@ private:
 			_curEvent.limit,
 			_curEvent.extreme,
 			_curEvent.units,
+			_curEvent.numOut,
+			_curEvent.oscil ? "yes" : "no",
 			_curEvent.ended ? "yes" : "no"
 		));
 	}
