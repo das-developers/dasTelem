@@ -135,6 +135,33 @@ private void _addProps(
 	}
 }
 
+/* Given a big table of properties, pull out the ones for this 
+   specific role variable.  The select array is expected to 
+   be:  [sDs, sParam, sUse], 
+ */
+private void _attachVarProps(
+	ref JsonValue jvVar, string[] pWhich, ref immutable(Answer) mVProps
+){
+	string sDs, sParam, sUse;
+	foreach(mRow; mVProps.rangify()){
+		
+		sDs = mRow["dataset"].as!string;
+		if(sDs != pWhich[0]) continue;
+
+		sParam = mRow["param"].as!string;
+		if(sParam != pWhich[1]) continue;
+
+		sUse = mRow["use"].as!string;
+		if(sUse != pWhich[2]) continue;
+
+		// Ding ding, we have a winner!
+		if(!("properties" in jvVar))
+			jvVar["properties"] = parseJson(`[]`);
+
+		jvVar["properties"].array ~= _mkProp(mRow, "");
+	}
+}
+
 private void _addProps(
 	ref JsonValue jv, string sPrefix, ref Connection pConn, string sTable, 
 	string[string] mWhere = null
@@ -475,9 +502,38 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		}
 
 		debugf("Query: %s\n", p.sqlCommand);
-
 		immutable(Answer) mPProps = pConn.execParams(p);
 
+
+		// Get all the variable level properties for this dataset too.  There usually
+		// aren't many of them, but have them ready nonetheless.
+		if(!bCalib){
+			p.sqlCommand = "select dataset, param, use, pname, ptype, pval, punits from "~
+				"ds_var_prop_t where instrument = $1 and dataset = $2;";
+			p.argsVariadic(sINST, sDs);
+			debugf("With:  $1 = '%s' and $2 = '%s' ...", sINST, sDs);
+		}
+		else{
+			p.sqlCommand = 
+			"select distinct on (dataset,param,use,pname)\n"~
+			"  dataset, param, use, pname, ptype, pval, punits\n"~
+			"from (\n"~
+			"    select 0 as grp_ord,dataset,param,use,pname,ptype,pval,punits from ds_var_prop_t\n"~
+			"    where instrument = $1 and dataset = $2\n"~
+			"  union\n"~
+			"    select 1 as grp_ord,dataset,param,use,pname,ptype,pval,punits from cal_var_prop_t\n"~
+			"    where instrument = $1 and dataset = $2 and model is null\n"~
+			"  union\n"~
+			"    select 2 as grp_ord,dataset,param,use,pname,ptype,pval,punits from cal_var_prop_t\n"~
+			"    where instrument = $1 and dataset = $2 and model = $3\n"~
+			") as s\n"~
+			"order by dataset, param, use, pname, grp_ord desc;\n";
+			p.argsVariadic(sINST, sDs, sModel);
+			debugf("With:  $1 = '%s' and $2 = '%s' and $3 = '%s'...", sINST, sDs, sModel);
+		}
+			
+		debugf("Query: %s\n", p.sqlCommand);	
+		immutable(Answer) mVProps = pConn.execParams(p);
 
 		// Get all the params and variables for this dataset
 		sQuery = format!("select "~
@@ -544,6 +600,11 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			string sUnits   = mVarRow["units"].as!string;
 			sSemantic = (sUnits == "TT2000") ? "datetime" : sSemantic;
 			JsonValue jvVar = ["semantic": sSemantic, "units":mVarRow["units"].as!string];
+
+			// If this var has any properties, attached them
+			// Just as with dimension level properties, specifically calibrated overrides
+			// calibrated which over-rides level 1 properties.
+			_attachVarProps(jvVar, [sDs, sParam, sUse], mVProps);
 			
 			int[] pShape = mVarRow["shape"].as!(int[]);
 			jvVar["shape"] = pShape;
@@ -571,10 +632,10 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 				// Handle real, integer, string etc. differently;
 				Value pData = mVarRow["vardata"];
 				switch(sSemantic){
-				case "integer":  jvVar["values"] = _pgAryToJv!int(pData);    break;
-				case "real": jvVar["values"] = _pgAryToJv!double(pData);   break;
-				case "bool": jvVar["values"] = _pgAryToJv!bool(pData);   break;
-				default:     jvVar["values"] = _pgAryToJv!string(pData); break;
+				case "integer": jvVar["values"] = _pgAryToJv!int(pData);    break;
+				case "real":    jvVar["values"] = _pgAryToJv!double(pData); break;
+				case "bool":    jvVar["values"] = _pgAryToJv!bool(pData);   break;
+				default:        jvVar["values"] = _pgAryToJv!string(pData); break;
 				}
 			}
 			break;
@@ -661,7 +722,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			else{
 				jvVar["varType"] = "scalar";				
 			}
-			
+
 			jvParam["vars"][sUse] = jvVar;
 		}
 
@@ -776,6 +837,16 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	JsonValue jvFrames = parseJson(`{}`);
 
+	/* BUG TO FIX: ************************************************************
+
+	The loop below is over paramters.  If there is more then one parameter with
+	the same name in different datasets for the same instrument (which has 
+	happened) the rest of this function will get confused.  To fix this the
+	driving query below needs to be refactored. A moderatly tricky task that
+	will take focus.  -- cwp 2025-07-13
+	
+	**************************************************************************/
+
 	sQuery = format!(
 		"select model, dataset, param, use, physdim, caltype, frame, compsys, dirs,"~
 		"caldata::text[][] as caldata, array_length(dirs, 1) as ncomp, "~
@@ -857,6 +928,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			(*pVarCal)["calModel"] = null;
 		else
 			(*pVarCal)["calModel"] = mCal["model"].as!string;
+
+		// Attach
 
 		// Now create either a polynomial or map item for each component
 		int nComps = mCal["ncomp"].isNull ? 1 : mCal["ncomp"].as!int;

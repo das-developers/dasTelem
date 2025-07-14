@@ -226,6 +226,36 @@ $do$ language plpgsql;
 create trigger trig_cal before insert or update on cal_var_t
 	for each row execute function trig_cal();
 
+-- ------------------------------------------------------------------------- --
+
+create table cal_var_prop_t (
+	instrument varchar(5) not null,
+	model varchar(3),  -- if null, applies to all models
+	dataset varchar(16) not null,
+	param varchar(32) not null,
+	use varchar(16) not null,
+
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
+	pval text not null,
+	punits text not null default '',
+
+	foreign key (instrument, dataset, param, use) references ds_var_t (instrument, dataset, param, use) 
+		on delete no action on update cascade,
+
+	foreign key (instrument, model) references inst_model_t (instrument, model),
+
+	unique(instrument, model, dataset, param, use, pname)
+);
+
+comment on table cal_var_prop_t is
+'Properties attached to a particular
+variable in a dataset physical dimension
+for a particular model';
+
+-- ------------------------------------------------------------------------- --
+
 -- Create linerp tables
 
 -- Todo Consider making the value an array so that it works with vector cals (maybe)
