@@ -1309,7 +1309,7 @@ static if(SF == StreamFmt.v30){
 			}
 
 			// Set a storage type for header values.  Since these aren't in a 
-			// packet client would have to infer a type otherwise.
+			// packet, client would have to infer a type otherwise.
 			string sStorage="";
 			switch(sSemantic){
 			case "bool":    sStorage="byte";   break;
@@ -1345,13 +1345,23 @@ static if(SF == StreamFmt.v30){
 				);
 			}
 
-			// If these are calibrated data, add properties indicating the calibration methods
-			// to *this specific variable* not the dimension as a whole
-			if(pCalProps.length > 0){
+			// Add properties that apply to *this specific variable (use)* not the
+			// dimension as a whole
+			if((pCalProps.length > 0)||("properties" in jvVar)){
 				packet.write("      <properties>\n        ".rep);
-				packet.write( 
-					pCalProps.map!(p => p.toXmlStr!(StreamFmt.v30)).join("\n        ").rep
-				);
+
+				if("properties" in jvVar){
+					Property[] pVProps = jvVar["properties"].array.map!(jv => Property(jv)).array;
+					_valSubstitute(pVProps, pSubst);
+					packet.write( 
+						pVProps.map!(p => p.toXmlStr!(StreamFmt.v30)).join("\n        ").rep
+					);
+				}
+
+				if(pCalProps.length > 0)
+					packet.write( 
+						pCalProps.map!(p => p.toXmlStr!(StreamFmt.v30)).join("\n        ").rep
+					);
 				packet.write("\n      </properties>\n".rep);
 			}
 

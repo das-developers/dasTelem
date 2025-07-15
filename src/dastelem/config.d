@@ -445,9 +445,9 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	string[string][string] mReplace;
 	jvConf["timedProps"] = _assemblyProps(pConn, sINST, sModel);
 
-	_addProps(jvConf["properties"], "",      pConn, "mis_prop_t");
-	_addProps(jvConf["properties"], "inst",  pConn, "inst_prop_t", ["instrument":sINST]);
-	_addProps(jvConf["properties"], "InstModel", pConn, "inst_model_prop_t", 
+	_addProps(jvConf["properties"], "", pConn, "mis_prop_t");
+	_addProps(jvConf["properties"], "", pConn, "inst_prop_t", ["instrument":sINST]);
+	_addProps(jvConf["properties"], "", pConn, "inst_model_prop_t", 
 		["instrument":sInst, "model":sModel]
 	);
 

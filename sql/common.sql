@@ -60,6 +60,7 @@ drop table if exists cat_t;
 
 -- QL: Calibration Tables
 drop table if exists cal_var_t;
+drop table if exists cal_var_prop_t;
 drop table if exists cal_dim_prop_t;
 
 drop table if exists cal_frame_prop_t;
