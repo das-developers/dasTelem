@@ -97,7 +97,7 @@ struct L0Pkt(size_t max_pkt_sz = MAX_USEG_SZ)
 
 	// 0-space properties added for compatability with automatic instrument
 	// data converters
-	@property string sclk(){      return format!"%d:%06d"(pkt.unixTime, pkt.microSec);}
+	@property string sclk(){      return format!"%d:%06d"(pkt.sclkSec, pkt.sclkMicro);}
 	@property string modelName(){ return cast(string)mtok; }
 	@property string instName(){  return "unk"; }
 
@@ -199,7 +199,7 @@ struct PktInfo(R)
 				"%7d %s| %s %-9s x%03X SQ:%05d %s SCLK:%10d:%06d SCET:%s Sz:%04d %s\n"
 			)( 
 				_count, sSource, gse.pkt.platName, sInst, gse.pkt.id,
-				gse.pkt.sequence, sGroup, gse.pkt.unixTime, gse.pkt.microSec,
+				gse.pkt.sequence, sGroup, gse.pkt.sclkSec, gse.pkt.sclkMicro,
 				gse.utc(), gse.pkt.valid, sCrc
 			);
 		}
@@ -219,7 +219,7 @@ struct PktInfo(R)
 			"%7d %s| %s %-rs x%03X SQ:%05d %s SCLK:%10d:%06d SCET:%s SZ:%04d %s| PL: %s...\n"
 			)( 
 				_count, sSource, gse.pkt.platName, sInst, gse.pkt.id,
-				gse.pkt.sequence, sGroup, gse.pkt.unixTime, gse.pkt.microSec,
+				gse.pkt.sequence, sGroup, gse.pkt.sclkSec, gse.pkt.sclkMicro,
 				gse.utc(), gse.pkt.valid, sCrc, _hex[0..uPrnBytes*3]
 			);
 		}
@@ -235,11 +235,6 @@ PktInfo!R pktInfo(R)(R packets, string[ushort] models, size_t prn_data = 0){
 
 /* ************************************************************************ */
 
-/+ Amount added to GSEOS packets with times less then 2010-01-01T00:00:00 UTC +/
-enum int GSEOS_OFFSET = 1262304000;
-
-enum ubyte[4] ITF_SYNC = [0xc8, 0x30, 0xfa, 0xfe];
-
 /+ This is a keep alive pkt id, just drop it when your read it 
  + TODO: generalize this with an ID drop list in the DB
  +/
@@ -252,90 +247,6 @@ class PktDataException : Exception
     {
         super(msg, file, line);
     }
-}
-
-enum long TT2K_2093 = 2951350269184000000; // a 90th birthday
-
-/+ Convert a single unix time to TT2000.
- + 
- + This function only works for positive unix times.  Points before 1970-01-01
- + are not handled.
- +/
-long unixTott2k(int unix_sec, int micro_sec)
-{
-	// Desending order offset times.  Mapping between unix time and TT2000
-	// proceeds at constant rate of 1e9 to 1 after each leap second.  The
-	// Each line in the chart below represents the instant in time *after*
-	// each leap second.  Prior to 1972-01-01 the rate of UNIX ticks to
-	// TT2000 ticks is not 1e9, but some other value that I don't know.
-	
-	enum int nOffsets = 29;
-	const long[2][nOffsets] offsets = [
-		[ 1483228800L ,  536500869184000000L ], // 2017-01-01    0 
-		[ 1435708800L ,  488980868184000000L ], // 2015-07-01    1
-		[ 1341100800L ,  394372867184000000L ], // 2012-07-01    2
-		[ 1230768000L ,  284040066184000000L ], // 2009-01-01    3
-		[ 1136073600L ,  189345665184000000L ], // 2006-01-01    4
-		[  915148800L ,  -31579135816000000L ], // 1999-01-01    5
-		[  867715200L ,  -79012736816000000L ], // 1997-07-01    6
-		[  820454400L , -126273537816000000L ], // 1996-01-01    7
-		[  773020800L , -173707138816000000L ], // 1994-07-01    8
-		[  741484800L , -205243139816000000L ], // 1993-07-01    9
-		[  709948800L , -236779140816000000L ], // 1992-07-01   10
-		[  662688000L , -284039941816000000L ], // 1991-01-01   11
-		[  631152000L , -315575942816000000L ], // 1990-01-01   12
-		[  567993600L , -378734343816000000L ], // 1988-01-01   13
-		[  489024000L , -457703944816000000L ], // 1985-07-01   14
-		[  425865600L , -520862345816000000L ], // 1983-07-01   15
-		[  394329600L , -552398346816000000L ], // 1982-07-01   16
-		[  362793600L , -583934347816000000L ], // 1981-07-01   17
-		[  315532800L , -631195148816000000L ], // 1980-01-01   18
-		[  283996800L , -662731149816000000L ], // 1979-01-01   19
-		[  252460800L , -694267150816000000L ], // 1978-01-01   20
-		[  220924800L , -725803151816000000L ], // 1977-01-01   21
-		[  189302400L , -757425552816000000L ], // 1976-01-01   22
-		[  157766400L , -788961553816000000L ], // 1975-01-01   23
-		[  126230400L , -820497554816000000L ], // 1974-01-01   24
-		[   94694400L , -852033555816000000L ], // 1973-01-01   25
-		[   78796800L , -867931156816000000L ], // 1972-07-01   26
-		[   63072000L , -883655957816000000L ], // 1972-01-01   27
-		// Mapping is not linear for dates below Jan. 1st, 1972. The actual 
-		// mapping is:
-		//[          0L , -946727959814622001L ] // 1970-01-01   28
-		// but we want a constant slope of 1e9, so using this value instead:
-		[          0L , -946727958816000000L ] // 1970-01-01    28
-	];
-
-	int i;
-	for(i = 0; i < nOffsets; ++i)
-		if(unix_sec >= offsets[i][0]) break;
-
-	long tt2k;
-	if( i >= nOffsets ){
-		// Handle negative times, since I guess that's a thing for really bad packets
-		assert(unix_sec <= 0, "Time handling logic error");
-
-		// Leap seconds weren't a thing before 1970, use whole unix time
-		tt2k = unix_sec*1_000_000_000L + offsets[nOffsets-1][1];
-	}
-	else{
-		tt2k = (unix_sec - offsets[i][0])*1_000_000_000L + offsets[i][1];
-	}
-
-	tt2k += micro_sec * 1000;
-	return tt2k;
-}
-
-unittest {
-	import std.stdio;
-
-	// Check that the 2016-12-31T23:59:60 leap second is skipped, unixtime
-	// can't actually represent a leap second, so check differences
-	long ttPreLeap  = unixTott2k(1483228799, 0);
-	long ttPostLeap = unixTott2k(1483228800, 0);
-	writeln(ttPreLeap, "  ", ttPostLeap, "  ", ttPostLeap - ttPreLeap);
-	enforce(ttPostLeap - ttPreLeap == 2_000_000_000, "Leap second not skipped");
-
 }
 
 /* ************************************************************************ */
@@ -480,43 +391,35 @@ struct CcsdsPkt(size_t max_pkt_sz = MAX_USEG_SZ)
 
 
 	// TODO: This are all specific Time encoding mechanisims, generalized them
-	@property int unixTime(){ 
+	@property int sclkSec(){ 
 		int sec = data[6..10].readAs!(int, BE);
 		return sec;
 	}
 
-	@property void unixTime(int nTime){
+	@property void sclkSec(int nTime){
 		data[6] = (nTime >> 24)&0xFF;
 		data[7] = (nTime >> 16)&0xFF;
 		data[8] = (nTime >> 8)&0xFF;
 		data[9] = nTime & 0xFF;
 	}
 
-	@property int microSec(){
+	@property int sclkMicro(){
 		ubyte[4] buf;
 		buf[0] = 0;  buf[1..4] = data[10..13];
 		int micro = buf[0..4].readAs!(int, BE);
 		return micro;
 	}
 
-	@property void microSec(uint uMicro){
+	@property void sclkMicro(uint uMicro){
 		data[10] = (uMicro >> 16)&0xFF;
 		data[11] = (uMicro >> 8)&0xFF;
 		data[12] = uMicro & 0xFF;
 	}
 
-	/+ Get the TT2000 time corresponding to the UNIX time in the packet +/
-	@property long tt2k(){
-		return unixTott2k(unixTime(), microSec());
-	}
+	// End TODO
 
-	/+ Get packet time as UTC string without the Z 
-	 + since ALL spaceflight data time are ALWAYS in UTC.
-	 +/
-	string utc(){
-		double d1970 = unixTime + (microSec*1e-6);
-		DasTime dt = UNIT_T1970.toTime(d1970);
-		return dt.isoc(6);
-	}
+
+	/* Packets don't know enough to convert to a calibrated time
+       utc() and tt2k() have been removed */
 }
 
