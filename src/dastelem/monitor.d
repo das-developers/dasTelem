@@ -485,7 +485,7 @@ private struct DsEventSrc(L0PKT)
 
 		_items.clear();
 		if(_timeEncoder.getItems(_items, 1) == 0){
-			errorf(format!"No time data in %s"(_timeEncoder.name));
+			debugf(format!"No time data in %s"(_timeEncoder.name));
 			return 0;
 		}
 

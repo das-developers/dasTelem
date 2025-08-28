@@ -1325,7 +1325,7 @@ static if(SF == StreamFmt.v30){
 				throw new ProdException(StreamExc.Server, format!(
 					"Variable %s/%s has an unknown semantic type: %s"
 				)(pPath.join("/").array, sUse, sSemantic));
-				break;
+				//break;
 			}
 
 			if(bScalar){
