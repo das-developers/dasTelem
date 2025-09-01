@@ -48,7 +48,7 @@
 -- 3) Load (or relead) your mission specific decision tree data.  Typically
 --    this works the same as the statement above, other then the filenames.
 
--- L2: Ancillary data Tables
+-- L2: System, table datasets (data not from binary packets)
 drop table if exists cat_ds_var_prop_t;
 drop table if exists cat_ds_var_t;
 drop table if exists cat_ds_dim_prop_t;
@@ -57,6 +57,23 @@ drop table if exists cat_ds_prop_t;
 drop table if exists cat_ds_t;
 drop table if exists cat_prop_t;
 drop table if exists cat_t;
+
+
+drop table if exists tset_ds_var_prop_t;
+drop table if exists tset_ds_var_t;
+
+drop table if exists tset_ds_dim_prop_t;
+drop table if exists tset_ds_dim_t;
+
+drop table if exists tset_ds_inst_t;
+drop table if exists tset_ds_prop_t;
+drop table if exists tset_ds_t;
+
+drop table if exists tset_inst_prop_t;
+drop table if exists tset_inst_t;
+
+drop table if exists tset_prop_t;
+drop table if exists tset_t;
 
 -- QL: Calibration Tables
 drop table if exists cal_var_t;
@@ -81,6 +98,7 @@ drop table if exists ds_t;
 -- L0 Packet Header Tables
 drop table if exists pkt_subcom_t;
 drop table if exists pkt_hdr_t;
+drop table if exists pkt_type_prop_t;
 drop table if exists pkt_type_t;
 drop table if exists pkt_base_t;
 

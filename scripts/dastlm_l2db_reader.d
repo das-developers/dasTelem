@@ -29,7 +29,7 @@ import std.ascii:     isAlphaNum;
 import std.array:     array;
 import std.conv:      to;
 import std.process:   environment;
-import std.string:    format, join, split, strip;
+import std.string:    format, join, split, strip, toUpper;
 import std.stdio:     writeln;
 
 import das2.log:      loglevel, debugf, infof, errorf;
@@ -67,6 +67,7 @@ int main(string[] pArgs){
 	bool bListInfo = false;
 	string sSets;
 	string sParams;
+	string sDatasets;
 	float rPad = 1.0;
 
 	string DBCONN = "postgresql://tlm_ro@localhost/dastelem";
@@ -76,29 +77,35 @@ int main(string[] pArgs){
 
 	if(! getRdrOpts!DASVER(pArgs,
 		PROG, // name
-		"Read calibrated table data from PostgreSQL and write a das "~STREAM_VER~
+		"Read table data from PostgreSQL and write a das "~STREAM_VER~
 		" stream", // summary
-		PROG ~ " [options] CAT DS1[,DS2,DS3 ...] BEGIN END", // USAGE
+		PROG ~ " [options] COLLECTION [INSTANCE] BEGIN END", // USAGE
 		// description
 		PROG ~ " opens a connection to the database and reads Level 2 table
-		data for a given GROUP and over the time range BEGIN to END.  General
-		table data is selected using metadata in cat_* tables into a das stream.\v
+		data for a given INSTANCE of a COLLECTION from BEGIN to END times and
+		outputs a das stream.  Upstream data storage is determined by the
+		content of the tset_* tables in the dasTelem database.\v
 		\v
 		PARAMETERS\v
-		The first manditory parameter is the CATegory which can be found using
-		the listing (-L) option.\v
+		The first manditory parameter is the table COLLECTION which can be found
+		using the listing (-L) option.\v
 		\v
-		The second is a comma separated list of DataSets to output. The list
-		should not contain spaces.\v
+		The optional second parameter is the INSTANCE of the collection, which 
+		can also be found using the listing (-L) option.  If a collection only
+		has one instance, this parameter may be omitted.  The purpose of a 
+		collection instance is not pre-defined, but each instance often
+		corresponds to a specific satellite in a multi-satellite formation.\v
 		\v
-		The third and fourth are the BEGIN time and the END time for the data
-		query.  ISO-8601 style strings are prefered, but other time formats may
-		work depending on the capabilities of the linked das2C library.\v
+		The third and fourth (or second and third) parameters are the BEGIN time
+		and the END time for the data query.  ISO-8601 style strings are prefered,
+		but other time formats may work depending on the capabilities of the
+		linked das2C library.\v
 		\v
-		Filtering:  By default all tables in a category with matching coordinates
-		are queried at once. To select data from a single table use `-D`.  Also
-		all parameters for all tables are output. To restrict data parameter
-		output use `-P`.",
+		Filtering:  By default all tables in a collection are queried sequentially.
+		To select data from fewer tables use `-D`.  Also, all parameters for all
+		tables are output by default. To restrict output parameters use `-P`. Only
+		data parameters may be filtered.  Coordinates (such as time) are always
+		output.",
 
 		// Footer
 		"ENVIRONMENT\v
@@ -107,8 +114,28 @@ int main(string[] pArgs){
 		the compiled in default
 		is \""~DBCONN~"\".\v
 		\v
+		EXAMPLES\v
+		* Read all data from a single day of the SolarWind collection:\v
+		\v
+		\f"~PROG~" SolarWind 2025-09-01 2025-09-02\v
+		\v
+		* Output all instances of the contact schedule dataset in the OPS (operations)
+		collection for a month:\v
+		\v
+		\f"~PROG~" OPS -D Contact 2025-09-01 2025-10-01\v
+		\v
+		* Get one minute of TIS temperatures for instance SV2 of the BUS collection:\v
+		\v
+		\f"~PROG~" BUS SV2 -D TIS_Temps 2025-09-01T01:00 2025-09-01T01:01\v
+		\v
+		* Get only the main electronics box current and temperature, auto-selecting
+		the required datasets:\v
+		\v
+		\f"~PROG~" BUS SV2 -P meb_cur,meb_temp 2025-08-05 2025-08-20\v
+		\v
 		SEE ALSO\v
 		dastlm_l1db_reader - Stream Level 1 and Quicklook data\v
+		\v
 		AUTHOR\v
 		Chris Piker <chris-piker@uiowa.edu>",
 
@@ -118,25 +145,29 @@ int main(string[] pArgs){
 		to info.", &sLevel,
 
 		"database|d",
-		"A postgres connection string.  Defaults to \""~sDbConn~"\" if not
+		"A PostgreSQL connection string.  Defaults to \""~sDbConn~"\" if not
 		specified.", &sDbConn,
 
+		"pad|p",
+		"The amount of time to add to each requested time range so that line data
+		are properly rendered on plots.  Defaults to " ~ format!"%.2f"(rPad) ~ " seconds.",
+		&rPad,
+
 		"list|L",
-		"Don't actually output any data, just print categories, datasets, and
-		parameters from the telemetery database to stderr. BEGIN and END aren't
-		used when listing datasets.  Note if CAT or DS are present then the output
-		parameter list will be restricted to just the associated categories and
-		datasets.",  &bListInfo,
+		"Don't actually output any data, just print collections, instances, datasets,
+		and parameters from the telemetery database to stderr. BEGIN and END aren't
+		used when listing datasets.  Note: If the COLLECTION parameter is present, 
+		then the output will be restricted to just a single collection.",  &bListInfo,
+
+		"datasets|D",
+		"Instead of streaming all datasets in the collection, only output datasets
+		in the given comma separated list.", &sDatasets,
 
 		"params|P",
-		"Select the parameters (variables) that should be output. The parameter
-		set available in each dataset varies greatly.  To get a list of parameters
-		in each dataset use -L.", &sParams,
+		"Select the parameters (variables) that should be output using a comma separated
+		list. The parameters available in each dataset vary greatly.  To get a list of
+		parameters in a dataset use -L.", &sParams
 
-		"pad|p",
-		"The amount of time to add to each requested time range so that long packet
-		tails show up on plots.  Defaults to " ~ format!"%.2f"(rPad) ~ "seconds.",
-		&rPad
 	)) return 13;
 
 
@@ -165,8 +196,9 @@ int main(string[] pArgs){
 	if(bListInfo)
 		return listInfo(conn, sCat, pDs);
 	
-	// Now for other setup but do listings first.
-	errorf("Not yet implemented, use -L to test existing code");
+	//lv2DbReader(conn, pTables, dtBeg, dtEnd)
+	//	.lv2StreamEnc(conn, sCat, pDs)
+	
 
 	return 2;
 }
@@ -206,7 +238,8 @@ ref QueryParams query(Targs ...)(ref QueryParams p, string sQuery, Targs t_args)
 
 /* ************************************************************************ */
 
-string _s(in Value v){ return v.as!(string); }
+/* Shorten "thing.as!(string) to just _s(thing)" */
+string _s(in Value v){  return v.as!(string); }
 
 struct VarInfo{
 	short nComps;
@@ -222,12 +255,12 @@ struct VarInfo{
 		string sShape = format!"[*;%s]"(pShape.map!(n => format!"%s"(n)).join(";").array);
 		string sFrom  = to!string(pCol.join(";").array);
 		if(pComps.length > 0){
-			writeln(format!"%s%s: from %s, as %s, in %s, with shape %s"(
+			writeln(format!"%s %s values from col \"%s\" as %s in %s with shape %s"(
 				sIndent,sUse,sFrom,sUnits,sFrame,sShape
 			));
 		}
 		else{
-			writeln(format!"%s%s: from %s, as %s, with shape %s"(sIndent,sUse,sFrom,sUnits,sShape));
+			writeln(format!"%s %s values from col \"%s\" as %s with shape %s"(sIndent,sUse,sFrom,sUnits,sShape));
 		}
 	}
 }
@@ -241,12 +274,16 @@ struct DimInfo{
 
 	void print(string sName, string sIndent){
 		if(sAxis.length > 0)
-			writeln(format!"%sCoord %s: %s [%s]- %s"(sIndent, sAxis, sName, sPhysDim, sTitle));
-		else
-			writeln(format!"%sData:     %s [%s]- %s"(sIndent, sName, sPhysDim, sTitle));
+			writeln(format!"\n%s%s: %s [%s] - %s"(sIndent, sAxis.toUpper(), sName, sPhysDim, sTitle));
 
-		foreach(sUse, ref VarInfo var; mVars)
-			var.print(sUse, sIndent ~ "   ");
+		// TODO: actually calculate the data axis, don't assume it's Y!
+		else
+			writeln(format!"\n%sY: %s [%s] - %s"(sIndent, sName, sPhysDim, sTitle));
+
+		foreach(sUse, ref VarInfo var; mVars){
+			var.print(sUse, sIndent ~ "  ");
+		}
+
 	}
 }
 
@@ -254,31 +291,52 @@ struct DsInfo{
 	string sTitle;
 	string sSummary;
 	string sSource;
-	string sTable;
+	string[string] mTables; // Table by instance
 	DimInfo[string] mDims;
 
 	void print(string sName, string sIndent){
-		writeln(format!"%s%s - %s"(sIndent, sName, sTitle));
-		writeln(format!"%sTable: %s"(sIndent, sTable));
+		writeln(format!"\n%s%s - %s"(sIndent, sName, sTitle));
+
+		if(sSummary.length > 1)
+			writeln(format!"%s   %s"(sIndent, sSummary));
 		if(sSource.length > 1)
-			writeln(format!"%s%s"(sIndent, sSummary));
-		if(sSource.length > 1)
-			writeln(format!"%sSource: %s"(sIndent, sSource));
+			writeln(format!"%s   From:   %s"(sIndent, sSource));
+
+		// If this is a single instance table set only print the lone
+		// table
+		if(mTables.length == 1){
+			foreach(sInst, sTable; mTables){
+				writeln(format!"%s   Table:  %s"(sIndent, sTable));
+				break;
+			}
+		}
+		else{
+			writeln(format!"%s   Tables: %s"(sIndent, mTables.byValue().join( ", ")));
+		}
 
 		foreach(sDim, ref DimInfo dim; mDims)
 			dim.print(sDim, sIndent ~ "   ");
 	}
 }
 
-struct CatInfo{
+struct InstInfo {
 	string sTitle;
 	string sSummary;
+}
+
+struct CollInfo{
+	string sTitle;
+	string sSummary;
+	string sSchema;
+
+	InstInfo[string] mInst;
 	DsInfo[string] mDs;
+
 	this(string t){sTitle = t; }
 
 	void print(string sName){
 
-		writeln(format!"%s - %s"(sName, sTitle));
+		writeln(format!"\n%s - %s"(sName, sTitle));
 		if(sSummary.length > 0) writeln(format!"    %s"(sSummary));
 
 		foreach(sDs, ref DsInfo ds; mDs)
@@ -288,75 +346,118 @@ struct CatInfo{
 
 int listInfo(ref Connection pConn, string sOnlyCat, string[] pDs)
 {
-	CatInfo[string] mCats;
-	if(sOnlyCat.length > 0) mCats[sOnlyCat] = CatInfo();
+	CollInfo[string] mColls;
+	if(sOnlyCat.length > 0) mColls[sOnlyCat] = CollInfo();
+
+	// Get plot data axis, bi-directional map
+	// TODO: Make the printout find the next axis given all the 
+	//       coords in a dataset
+	// string[int] mOrder;
 
 	string sQuery;
 	QueryParams p;
-	if(mCats.length == 1){
-		// Get just this one category's properties
-		p.query("select category, pval from cat_t left join cat_prop_t using(category) 
-where pname = 'title' and category = $1", sOnlyCat);
+	if(mColls.length == 1){
+		// Get just this one collection's properties
+		p.query("select collection, dbschema, pval 
+from tset_t left join tset_prop_t using(collection) 
+where pname = 'title' and collection = $1", sOnlyCat);
 
 		immutable Answer mTbl = pConn.execParams(p);
 		if(mTbl.length == 0){
-			errorf("Level 2 data category '%s' does not exist", sOnlyCat);
+			errorf("Level 2 data collection '%s' does not exist", sOnlyCat);
 			return 3;
 		}
+
+		mColls[sOnlyCat].sSchema = _s(mTbl[0]["dbschema"]);
+
 		if(! mTbl[0]["pname"].isNull)
-			mCats[sOnlyCat].sTitle = _s(mTbl[0]["pval"]);
+			mColls[sOnlyCat].sTitle = _s(mTbl[0]["pval"]);
 	}
 	else{
-		// Get a list of categories if none provided
-		p.query("select category, pval 
-  from cat_t left join cat_prop_t using(category) 
-  where pname = 'title' order by category;");
+		// Get a list of collections if none provided
+		p.query("select collection, pval 
+  from tset_t left join tset_prop_t using(collection) 
+  where pname = 'title' order by collection;");
 
 		foreach(row; pConn.execParams(p).rangify()){
-			mCats[ row["category"].as!string ] = CatInfo(row["pval"].as!string);
+			mColls[ row["collection"].as!string ] = CollInfo(row["pval"].as!string);
 		}
-		if(mCats.length == 0){
-			errorf("No level 2 data categories defined!");
+		if(mColls.length == 0){
+			errorf("No level 2 data collections defined!");
 			return 3;
 		}
 	}
 
-	// Make the dataset level info
-	foreach(sCat, ref CatInfo cat; mCats){
-		
-		p.query("select dataset,datatbl,pname,pval 
-  from cat_ds_t left join cat_ds_prop_t using(category,dataset)
-  where category = $1 order by dataset, pname;", sCat);
+	// make the instance info
+	foreach(sColl, ref CollInfo coll; mColls){
+		p.query("select collection, instance, pname, pval 
+  from tset_inst_t left join tset_inst_prop_t using(collection,instance)
+  where collection = $1 order by collection, instance, pname;", sColl);
 
 		foreach(row; pConn.execParams(p).rangify()){
-			string sDs = _s(row["dataset"]);
-			if(!(sDs in cat.mDs)){
-				cat.mDs[sDs] = DsInfo(_s(row["datatbl"]));
-			}
-
-			string sPropVal  = _s(row["pval"]);
+			string sInst = _s(row["instance"]);
+			if(!(sInst in coll.mInst))
+				coll.mInst[sInst] = InstInfo();
+			
+			if( row["pname"].isNull())
+				continue;
 			switch(_s(row["pname"])){
-			case "title":  cat.mDs[sDs].sTitle = sPropVal; break;
-			case "source": cat.mDs[sDs].sSummary = sPropVal; break;
+			case "title": coll.mInst[sInst].sTitle = _s(row["pval"]); break;
+			case "summary": coll.mInst[sInst].sSummary = _s(row["pval"]); break;
 			default: break;
 			}
 		}
 	}
 
+	// Make the dataset level info
+	foreach(sColl, ref CollInfo coll; mColls){
+		
+		// The basic dataset info
+		p.query("select dataset,pname,pval 
+  from tset_ds_t left join tset_ds_prop_t using(collection,dataset)
+  where collection = $1 order by dataset, pname;", sColl);
+
+		foreach(row; pConn.execParams(p).rangify()){
+			string sDs = _s(row["dataset"]);
+			if(!(sDs in coll.mDs))
+				coll.mDs[sDs] = DsInfo();
+			
+			string sPropVal  = _s(row["pval"]);
+			switch(_s(row["pname"])){
+			case "title":  coll.mDs[sDs].sTitle = sPropVal; break;
+			case "source": coll.mDs[sDs].sSource = sPropVal; break;
+			default: break;
+			}
+		}
+
+		// Now link in the tables
+		p.query("select dataset,instance,datable 
+  from tset_ds_t left join tset_ds_inst_t using (collection,dataset)
+  where collection = $1 order by dataset, instance;", sColl);
+
+		foreach(row; pConn.execParams(p).rangify()){
+			string sDs = _s(row["dataset"]);
+			string sInst = _s(row["instance"]);
+			string sTable  = _s(row["datable"]);
+
+			coll.mDs[sDs].mTables[sInst] = sTable;
+		}
+	}
+
 	// Make the dimension level
-	foreach(sCat, ref CatInfo cat; mCats){
+	foreach(sColl, ref CollInfo coll; mColls){
 
 		p.query("select dataset,param,pdim,axis,pname,pval 
-from cat_ds_dim_t left join cat_ds_dim_prop_t using (category,dataset,param)
-where category = $1 order by dataset, param, pname;", sCat);
+from tset_ds_dim_t left join tset_ds_dim_prop_t using (collection,dataset,param)
+where collection = $1 order by dataset, param, pname;", sColl);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
 			string sDim = _s(row["param"]);
-			if(!(sDim in cat.mDs[sDs].mDims))
-				cat.mDs[sDs].mDims[sDim] = DimInfo(_s(row["pdim"]) );
+			if(!(sDim in coll.mDs[sDs].mDims))
+				coll.mDs[sDs].mDims[sDim] = DimInfo(_s(row["pdim"]) );
 
-			DimInfo* pDim = &(cat.mDs[sDs].mDims[sDim]);
+			DimInfo* pDim = &(coll.mDs[sDs].mDims[sDim]);
 			if(_s(row["pname"]) == "title")
 				pDim.sTitle = _s(row["pval"]);
 			if(!row["axis"].isNull()) pDim.sAxis = _s(row["axis"]);
@@ -364,43 +465,38 @@ where category = $1 order by dataset, param, pname;", sCat);
 	}
 
 	// Fill in variable info
-	// NOTE: We mhave postgresql casting the varchar(N)[] array as general text
+	// NOTE: We have postgresql casting the varchar(N)[] array as general text
 	//       so that we can put data in string[] instead of char[32][].
-	foreach(sCat, ref CatInfo cat; mCats){
+	foreach(sColl, ref CollInfo coll; mColls){
 		p.query("select
 dataset,param,use,comps,cnames::text[],vardata as col, units, shape, frame, compsys, dirs 
-from cat_ds_var_t where category = $1 and datasrc = 'col' 
-order by dataset,param,use;", sCat);
+from tset_ds_var_t where collection = $1 and datasrc = 'col' 
+order by dataset,param,use;", sColl);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
 			string sDim = _s(row["param"]);
 			string sUse = _s(row["use"]);
 
-			if(!(sUse in cat.mDs[sDs].mDims[sDim].mVars))
-				cat.mDs[sDs].mDims[sDim].mVars[sUse] = VarInfo();
-			VarInfo* pInfo = &(cat.mDs[sDs].mDims[sDim].mVars[sUse]);
+			if(!(sUse in coll.mDs[sDs].mDims[sDim].mVars))
+				coll.mDs[sDs].mDims[sDim].mVars[sUse] = VarInfo();
+			VarInfo* pInfo = &(coll.mDs[sDs].mDims[sDim].mVars[sUse]);
 
 			pInfo.pCol   = row["col"].as!(string[]);
 			pInfo.pShape = row["shape"].as!(int[]);
 			pInfo.nComps = row["comps"].isNull() ? 1 : row["comps"].as!short;
+			pInfo.sUnits = _s(row["units"]);
 			if(!row["dirs"].isNull()){
 				pInfo.pComps = row["cnames"].as!(string[]);
 				pInfo.sFrame = _s(row["frame"]);
 				pInfo.sCompSys = _s(row["compsys"]);
-				pInfo.sUnits = _s(row["units"]);
 			}
 		}
 	}
 
 	// Now write out the merged info
-	foreach(sCat, ref CatInfo cat; mCats)
-		cat.print(sCat);
+	foreach(sColl, ref CollInfo coll; mColls)
+		coll.print(sColl);
 
 	return 0;
 }
-
-
-
-
-

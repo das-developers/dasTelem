@@ -701,3 +701,84 @@ Lv0DbReader lv0DbReader(
 ){
 	return Lv0DbReader(conn, pIds, ttBeg, ttEnd, bWait, bRealTime, bMonotonic);
 }
+
+/++ The individual items returned by a table reader +/
+struct TblRow {
+	/++ A stack variable containing the name of the schema for the row +/
+	char[32] schema;
+
+	/++ A stack variable containing the name of the table in the schema +/
+	char[32] table; 
+
+	/++ A plot stream ID (L2 ID) for transmitting this row onward +/
+	short l2id;
+
+	/++ A stack based container that has a reference to a Answer class object +/
+	Row row;
+}
+
+/++ A pontentially long runing DB reader.
+ +
+ + The DB reader has two modes, real-time and not realtime
+ +
+ + In regular made it will issue a query for all data in range and then
+ + after all are read, .empty is set.
+ +
+ + In real-time mode the reader never finishes.  Once the initial query
+ + has been read, the high-water mark for whatever time column exists
+ + will be saved and a new query will be issued for new data 1 nanosec after
+ + the high-water mark. All tables in the query must have a time column for
+ + or real-time processing requests will result in a error.
+ +/
+struct Lv2DbReader
+{
+	Connection _pConn;  // connection is a class, use reference semantics
+
+	bool _wait;         // Activates re-query mode
+	bool _realtime;     // Slows responses in re-query mode to the real-time rate
+	bool _empty;
+
+	string _pAllTbl;    // The full set of tables to query, keep for real-time
+	                    // opts where I get more data after it arrives.
+
+	string _pNeedTbls;  // The tables I still need to query for this iteration
+	                    // over all tables
+
+	TblRow _curRow;     // The current row to transmit downstream
+
+	this(
+		ref Connection pConn, string sCollect, string[] pDatasets, long ttBeg, long ttEnd,
+		bool bWait = false, bool bRealTime = false 
+	){
+		enforce( pDatasets.length < 16, "More then 16 table joins are not supported. Use "~
+			"multiple connections and split the request into multiple streams."
+		);
+
+		// Check that
+		// 1. This is a real collection
+		// 2. This is a real dataset in the collection
+		// 3. Arr referenced tables actually exist in the DB and are not in 
+		//    the schemas: public, pg_catalog, or information_schema
+		QueryParams p;
+		p.sqlCommand = "select dataset, datatbl, l2id from tbl_ds_t where collection = $1"~
+			" and datest = $2";
+
+/*		foreach(sDs; pDatasets){
+
+			p.sqlCommand = "s"
+
+
+			p.sqlCommand = "select exists (select from pg_tables where schemaname = $1 "~
+				"and tablename = $2";
+			p.argsVariadic()
+
+		}
+
+*/
+	}
+
+	@property ref TblRow front() return { return _curRow; }
+
+	@property bool empty(){return _empty; }
+
+}

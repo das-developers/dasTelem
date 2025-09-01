@@ -147,7 +147,7 @@ int main(string[] pArgs){
 	}
 	else{
 
-		if(pArgs.length < 4){
+		if(pArgs.length < 5){
 			errorf(format!(
 				"Usage: %s INST MODEL BEGIN END [opitons].  Use -h for more help."
 			)(name));
