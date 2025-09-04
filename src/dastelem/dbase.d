@@ -18,6 +18,7 @@ import std.string:    join, representation, indexOf, split, toLower, toUpper;
 import std.typecons:  Tuple, tuple;
 
 import das2.log:      debugf, infof, errorf;
+import das2.time:     DasTime;
 import das2.units:    UNIT_TT2000;
 
 import dastelem.packet;
@@ -36,6 +37,33 @@ class DBContentException : Exception
 	{
 		super(msg, file, line);
 	}	
+}
+
+/* ************************************************************************ */
+/* Makes query code with debugging shorter, ment to be used as a "memeber" 
+   function for QueryParams objects as follows:
+
+   QueryParams p;
+
+   p.query("select dbschema from tset_t where collection = $1", sCollection);
+
+*/
+
+ref QueryParams query(Targs ...)(ref QueryParams p, string sQuery, Targs t_args){
+	string[] pArgs;
+	pArgs.length = t_args.length;
+
+	static foreach(i, T; Targs){
+		pArgs[i] = format!"%s"(t_args[i]);
+	}
+
+	debugf("%s [%s]", sQuery,  pArgs.join(","));
+	p.sqlCommand = sQuery;
+
+	static if(t_args.length > 0){
+		p.argsVariadic(t_args);
+	}
+	return p;
 }
 
 /* ************************************************************************ */
@@ -717,6 +745,20 @@ struct TblRow {
 	Row row;
 }
 
+/* ************************************************************************* */
+
+enum TimeFormat {Unknown=0, TT2K, J2000};
+
+
+struct TimeQueryInfo {
+	int nRowTag;      // Returned with rows for linkage to emitters
+	string sQuery;
+	string sTimeCol;
+	TimeFormat timeformat;
+	DasTime dtBeg;
+	DasTime dtEnd;
+}
+
 /++ A pontentially long runing DB reader.
  +
  + The DB reader has two modes, real-time and not realtime
@@ -730,7 +772,7 @@ struct TblRow {
  + the high-water mark. All tables in the query must have a time column for
  + or real-time processing requests will result in a error.
  +/
-struct Lv2DbReader
+class RtDbReader
 {
 	Connection _pConn;  // connection is a class, use reference semantics
 
@@ -747,34 +789,10 @@ struct Lv2DbReader
 	TblRow _curRow;     // The current row to transmit downstream
 
 	this(
-		ref Connection pConn, string sCollect, string[] pDatasets, long ttBeg, long ttEnd,
-		bool bWait = false, bool bRealTime = false 
+		TimeQueryInfo qi, ref Connection pConn, DasTime dtBeg, DasTime dtEnd, bool bWait = false, bool bRealTime = false 
 	){
-		enforce( pDatasets.length < 16, "More then 16 table joins are not supported. Use "~
-			"multiple connections and split the request into multiple streams."
-		);
 
-		// Check that
-		// 1. This is a real collection
-		// 2. This is a real dataset in the collection
-		// 3. Arr referenced tables actually exist in the DB and are not in 
-		//    the schemas: public, pg_catalog, or information_schema
-		QueryParams p;
-		p.sqlCommand = "select dataset, datatbl, l2id from tbl_ds_t where collection = $1"~
-			" and datest = $2";
-
-/*		foreach(sDs; pDatasets){
-
-			p.sqlCommand = "s"
-
-
-			p.sqlCommand = "select exists (select from pg_tables where schemaname = $1 "~
-				"and tablename = $2";
-			p.argsVariadic()
-
-		}
-
-*/
+		
 	}
 
 	@property ref TblRow front() return { return _curRow; }

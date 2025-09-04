@@ -94,6 +94,9 @@ create table pkt_type_t(
 	convention varchar(16) not null references pkt_base_t(convention) on update cascade,
 
 	l0id smallint not null primary key,
+
+	-- NOTE: This column should be removed if we want to preserve the idea of 
+	-- multiple different instruments producing the same kind of packet!
 	instrument varchar(16) not null references inst_t (instrument) on update cascade,
 	
 	-- TODO: Remove this column
@@ -145,6 +148,25 @@ comment on column pkt_type_t.dcmp_extra is
 'Extra keyword value pairs.  The meaning of these depends on the value in
 dcmp_iface';
 
+-- Saving metadata about packet types -------------------------------------- --
+
+create table pkt_type_prop_t (
+	l0id smallint not null,
+
+	pname varchar(32) not null check(char_length(pname) > 0),
+	ptype varchar(3) not null default 's'
+		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
+	pval text not null,
+	punits text not null default '',
+
+	foreign key(l0id) references pkt_type_t(l0id),
+	unique(l0id, pname)
+);
+
+comment on table pkt_type_prop_t is  
+'Properties associated with a type of packet.
+Not routinely used, but handy for internal 
+metadata such as generation rates by mode';
 
 -- ------------------------------------------------------------------------- --
 -- Bulk Data Storage                                                         --

@@ -29,15 +29,17 @@ import std.ascii:     isAlphaNum;
 import std.array:     array;
 import std.conv:      to;
 import std.process:   environment;
+import std.range:     tee;
 import std.string:    format, join, split, strip, toUpper;
 import std.stdio:     writeln;
 
 import das2.log:      loglevel, debugf, infof, errorf;
-import das2.producer: getRdrOpts, StreamFmt;
+import das2.producer: getRdrOpts, StreamExc, StreamFmt, writeStreamHeader, 
+                      flushBinWriter, writeException;
 import das2.time:     DasTime;
 
-import dastelem.dbase: as, rangify, Answer, Connection, QueryParams, Value;
-
+import dastelem.dbase;
+import dastelem.dbstream;
 
 // A single threaded das2/3 reader for calbirated table data
 
@@ -173,19 +175,30 @@ int main(string[] pArgs){
 
 	loglevel(sLevel);
 
-	// Get the positional arguments available
-	string sCat;
+	string sColl;
+	string sInst;
 	string[] pDs;
+	string[] pParams;
 	DasTime dtBeg = DasTime(1900,1,1);
-	DasTime dtEnd = DasTime(1900,1,1);;
+	DasTime dtEnd = DasTime(1900,1,1);
+
 	if(pArgs.length > 1)
-		sCat = pArgs[1];
-	if(pArgs.length > 2)
-		pDs = pArgs[2].split(",").map!(s => s.strip()).array;
-	if(pArgs.length > 3)
-		dtBeg = DasTime(pArgs[3]);
-	if(pArgs.length > 4)
-		dtEnd = DasTime(pArgs[4]);
+		sColl = pArgs[1];
+
+	int nInst = (pArgs.length > 4) ? 1 : 0;
+	if(nInst)
+		sInst = pArgs[2];
+
+	if(pArgs.length > (2 + nInst))
+		dtBeg = DasTime(pArgs[2 + nInst]);
+	if(pArgs.length > (3 + nInst))
+		dtEnd = DasTime(pArgs[3 + nInst]);
+
+	if(sDatasets.length > 0)
+		pDs = sDatasets.split(",").map!(s => s.strip()).array;
+
+	if(sParams.length > 0)
+		pParams = sParams.split(",").map!(s => s.strip()).array;
 
 	infof("Connecting to %s", sDbConn);
 	Connection conn = new Connection(sDbConn);
@@ -194,13 +207,73 @@ int main(string[] pArgs){
 	// The -L opiton takes us down a whole different path, we're not even a das
 	// reader at that point
 	if(bListInfo)
-		return listInfo(conn, sCat, pDs);
-	
-	//lv2DbReader(conn, pTables, dtBeg, dtEnd)
-	//	.lv2StreamEnc(conn, sCat, pDs)
-	
+		return listInfo(conn, sColl, pDs);
 
-	return 2;
+	/* To read the DB the following are needed:
+	 
+	     1. The tables to query
+	     2. The parameters to get for each table, including coordinates
+	     3. The coordinate range to query
+	   
+	   To convert rows to packet data the following are needed:
+
+	     1. The datasets and thier metadata and the input type of each param
+	     2. The input type of each parameter and the order of output params
+
+	   Unlike the L0 reader where all inputs are the same (a packet blob) 
+	   There's a lot of overlap here.
+
+	   To put one object in the driver seat, the DbStreamer produces
+	   a TimeQueryInfo* structure.  Anything that can provide a range of 
+	   compliant TblRows can by used by the streamer to produce data.
+
+	   * Streamer could also provide a more generic QueryInfo() structure
+	     that doesn't provide the extra fields needed for re-queries in 
+	     coordinates.
+	*/
+
+
+	/*
+	auto pipeline = RtPipeline(conn, sColl, sInst, pDs, pParams);
+	
+	pipeline.reader(dtBeg, dtEnd, bWait, bRealTime)
+		.pipeline.streamer()
+		.tee!( _ => uPktsOut++)
+		.flushBinWriter;
+	*/
+
+	// knows how to make headers, packets and ask for data
+	auto streamer = DbStreamer!RtDbReader(conn, sColl, sInst, pDs, pParams);
+
+	// encapsalating the query request, could be other encapsalators
+	auto qi = streamer.timeQueryInfo();
+
+	// db reader uses class (aka Heap) semantics
+	auto pReader = new RtDbReader(qi, conn, dtBeg, dtEnd, bWait, bRealTime);
+
+	// run it
+	size_t uPktsOut = 0;
+	try{
+		streamer.stream(pReader).tee!( _ => uPktsOut++).flushBinWriter;
+	}
+	catch(Exception ex){
+		if(uPktsOut == 0)
+			writeStreamHeader!DASVER();
+
+		return writeException!DASVER(StreamExc.Server, ex.toString() /* ex.msg */);
+	}
+
+
+	string sBeg = dtBeg.isoc();
+	string sEnd = dtBeg.isoc();
+	if(uPktsOut < 2)
+		writeException!DASVER(
+			StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd)
+		);
+	else
+		infof("%u packets output for range %s to %s", uPktsOut, sBeg, sEnd);
+
+	return 0;
 }
 
 /* ************************************************************************ */
@@ -216,25 +289,6 @@ ref string tok_or_exit(ref string s){
 	}
 	return s;
 }
-
-/* Make query code with debugging shorter */
-ref QueryParams query(Targs ...)(ref QueryParams p, string sQuery, Targs t_args){
-	string[] pArgs;
-	pArgs.length = t_args.length;
-
-	static foreach(i, T; Targs){
-		pArgs[i] = format!"%s"(t_args[i]);
-	}
-
-	debugf("%s [%s]", sQuery,  pArgs.join(","));
-	p.sqlCommand = sQuery;
-
-	static if(t_args.length > 0){
-		p.argsVariadic(t_args);
-	}
-	return p;
-}
-
 
 /* ************************************************************************ */
 
