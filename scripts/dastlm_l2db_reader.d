@@ -232,16 +232,6 @@ int main(string[] pArgs){
 	     coordinates.
 	*/
 
-
-	/*
-	auto pipeline = RtPipeline(conn, sColl, sInst, pDs, pParams);
-	
-	pipeline.reader(dtBeg, dtEnd, bWait, bRealTime)
-		.pipeline.streamer()
-		.tee!( _ => uPktsOut++)
-		.flushBinWriter;
-	*/
-
 	// knows how to make headers, packets and ask for data
 	auto streamer = DbStreamer!RtDbReader(conn, sColl, sInst, pDs, pParams);
 
