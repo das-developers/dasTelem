@@ -7,6 +7,9 @@ import std.array:     array, join;
 import std.exception: enforce;
 import std.format:    format;
 
+// TODO: Remove
+import std.stdio:     writeln;
+
 import das2.log:       loglevel, debugf, DASLOG_DEBUG;
 import das2.time:      DasTime;
 import das2.producer:  Property;
@@ -183,7 +186,7 @@ public:
 		if(sDsList.length)
 			p.query(
 				"select dataset, pname, ptype, pval, punits from tset_ds_prop_t" ~
-				format!" where collection = $1 and dateset in (%s) order by dataset,pname"(sDsList),
+				format!" where collection = $1 and dataset in (%s) order by dataset,pname"(sDsList),
 				sColl
 			);
 		else
@@ -221,14 +224,14 @@ where
 		if(pParam.length)
 			sWhere ~= format!" and param in ('%s')"(pParam.join("', '"));
 		
-		sOrd = "\norder by dateset,seq,use";
+		sOrd = "\norder by dataset,seq,use";
 
 		p.query(sSel ~ sWhere ~ sOrd, sColl);
 		
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row[0]);
 
-			// Make it actually do something
+			writeln(row);
 		}
 	}
 
