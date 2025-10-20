@@ -286,7 +286,7 @@ create table tset_ds_var_t (
 );
 
 create table tset_ds_var_prop_t (
-	collection varchar(5) not null,
+	collection varchar(32) not null,
 	dataset varchar(16) not null,
 	param varchar(32) not null,
 	use varchar(16) not null,
