@@ -22,8 +22,11 @@ SQL=common hardware level0 level1 quicklook level2
 SQL_FILES=$(patsubst %, sql/%.sql, $(SQL))
 SQL_ARGS_LIST=$(patsubst %, -f%, $(SQL_FILES))
 
+ifneq ($(DB_HOST),)
+SET_DB_HOST:=-h $(DB_HOST)
+endif
 
-PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on 
+PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) $(SET_DB_HOST) -v ON_ERROR_STOP=on 
 #PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -v ON_ERROR_STOP=on 
 
 # Get das2C ################################################################ #

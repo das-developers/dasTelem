@@ -1308,28 +1308,30 @@ static if(SF == StreamFmt.v30){
 				}
 			}
 
-			// Set a storage type for header values.  Since these aren't in a 
+			// Set a storage type for header and text values.  Since these aren't in a 
 			// packet, client would have to infer a type otherwise.
 			string sStorage="";
-			switch(sSemantic){
-			case "bool":    sStorage="byte";   break;
-			case "integer": sStorage="long";   break;
-			case "real":    sStorage="double"; break;
-			case "string":  sStorage="string"; break;
-			case "datetime":
-				if(sUnits == "TT2000")   sStorage = "long";
-				else if(sUnits == "UTC") sStorage = "string";
-				else sStorage = "double";
-				break;
-			default:
-				throw new ProdException(StreamExc.Server, format!(
-					"Variable %s/%s has an unknown semantic type: %s"
-				)(pPath.join("/").array, sUse, sSemantic));
-				//break;
+			if(("values" in jvVar) || ("sequence" in jvVar)){
+				switch(sSemantic){
+				case "bool":    sStorage="storage=\"byte\" ";   break;
+				case "integer": sStorage="storage=\"long\" ";   break;
+				case "real":    sStorage="storage=\"double\" "; break;
+				case "string":  sStorage="storage=\"string\" "; break;
+				case "datetime":
+					if(sUnits == "TT2000")   sStorage = "storage=\"long\" ";
+					else if(sUnits == "UTC") sStorage = "storage=\"struct\" ";
+					else sStorage = "storage=\"double\" ";
+					break;
+				default:
+					throw new ProdException(StreamExc.Server, format!(
+						"Variable %s/%s has an unknown semantic type: %s"
+					)(pPath.join("/").array, sUse, sSemantic));
+					//break;
+				}
 			}
 
 			if(bScalar){
-				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" storage=\"%s\" %s units=\"%s\">\n"(
+				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" %s%s units=\"%s\">\n"(
 					sUse, sSemantic, sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
@@ -1338,7 +1340,7 @@ static if(SF == StreamFmt.v30){
 				sDirs=format!"sysorder=\"%s\""(sDirs);
 
 				packet.writef!(
-					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" storage=\"%s\" %s %s %s units=\"%s\">\n"
+					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" %s%s %s %s units=\"%s\">\n"
 				)(
 					nComp, sUse, sSemantic, sStorage, _shape(jvVar["shape"]), 
 					sSystem, sDirs, sUnits
