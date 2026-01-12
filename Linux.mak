@@ -29,7 +29,7 @@ PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -h localhost -v ON_ERROR_STOP=on
 # Get das2C ################################################################ #
 
 ifeq ($(DAS2_LIB),)
-DAS2_LIB=$(INST_NAT_LIB)/libdas3.0.a
+DAS2_LIB=$(INST_NAT_LIB)/libdas3.a
 endif
 
 # File Patterns ############################################################ #
