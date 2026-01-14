@@ -198,7 +198,12 @@ alter default privileges in schema public grant select on tables to tlm_read;
 
 -- Grant the RO role the ability to create temporary tables for intermediate
 -- query results
-grant temporary on database tracers_tlm to tlm_read;
+do
+$$
+begin
+  execute format('grant temporary on database %I to tlm_read;', current_database());
+end;
+$$;
 
 --alter default privileges grant usage on types to tlm_read;
 

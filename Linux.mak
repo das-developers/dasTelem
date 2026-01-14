@@ -26,7 +26,11 @@ ifneq ($(DB_HOST),)
 SET_DB_HOST:=-h $(DB_HOST)
 endif
 
-PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) $(SET_DB_HOST) -v ON_ERROR_STOP=on 
+ifneq ($(DB_PORT),)
+SET_DB_PORT:=-p $(DB_PORT)
+endif
+
+PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) $(SET_DB_HOST) $(SET_DB_PORT) -v ON_ERROR_STOP=on 
 #PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) -v ON_ERROR_STOP=on 
 
 # Get das2C ################################################################ #
