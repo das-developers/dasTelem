@@ -19,6 +19,7 @@
 	}
 +/
 
+import std.algorithm: canFind;
 import std.conv:      to;
 import std.format:    format;
 import std.process:   environment;
@@ -182,7 +183,7 @@ int main(string[] pArgs){
 	string[] pJoin; // The full join section
 	string   sJoinJoin = " ";
 	short[]  pPktIds;
-	string[] pInfo;
+	PktTypeProps mPktProps = _getPktProps(pConn);
 
 	QueryParams p;
 	p.sqlCommand = "select l0id,label from pkt_type_t where instrument = $1 order by l0id";
@@ -194,9 +195,8 @@ int main(string[] pArgs){
 
 		if(sL0Tbl.length == 0) continue;
 
-		pInfo ~= row["label"].as!string;
 		pPktIds ~= nPktId;
-		pCols ~= format!"coalesce(x%03x, 0) as num_x%03x"(nPktId, nPktId);
+		pCols ~= format!"coalesce(x%03x, 0) as rate_x%03x"(nPktId, nPktId);
 		pSum ~= format!"coalesce(x%03x, 0)"(nPktId);
 
 		pWith ~= format!(
@@ -226,7 +226,7 @@ int main(string[] pArgs){
 	}
 
 	// Send the packet header
-	_sendPktHdr(sInst, sModel, pPktIds, pInfo, nBinLen);
+	_sendPktHdr(sInst, sModel, pPktIds, mPktProps, nBinLen);
 
 	// Finish the query string, and send the packet header
 	string sQuery = format!(
@@ -368,8 +368,33 @@ void _sendStreamHdr(
 
 /* ************************************************************************ */
 
+alias PktTypeProps = Property[string][short];
+
+/++ Convert the table of packet properties into two nested dictionaries
+ +  for easy lookup +/
+
+PktTypeProps _getPktProps(ref Connection pConn){
+	PktTypeProps mProps;
+
+	QueryParams p;
+	p.sqlCommand = "select l0id, pname, ptype, pval, punits from pkt_type_prop_t"~
+	  " order by l0id,pname;";
+	foreach(row; pConn.execParams(p).rangify()){
+		short l0id = row["l0id"].as!short;
+		string pname = row["pname"].as!string;
+		if( !(l0id in mProps))
+			mProps[l0id] = new Property[string];
+
+		mProps[l0id][pname] = Property( 
+			row["pname"].as!string, row["ptype"].as!string, 
+			row["pval"].as!string, row["punits"].as!string
+		);
+	}
+	return mProps;
+}
+
 void _sendPktHdr(
-	string sInst, string sModel, short[] pPktIds, string[] pInfo, long nBinNano
+	string sInst, string sModel, short[] pPktIds, PktTypeProps mProps, long nBinNano
 ){
 
 	string sUnits = _getUnits(nBinNano);
@@ -383,7 +408,7 @@ void _sendPktHdr(
 <dataset name=\"%s_%s_coverage\" plot=\"cartesian2d\" rank=\"1\" index=\"*\">
   <coord axis=\"x\" physDim=\"time\" >
     <properties><p name=\"label\">UTC</p></properties>
-    <scalar use=\"center\" valType=\"datetime\" index=\"*\" units=\"TT2000\">
+    <scalar use=\"center\" semantic=\"datetime\" index=\"*\" units=\"TT2000\">
       <packet numItems=\"1\" itemBytes=\"8\" encoding=\"LEint\" />
     </scalar>
   </coord>
@@ -391,12 +416,12 @@ void _sendPktHdr(
 
 		// First send the summary
 		packet.writef!(
-"  <data name=\"total\" physDim=\"rate\" >
+"  <data name=\"rate_total\" physDim=\"rate\" >
     <properties>
       <p name=\"label\">Total Rate</p>
       <p name=\"info\">Total rate for all %s - %s packets</p>
     </properties>
-    <scalar use=\"center\" valType=\"int\" index=\"*\" units=\"%s\" >
+    <scalar use=\"center\" semantic=\"integer\" index=\"*\" units=\"%s\" >
       <packet numItems=\"1\" itemBytes=\"4\" encoding=\"LEint\" />
     </scalar>
   </data>
@@ -404,20 +429,24 @@ void _sendPktHdr(
 
 		// Now each 
 		foreach(i, nPktId; pPktIds){
+			packet.writef!("  <data name=\"rate_x%03x\" physDim=\"rate\" >\n")(nPktId);
+			if((nPktId in mProps)&&(mProps[nPktId].length > 0)){
+				packet.write("    <properties>\n".rep);
+				foreach(ref pProp; mProps[nPktId])
+					packet.writef!("      %s\n")(pProp.toString!DASVER);
+				packet.write("    </properties>\n".rep);
+			}
+		
 			packet.writef!(
-"  <data name=\"num_x%03x\" physDim=\"rate\" >
-    <properties>
-      <p name=\"label\">0x%03x Rate</p>
-      <p name=\"info\">%s</p>
-    </properties>
-    <scalar use=\"center\" valType=\"int\" index=\"*\" units=\"%s\" >
+"    <scalar use=\"center\" semantic=\"integer\" index=\"*\" units=\"%s\" >
       <packet numItems=\"1\" itemBytes=\"4\" encoding=\"LEint\" />
     </scalar>
   </data>
-")(nPktId, nPktId, pInfo[i], sUnits);
+"			)(sUnits);
 		}
-
+		
 		packet.write("</dataset>\n".rep);
+
 	}
 	else{                              // Das2 Version 
 
@@ -430,21 +459,25 @@ void _sendPktHdr(
 
 		// First send the summary
 		packet.writef!(
-"  <y name=\"total\" units=\"%s\" type=\"little_endian_real4\" >
+"  <y name=\"rate_total\" units=\"%s\" type=\"little_endian_real4\" >
     <properties yLabel=\"Total Rate\" ySummary=\"Total rate for all %s - %s packets\" />
-  </y>
-")(sUnits, sInst, sModel.toUpper());
+  </y>")(sUnits, sInst, sModel.toUpper());
 
-		// Now each 
+		// Now each id
 		foreach(i, nPktId; pPktIds){
 			packet.writef!(
-"  <y name=\"num_x%03x\" units=\"%s\" type=\"little_endian_real4\" >
-    <properties yLabel=\"0x%03x Rate\" ySummary=\"%s\" />
-  </y>
-")(nPktId, sUnits, nPktId, pInfo[i]);
+				"  <y name=\"rate_x%03x\" units=\"%s\" type=\"little_endian_real4\" >\n"
+			)(nPktId, sUnits);
 
+			if((nPktId in mProps)&&(mProps[nPktId].length > 0)){
+				packet.write("    <properties\n".rep);
+				foreach(ref pProp; mProps[nPktId])
+					packet.writef!("      %s\n")(pProp.toString!DASVER("y"));
+				packet.write("    />\n".rep);
+			}
+			packet.write("  </y>\n".rep);
 		}
-
+   
 		packet.write("</packet>\n".rep);
 	}
 
