@@ -48,6 +48,10 @@
 -- 3) Load (or relead) your mission specific decision tree data.  Typically
 --    this works the same as the statement above, other then the filenames.
 
+-- Merge Operations Tables (no dependencies, dropped first)
+drop table if exists merge_tbl_t;
+drop table if exists merge_t;
+
 -- L2: System, table datasets (data not from binary packets)
 drop table if exists cat_ds_var_prop_t;
 drop table if exists cat_ds_var_t;
@@ -193,7 +197,45 @@ grant select on all tables in schema public to tlm_read;
 -- be created (and new tables will be created)
 alter default privileges in schema public grant select on tables to tlm_read;
 
--- IMPORTANT:  
+-- Curator Role --------------------------------------------------------------
+--
+-- tlm_curator is the login role dastlm_db_curate connects as for stage /
+-- diff / merge operations.  It needs more than tlm_write (must be able to
+-- CREATE DATABASE for scratch staging, and CREATE on the public schema
+-- for auto-creating in-scope source-only tables during merge), but is
+-- DELIBERATELY:
+--
+--   * NOT a superuser
+--   * NOT the owner of any mission database
+--
+-- A casual 'drop database THE_GOOD_ONE' issued by this role therefore
+-- fails with
+--   ERROR:  must be owner of database THE_GOOD_ONE
+-- which is a small but real safety net for tired admins.  Pair with
+-- 'ALTER DATABASE <mission_db> WITH IS_TEMPLATE true' on the target side
+-- for layered protection (the template flag makes DROP DATABASE refuse
+-- even from a superuser until the flag is cleared).
+
+do $do$
+begin
+	if not exists (
+		select from pg_catalog.pg_roles where rolname = 'tlm_curator'
+	) then
+		create user tlm_curator createdb;  -- login role with CREATEDB
+	end if;
+end
+$do$;
+
+grant tlm_read  to tlm_curator;
+grant tlm_write to tlm_curator;
+
+-- tlm_curator needs CREATE on public so dastlm_db_curate can auto-create
+-- in-scope source-only tables during merge.  tlm_write already covers
+-- INSERT/UPDATE/DELETE on existing tables; this adds the CREATE TABLE
+-- right (which tlm_write does not grant on its own).
+grant create on schema public to tlm_curator;
+
+-- IMPORTANT:
 --   RW user role is defined below, *after* support tables are created
 
 -- Grant the RO role the ability to create temporary tables for intermediate
@@ -424,6 +466,86 @@ create table mis_prop_t (
 	unique(pname)
 );
 
-comment on table mis_prop_t is 
+comment on table mis_prop_t is
 'Properties to attach to all streams for the mission '
 'project if the stream can transmit properties';
+
+-- ------------------------------------------------------------------------- --
+-- Merge Operations                                                          --
+-- ------------------------------------------------------------------------- --
+
+-- Tracking tables for the dastlm_db_curate program's merge subcommand,
+-- which merges a pg_restore directory-format backup into a live
+-- dasTelem database.
+-- The general use case is downstream databases that build on dasTelem
+-- (adding their own non-dasTelem tables) and need to absorb new bulk
+-- data from an upstream backup without losing their own additions.
+--
+-- Policy: upstream source wins on row-overlap for dasTelem-managed
+-- metadata tables; L0 bulk rows are never overwritten (TT2000 PK,
+-- ON CONFLICT DO NOTHING).  Target-only rows are never deleted.
+-- Tables in the public schema that dastlm_db_curate does not recognize
+-- (e.g. sci.* extras living in public, or non-dasTelem mission tables)
+-- are not touched.
+
+create table merge_t (
+	run_id       bigserial primary key,
+	src_db       text not null,
+	mode         text not null
+	             check(mode in ('merge')),
+	started_at   timestamp without time zone not null
+	             default(now() at time zone 'utc'),
+	completed_at timestamp without time zone,
+	status       text not null
+	             check(status in ('started','completed','failed')),
+	error_msg    text,
+	cmdline      text
+);
+
+comment on table merge_t is
+'One row per dastlm_db_curate merge invocation.  src_db identifies the
+source database the merged rows came from -- typically a tag of the form
+''tracers_tlm@sandwich.priv:5433'' supplied via --source on stage and
+read from the staged DB''s stage_manifest_t at merge time, or the fallback
+''pgrestore:/absolute/path/to/dir/'' when no tag was supplied.  The row
+lives in the target database, so the target identity is implicit: which
+DB you queried to see this row IS the target.  mode is ''merge'' for now;
+the check is in place so future verbs (e.g. cleanup) can extend it via
+ALTER TABLE.  cmdline holds the full argv (with any password redacted to
+''***'') for postmortem.';
+
+grant select on merge_t to tlm_read;
+
+
+create table merge_tbl_t (
+	run_id        bigint not null
+	              references merge_t(run_id) on delete cascade,
+	target_table  text not null,
+	src_rows      bigint,
+	tgt_rows_pre  bigint,
+	rows_inserted bigint,
+	rows_updated  bigint,
+	rows_skipped  bigint,
+	started_at    timestamp without time zone not null
+	              default(now() at time zone 'utc'),
+	completed_at  timestamp without time zone,
+	status        text not null
+	              check(status in ('started','completed','failed','skipped')),
+	error_msg     text,
+	primary key (run_id, target_table)
+);
+
+comment on table merge_tbl_t is
+'One row per table touched per merge run.  Conflict policy varies by
+table class: for L0 bulk tables (matching ''l0%_t''), the merge uses
+INSERT ... ON CONFLICT(tt2k) DO NOTHING -- TT2000 is the bulk PK and
+source rows that already exist in the target are counted in rows_skipped.
+For dasTelem metadata tables (everything else in the in-scope universe
+named by common/hardware/level0/level1/quicklook.sql), the merge uses
+INSERT ... ON CONFLICT(pk) DO UPDATE -- source wins on overlap, counted
+in rows_updated.  Target-only rows are never deleted, so downstream
+databases keep their own additions across merges.  status=''skipped''
+indicates the table was in-scope but not merged this run, typically due
+to schema mismatch between source and target (use --force to merge anyway).';
+
+grant select on merge_tbl_t to tlm_read;
