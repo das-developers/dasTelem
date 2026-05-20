@@ -402,19 +402,25 @@
 
 import core.stdc.stdlib:      exit;
 import core.time:             MonoTime;
-import std.algorithm:         canFind, endsWith, sort, startsWith;
+import std.algorithm:         canFind, endsWith, min, sort, startsWith;
 import std.array:             array, join, replicate;
 import std.conv:              to;
-import std.file:              DirEntry, SpanMode, dirEntries, exists, isDir;
+import std.datetime:          Clock, SysTime, UTC;
+import std.file:              DirEntry, SpanMode, dirEntries, exists, isDir,
+                              mkdirRecurse;
 import std.format:            format;
+import std.json:              JSONOptions, JSONValue, parseJSON, toJSON;
+import std.parallelism:       totalCPUs;
 import std.path:              absolutePath, buildPath;
-import std.process:           Config, Redirect, environment, pipeProcess,
+import std.process:           Config, Pid, Redirect, environment, pipeProcess,
                               spawnProcess, wait;
-import std.stdio:             File, stderr, stdout, writefln, writeln;
+import std.stdio:             File, stderr, stdin, stdout, writef, writefln,
+                              writeln;
 import std.string:            empty, indexOf, split;
 
 import das2.log:              loglevel, infof, warnf, errorf;
 import das2.producer:         getCmdOpts;
+import das2.time:             DasTime;
 
 // Re-exports dpq2's Connection plus dasTelem-side helpers; matches the
 // pattern used by the other dastlm_* scripts.
@@ -425,7 +431,19 @@ import dastelem.dbase:        Connection, as;
 
 private enum string DEF_CLUSTER_ENV = "DASTELEM";
 private enum string PROG_NAME       = "dastlm_db_curate";
-private enum int    DEF_JOBS        = 4;
+
+// pg_dump gzip's data so more cores will run faster with multiple
+// tables.  Roughly 1/4'th CPU capacity respects other users, but
+// may still saturate the disk, adjust based on observations over time.
+private int defaultJobs(){
+	auto n = totalCPUs;
+	return n < 4 ? 1 : cast(int)(n / 4);
+}
+
+// Version of the dastlm.json save manifest format emitted by cmdSave.
+// Bump to 0.2 when L2-table fields are added, 1.0 once the format
+// stabilizes after first real-world iteration.
+private enum string SAVE_FMT_VERSION = "0.1";
 
 // Static in-scope tables, grouped by source SQL file. Order within a
 // group MATTERS for the auto-create path: FK targets must be created
@@ -481,6 +499,16 @@ private enum string[] TABLES_QUICKLOOK = [
 // discovered at runtime by querying information_schema on both
 // sides; they get the ON CONFLICT DO NOTHING policy on tt2k.
 private enum string L0_BULK_LIKE = "l0%\\_t";
+
+// dasTelem-managed sequences.  pg_dump reads sequence current-values
+// via 'SELECT last_value, is_called FROM <seq>' which needs SELECT on
+// the sequence -- distinct from SELECT on the parent table.  Whenever
+// a new bigserial / serial column joins the dasTelem schema, append
+// its auto-created sequence name here AND add a 'grant select on <seq>
+// to tlm_read' in common.sql.
+private enum string[] SEQUENCES_DASTELEM = [
+	"merge_t_run_id_seq",  // bigserial backing merge_t.run_id
+];
 
 private string[] allStaticTables(){
 	return TABLES_COMMON ~ TABLES_HARDWARE ~ TABLES_LEVEL0
@@ -792,39 +820,71 @@ private void writeStageManifest(ClusterInfo cluster, string sTempDb,
 
 private void printTopHelp(){
 	writefln("%s - dasTelem database curation tool", PROG_NAME);
-	writeln();
-	writeln("USAGE");
-	writefln("  %s SUBCOMMAND [args...]", PROG_NAME);
-	writeln();
-	writeln("SUBCOMMANDS");
-	writeln("  stage  BACKUP_DIR TEMP_DB     Create TEMP_DB and restore the");
-	writeln("                                pg_dump directory backup into it.");
-	writeln("                                Optionally tags the upstream and");
-	writeln("                                intended target for later merges.");
-	writeln("  diff   TEMP_DB TARG_DB        Compare a staged TEMP_DB to");
-	writeln("                                TARG_DB: gates plus per-table");
-	writeln("                                row-count deltas. Read-only.");
-	writeln("  merge  TEMP_DB TARG_DB        Merge rows from TEMP_DB into");
-	writeln("                                TARG_DB. Writes audit rows.");
-	writeln("                                Refuses on gate failure unless");
-	writeln("                                --force. Resume-safe.");
-	writeln("  scope                         Print the in-scope dasTelem");
-	writeln("                                table universe and exit.");
-	writeln("  help                          Print this help and exit.");
-	writeln();
-	writefln("Use '%s SUBCOMMAND -h' for help on a specific subcommand.", PROG_NAME);
-	writeln();
-	writeln("CLUSTER CONNECTION");
-	writefln("  $%s supplies the libpq cluster connection (host, port, user,", DEF_CLUSTER_ENV);
-	writeln("  password). Override components with -U USER, -H HOST (uppercase --");
-	writeln("  lowercase -h is help), -p PORT. TEMP_DB and TARG_DB are always");
-	writeln("  positional dbname args; any dbname inside $DASTELEM is ignored.");
-	writeln();
-	writeln("EXIT CODES");
-	writeln("  0   success");
-	writeln("  3   merge ran but at least one table failed");
-	writeln("  4   safety gate refused; use --force to override");
-	writeln("  13  bad command-line arguments");
+
+	writef("
+USAGE  "~PROG_NAME~" SUBCOMMAND [args...]
+
+DESCRIPTION
+   Use this program to replicate dasTelem data between uncommunicating
+   PostgreSQL servers, or to add dasTelem-specific metadata to standard
+   PostgreSQL dumps. The usual workflow is:
+
+      1. 'save' a chunk of telemetry, or all telemetry and tables
+      2. copy the save set to the desired location
+      3. 'stage' the data into a temporary DB for fast live merging
+      4. 'diff' the temp against the target to see what will happen
+      5. 'merge' the rows in temp into the target
+      6. drop the temporary database
+
+   This is not a stand-alone program; pg_dump and pg_restore must be on
+   your $PATH for it to work.
+
+SUBCOMMANDS
+   save SOURCE_DB
+      Create a dasTelem save directory containing a full or partial
+      database backup. The output is a superset of pg_dump -Fd format.
+      Partial-mode backups need to be restored using "~PROG_NAME~" stage.
+
+   stage BACKUP_DIR TEMP_DB
+      Creates a temporary database and restores a pg_dump or dastlm save
+      directory into it. Optionally tags the upstream source and the
+      intended target database for later merges. Temporary DBs are
+      necessary for performance and safety.
+
+   diff TEMP_DB TARG_DB
+      Compares a staged temporary database to a target database and
+      reports on row-count differences. This is a read-only operation.
+
+   merge TEMP_DB TARG_DB
+      Copy rows from a temporary database into a target database. If
+      there is a dasTelem schema version mismatch, merging terminates
+      early. It's safe to restart a merge operation that was disrupted.
+
+   scope
+      A help command. It prints the tables handled by merge operations.
+      In general a save directory may contain tables not handled by
+      'merge'.
+
+   help
+      This command does what you think it does.
+
+ENVIRONMENT
+");
+	writef("  $%s supplies the libpq cluster connection (host, port, user,", DEF_CLUSTER_ENV);
+	writef("
+  password). Override components with -U USER, -H HOST (note uppercase),
+  -p PORT. TEMP_DB and TARG_DB are always positional dbname args. Any
+  dbname inside $DASTELEM is ignored.
+
+EXIT CODES
+  0   success
+  3   merge ran but at least one table failed
+  4   safety check failed; use --force to override (not recommended)
+  13  bad command-line arguments
+
+AUTHOR
+  Chris Piker <chris-piker@uiowa.edu> and Claude Opus 4.7
+");
 }
 
 /* ************************************************************************* */
@@ -877,8 +937,9 @@ create table if not exists merge_tbl_t (
 	primary key (run_id, target_table)
 );
 
-grant select on merge_t     to tlm_read;
-grant select on merge_tbl_t to tlm_read;
+grant select on merge_t              to tlm_read;
+grant select on merge_t_run_id_seq   to tlm_read;
+grant select on merge_tbl_t          to tlm_read;
 `;
 
 private void ensureMergeTables(Connection target){
@@ -1333,6 +1394,1160 @@ private void reportSummary(Connection target, long runId){
 }
 
 /* ************************************************************************* */
+/* save subcommand: types, support, command handler                          */
+
+// dasTelem schema identity, read from version_t.  Carried into dastlm.json
+// as a convenience for operators who want to know what schema they have
+// without restoring the dump first.
+private struct DasTelemSchema {
+	string sVersion;  // version_t.version  for item='dasTelem'
+	string sRevdate;  // version_t.revdate (text form, no tz)
+}
+
+// Per-L0-table newest-row info as observed during save.  bHasRows=false
+// (with nTt2k=0) for empty tables; the manifest emits these as JSON null.
+private struct L0HighWater {
+	string sTable;
+	bool   bHasRows;
+	long   nTt2k;
+	string sUtc;     // from_tt2k(max(tt2k))::text
+	long   nRows;
+}
+
+// Stats for one L0 table in subset mode: count + tt2k bounds of the rows
+// that landed in the partial COPY-out file.  bEmpty -> the file is a valid
+// PGCOPY-binary stream with zero data tuples (header + trailer only).
+private struct L0PartialStats {
+	long   nRows;
+	long   nMinTt2k;
+	long   nMaxTt2k;
+	string sMinUtc;
+	string sMaxUtc;
+	bool   bEmpty;
+}
+
+// One entry in dastlm.json's l0_partial[] array.
+private struct L0PartialEntry {
+	string sTable;
+	string sRelFile;  // path relative to BACKUP_DIR root, e.g. "l0_extras/foo.pgcopy.bin"
+	long   nBytes;
+	L0PartialStats stats;
+}
+
+// Result of has_table_privilege() check for one in-scope table.
+private struct PrivCheck {
+	string sTable;
+	bool   bCanRead;
+}
+
+// One anomaly entry in dastlm.json's anomalies[] array.  Aggregated
+// per-table-and-type, not per-row -- the manifest stays small even when
+// problems are widespread.  Currently only one type ("future_timestamps")
+// is detected; extending requires a new check in discoverAnomalies plus
+// a documented type string here.
+private struct L0Anomaly {
+	string sType;
+	string sTable;
+	long   nCount;
+	long   nMinTt2k;
+	string sMinUtc;
+	long   nMaxTt2k;
+	string sMaxUtc;
+}
+
+// Synthesize the auto-named save directory leaf:
+//   {srcdb}_YYYY-MM-DD_HH-MM_{full,part}
+// Timestamp is UTC so two operators in different zones running the same
+// save on the same minute produce the same dir name (collision-then-refuse,
+// not silent fork).  Minute granularity is fine -- "non-empty directory
+// refused" guards the within-minute collision case.
+private string saveLeafName(string sSrcDb, bool bFull){
+	auto stNow = Clock.currTime(UTC());
+	return format("%s_%04d-%02d-%02d_%02d-%02d_%s",
+		sSrcDb,
+		cast(int)stNow.year, cast(int)stNow.month, cast(int)stNow.day,
+		cast(int)stNow.hour, cast(int)stNow.minute,
+		bFull ? "full" : "part"
+	);
+}
+
+// True if sPath is an empty directory.  Caller has already verified
+// sPath.exists && sPath.isDir.
+private bool isDirectoryEmpty(string sPath){
+	foreach(DirEntry e; dirEntries(sPath, SpanMode.shallow)){
+		return false;
+	}
+	return true;
+}
+
+// Discover the dynamic L0 bulk universe in the source DB.  Mirrors the
+// L0_BULK_LIKE rule used elsewhere: public-schema base tables matching
+// 'l0%_t' (SQL LIKE).  Returned sorted for stable output ordering.
+private string[] discoverL0Tables(Connection conn){
+	auto res = conn.exec(
+		"SELECT table_name FROM information_schema.tables "~
+		"WHERE table_schema='public' AND table_type='BASE TABLE' "~
+		"AND table_name LIKE 'l0%\\_t' ESCAPE '\\' "~
+		"ORDER BY table_name"
+	);
+	string[] aOut;
+	foreach(i; 0 .. res.length){
+		aOut ~= res[i][0].as!string;
+	}
+	return aOut;
+}
+
+// Read dasTelem schema version + revdate from version_t.  Refuses (throws)
+// if the row is missing -- that's an early "this isn't a dasTelem DB"
+// signal, better than letting pg_dump succeed and the operator notice
+// the lack of the row weeks later.
+private DasTelemSchema readSchemaInfo(Connection conn){
+	auto res = conn.exec(
+		"SELECT version, revdate::text "~
+		"FROM version_t WHERE item='dasTelem'"
+	);
+	if(res.length == 0)
+		throw new Exception(
+			"No 'dasTelem' row in version_t -- is this DB dasTelem-managed?"
+		);
+	DasTelemSchema d;
+	d.sVersion = res[0][0].as!string;
+	d.sRevdate = res[0][1].as!string;
+	return d;
+}
+
+// Preflight: ask the server which in-scope tables current_user can SELECT
+// from.  One round-trip via unnest(); cheap even for ~50 tables.  Returns
+// one PrivCheck per input table in the input order.
+private PrivCheck[] checkTablePermsSelect(Connection conn, string[] aTables){
+	if(aTables.length == 0) return [];
+
+	// Build the IN-list as escaped literals.  Table names come from
+	// allStaticTables() and discoverL0Tables() (server-returned), not from
+	// operator input, so the escapeLiteral is defense-in-depth not strictly
+	// required.
+	string[] aLit;
+	foreach(t; aTables) aLit ~= conn.escapeLiteral(t);
+	string sArr = aLit.join(",");
+
+	string sQuery = format(
+		"WITH t(tbl) AS (SELECT unnest(ARRAY[%s])) "~
+		"SELECT t.tbl, "~
+		"       has_table_privilege(current_user, "~
+		"           'public.' || quote_ident(t.tbl), 'SELECT') "~
+		"FROM t",
+		sArr
+	);
+
+	auto res = conn.exec(sQuery);
+	bool[string] aResMap;
+	foreach(i; 0 .. res.length){
+		string sTbl = res[i][0].as!string;
+		// Boolean comes back as 't'/'f' text on a non-binary exec result.
+		string sVal = res[i][1].as!string;
+		aResMap[sTbl] = (sVal == "t" || sVal == "true");
+	}
+
+	PrivCheck[] aOut;
+	foreach(t; aTables){
+		PrivCheck pc;
+		pc.sTable = t;
+		pc.bCanRead = (t in aResMap) !is null ? aResMap[t] : false;
+		aOut ~= pc;
+	}
+	return aOut;
+}
+
+// Same shape as checkTablePermsSelect but against has_sequence_privilege.
+// pg_dump tries to read each sequence's current value, which needs SELECT
+// (or USAGE) on the sequence object -- distinct from SELECT on the parent
+// table that owns the bigserial.  We only audit dasTelem-managed sequences
+// declared in SEQUENCES_DASTELEM; other sequences in the DB are pg_dump's
+// problem to report if it cannot read them.
+private PrivCheck[] checkSequencePermsSelect(Connection conn, string[] aSeqs){
+	if(aSeqs.length == 0) return [];
+
+	string[] aLit;
+	foreach(s; aSeqs) aLit ~= conn.escapeLiteral(s);
+	string sArr = aLit.join(",");
+
+	string sQuery = format(
+		"WITH s(seq) AS (SELECT unnest(ARRAY[%s])) "~
+		"SELECT s.seq, "~
+		"       has_sequence_privilege(current_user, "~
+		"           'public.' || quote_ident(s.seq), 'SELECT') "~
+		"FROM s",
+		sArr
+	);
+
+	auto res = conn.exec(sQuery);
+	bool[string] aResMap;
+	foreach(i; 0 .. res.length){
+		string sName = res[i][0].as!string;
+		string sVal  = res[i][1].as!string;
+		aResMap[sName] = (sVal == "t" || sVal == "true");
+	}
+
+	PrivCheck[] aOut;
+	foreach(s; aSeqs){
+		PrivCheck pc;
+		pc.sTable = s;
+		pc.bCanRead = (s in aResMap) !is null ? aResMap[s] : false;
+		aOut ~= pc;
+	}
+	return aOut;
+}
+
+// Per-L0-table max(tt2k) plus row count, with UTC render via from_tt2k().
+// Cheap on an indexed tt2k column (the PK on dasTelem L0 tables).  Returns
+// one entry per input table; an empty table gets bHasRows=false.
+private L0HighWater[] discoverHighWater(Connection conn, string[] aL0Tables){
+	L0HighWater[] aOut;
+	foreach(sTable; aL0Tables){
+		string sQ = conn.escapeIdentifier(sTable);
+		L0HighWater hw;
+		hw.sTable = sTable;
+
+		// count(*) and max(tt2k) in one shot; from_tt2k() rendered as text
+		// so the value carries no time-zone decoration.
+		auto res = conn.exec(format(
+			"SELECT count(*), max(tt2k), "~
+			"       from_tt2k(max(tt2k))::text "~
+			"FROM public.%s", sQ
+		));
+		hw.nRows = res[0][0].as!string.to!long;
+		if(res[0][1].isNull){
+			hw.bHasRows = false;
+		} else {
+			hw.bHasRows = true;
+			hw.nTt2k = res[0][1].as!string.to!long;
+			hw.sUtc  = res[0][2].as!string;
+		}
+		aOut ~= hw;
+	}
+	return aOut;
+}
+
+// Sweep L0 tables for anomalous data conditions worth surfacing in
+// dastlm.json without dumping individual offending rows.  Today the
+// single check is "tt2k newer than save-time UTC" -- legitimate only
+// for ground tests with a deliberately-advanced clock, so a manifest
+// flag lets the operator decide whether the upstream actually had a
+// ground test or whether a sensor is reporting garbage.
+//
+// One query per L0 table, cheap with the tt2k PK index.  Returns one
+// L0Anomaly per (table, type) only if the count is > 0; clean tables
+// contribute nothing and the array stays empty in the common case.
+private L0Anomaly[] discoverAnomalies(Connection conn, string[] aL0Tables){
+	L0Anomaly[] aOut;
+	foreach(sTable; aL0Tables){
+		string sQ = conn.escapeIdentifier(sTable);
+		auto res = conn.exec(format(
+			"SELECT count(*), min(tt2k), max(tt2k), "~
+			"       from_tt2k(min(tt2k))::text, "~
+			"       from_tt2k(max(tt2k))::text "~
+			"FROM public.%s "~
+			"WHERE tt2k > to_tt2k(now() at time zone 'utc')",
+			sQ
+		));
+		long n = res[0][0].as!string.to!long;
+		if(n == 0) continue;
+		L0Anomaly a;
+		a.sType    = "future_timestamps";
+		a.sTable   = sTable;
+		a.nCount   = n;
+		a.nMinTt2k = res[0][1].as!string.to!long;
+		a.nMaxTt2k = res[0][2].as!string.to!long;
+		a.sMinUtc  = res[0][3].as!string;
+		a.sMaxUtc  = res[0][4].as!string;
+		aOut ~= a;
+	}
+	return aOut;
+}
+
+// Per-L0-table stats for the rows that fall inside the [ttBeg, ttEnd]
+// subset window.  Used to populate l0_partial[] entries.  Called BEFORE
+// the actual COPY-out so the numbers reflect the same snapshot the COPY
+// will observe (modulo any new inserts by an active logger -- documented
+// limitation when the upstream is actively logging during save).
+private L0PartialStats statL0Partial(Connection conn, string sTable,
+                                     long ttBeg, long ttEnd,
+                                     bool bHasBeg, bool bHasEnd){
+	string sQ = conn.escapeIdentifier(sTable);
+	string sWhere;
+	if(bHasBeg && bHasEnd)
+		sWhere = format("WHERE tt2k >= %d AND tt2k <= %d", ttBeg, ttEnd);
+	else if(bHasBeg)
+		sWhere = format("WHERE tt2k >= %d", ttBeg);
+	else if(bHasEnd)
+		sWhere = format("WHERE tt2k <= %d", ttEnd);
+	else
+		sWhere = "";
+
+	auto res = conn.exec(format(
+		"SELECT count(*), min(tt2k), max(tt2k), "~
+		"       from_tt2k(min(tt2k))::text, "~
+		"       from_tt2k(max(tt2k))::text "~
+		"FROM public.%s %s", sQ, sWhere
+	));
+	L0PartialStats s;
+	s.nRows = res[0][0].as!string.to!long;
+	s.bEmpty = (s.nRows == 0);
+	if(!s.bEmpty){
+		s.nMinTt2k = res[0][1].as!string.to!long;
+		s.nMaxTt2k = res[0][2].as!string.to!long;
+		s.sMinUtc  = res[0][3].as!string;
+		s.sMaxUtc  = res[0][4].as!string;
+	}
+	return s;
+}
+
+// Spawns 'pg_dump -Fd -j N -h H -p P -U U -d SRC -f OUTDIR [exclude]'.
+// When bExcludeL0Data is true the L0 bulk tables get their DDL but no
+// row data; the per-L0 partial files written by spawnCopyOutL0 fill in
+// the filtered data on the side.  PGPASSWORD is passed via env when the
+// cluster connection carries a password, matching restoreFull's pattern.
+//
+// pg_dump's --exclude-table-data uses psql-style glob patterns ('*'/'?'),
+// not SQL LIKE.  'l0*_t' matches the dasTelem L0 naming convention without
+// accidentally catching the static metadata tables (none of which start
+// with 'l0').
+private void runPgDumpForSave(ClusterInfo cluster, string sSrcDb,
+                              string sOutDir, int nJobs, bool bExcludeL0Data){
+	string[] aCmd = ["pg_dump",
+	                 "-h", cluster.host,
+	                 "-p", cluster.port,
+	                 "-U", cluster.user,
+	                 "-d", sSrcDb,
+	                 "-Fd",
+	                 "-j", nJobs.to!string,
+	                 "-f", sOutDir];
+	if(bExcludeL0Data){
+		aCmd ~= "--exclude-table-data=l0*_t";
+	}
+
+	infof("pg_dump: %s -> %s (%d parallel jobs%s)",
+	      sSrcDb, sOutDir, nJobs,
+	      bExcludeL0Data ? ", L0 data excluded" : "");
+
+	int nRc;
+	if(!cluster.password.empty){
+		string[string] env;
+		foreach(k, v; environment.toAA()) env[k] = v;
+		env["PGPASSWORD"] = cluster.password;
+		auto pid = spawnProcess(aCmd, env, Config.none);
+		nRc = wait(pid);
+	} else {
+		auto pid = spawnProcess(aCmd);
+		nRc = wait(pid);
+	}
+
+	if(nRc != 0){
+		throw new Exception(format(
+			"pg_dump exited %d -- diagnostic messages above", nRc
+		));
+	}
+	infof("pg_dump complete");
+}
+
+// Spawn one psql subprocess that runs:
+//   COPY (SELECT * FROM public.tbl WHERE tt2k bounds...)
+//        TO STDOUT WITH (FORMAT binary)
+// and writes the resulting PGCOPY-binary stream to sOutFile.  Returns the
+// Pid; caller uses wait() to drive completion.  Designed for fan-out by
+// copyOutAllL0Partials.
+//
+// Identifier safety: sTable comes from discoverL0Tables() (server-side
+// information_schema) not from operator input.  The COPY command itself
+// is sent via psql -c and isn't routed through dpq2.escapeIdentifier; we
+// quote-ident around the table name in case a future dasTelem table name
+// contains an identifier-significant character.
+private Pid spawnCopyOutL0(ClusterInfo cluster, string sSrcDb, string sTable,
+                           string sOutFile, long ttBeg, long ttEnd,
+                           bool bHasBeg, bool bHasEnd){
+	string sWhere;
+	if(bHasBeg && bHasEnd)
+		sWhere = format("WHERE tt2k >= %d AND tt2k <= %d", ttBeg, ttEnd);
+	else if(bHasBeg)
+		sWhere = format("WHERE tt2k >= %d", ttBeg);
+	else if(bHasEnd)
+		sWhere = format("WHERE tt2k <= %d", ttEnd);
+	else
+		sWhere = "";
+
+	string sCopy = format(
+		"COPY (SELECT * FROM public.\"%s\" %s) TO STDOUT WITH (FORMAT binary)",
+		sTable, sWhere
+	);
+
+	string[] aCmd = ["psql",
+	                 "-X",
+	                 "-h", cluster.host,
+	                 "-p", cluster.port,
+	                 "-U", cluster.user,
+	                 "-d", sSrcDb,
+	                 "-v", "ON_ERROR_STOP=on",
+	                 "-c", sCopy];
+
+	string[string] env;
+	foreach(k, v; environment.toAA()) env[k] = v;
+	if(!cluster.password.empty) env["PGPASSWORD"] = cluster.password;
+
+	auto fOut = File(sOutFile, "wb");
+	// stdin from /dev/null-ish (we never write to psql); stdout to file;
+	// stderr inherited from parent so psql errors surface in the operator's
+	// terminal.
+	return spawnProcess(aCmd, stdin, fOut, stderr, env);
+}
+
+// Run COPY-out on every L0 table in batches of nJobs at a time.  Within a
+// batch, all psql subprocesses run concurrently; we wait for the whole
+// batch before starting the next.  Simpler than poll-tryWait and the
+// "slow tail of a batch" inefficiency is acceptable given roughly uniform
+// per-table work in typical telemetry windows.
+//
+// Returns one L0PartialEntry per table (empty tables included; their
+// .pgcopy.bin file contains just the PGCOPY header + trailer and the
+// stats.bEmpty flag tells stage not to bother loading them).
+private L0PartialEntry[] copyOutAllL0Partials(
+	Connection conn, ClusterInfo cluster, string sSrcDb,
+	string[] aTables, string sExtrasDir,
+	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd, int nJobs
+){
+	L0PartialEntry[] aOut;
+
+	// Per-table stats computed up front -- single connection, sequential,
+	// cheap.  Order matches aTables.
+	infof("  computing partial stats on %d table(s)...", aTables.length);
+	L0PartialStats[] aStats;
+	foreach(sTable; aTables){
+		aStats ~= statL0Partial(conn, sTable, ttBeg, ttEnd, bHasBeg, bHasEnd);
+	}
+
+	// Drive psql COPY-out in batches of nJobs.
+	for(size_t nIdx = 0; nIdx < aTables.length; ){
+		size_t nEnd = min(nIdx + nJobs, aTables.length);
+
+		Pid[]    aBatchPids;
+		string[] aBatchTables;
+		string[] aBatchFiles;
+
+		foreach(i; nIdx .. nEnd){
+			string sTable = aTables[i];
+			string sFile  = buildPath(sExtrasDir, sTable ~ ".pgcopy.bin");
+			infof("  COPY-out: %s -> %s", sTable, sFile);
+			auto pid = spawnCopyOutL0(cluster, sSrcDb, sTable, sFile,
+			                          ttBeg, ttEnd, bHasBeg, bHasEnd);
+			aBatchPids   ~= pid;
+			aBatchTables ~= sTable;
+			aBatchFiles  ~= sFile;
+		}
+
+		foreach(j, pid; aBatchPids){
+			int nRc = wait(pid);
+			if(nRc != 0){
+				throw new Exception(format(
+					"psql COPY-out failed for table %s (exit %d)",
+					aBatchTables[j], nRc
+				));
+			}
+		}
+
+		foreach(j; 0 .. aBatchPids.length){
+			L0PartialEntry e;
+			e.sTable   = aBatchTables[j];
+			e.sRelFile = "l0_extras/" ~ aBatchTables[j] ~ ".pgcopy.bin";
+			e.nBytes   = DirEntry(aBatchFiles[j]).size;
+			e.stats    = aStats[nIdx + j];
+			aOut ~= e;
+		}
+
+		nIdx = nEnd;
+	}
+
+	return aOut;
+}
+
+// Render a SysTime as a PG 'timestamp without time zone' text -- shared
+// formatter used by both the stub-failure and full-success manifests.
+private string fmtPgTimestamp(SysTime st){
+	return format("%04d-%02d-%02d %02d:%02d:%02d",
+		cast(int)st.year, cast(int)st.month,   cast(int)st.day,
+		cast(int)st.hour, cast(int)st.minute, cast(int)st.second);
+}
+
+// Initial dastlm.json written immediately after the save directory is
+// created.  Carries status='failed' from the start so that any crash,
+// Ctrl-C, or hard error between this write and successful completion
+// leaves the directory marked as a failed save.  On successful save
+// completion the file is overwritten by buildSaveManifest's output with
+// status='completed'.
+//
+// Fields included: provenance we already have at start time (saved_at,
+// saved_by, dastelem_schema), the bounds the operator passed, and a
+// short error_msg pointing the operator at the explanation.  Omitted:
+// high-water marks and l0_partial (we may not have completed those yet).
+private JSONValue buildStubFailureManifest(
+	bool bPartial, SysTime stSavedAt, string sCmdline,
+	DasTelemSchema schemaInfo,
+	L0Anomaly[] aAnomalies,
+	string sBeginIn, string sEndIn,
+	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd,
+	string sErrMsg = "",
+	SysTime stFailedAt = SysTime.init
+){
+	JSONValue root = JSONValue.emptyObject;
+	root["dastlm_save_fmt"] = SAVE_FMT_VERSION;
+	root["status"]          = "failed";
+	root["save_scope"]      = bPartial ? "subset" : "full";
+
+	// Two callers: initial pre-pg_dump write (no error captured yet) uses
+	// the generic message; catch-block update writes the specific error
+	// from the caught exception plus a failed_at timestamp.
+	if(sErrMsg.empty){
+		root["error_msg"] =
+			"Save is in progress or was interrupted before completion. "~
+			"This stub manifest is overwritten by a status='completed' "~
+			"manifest only when save finishes cleanly.";
+	} else {
+		root["error_msg"] = sErrMsg;
+	}
+
+	JSONValue jSavedAt = JSONValue.emptyObject;
+	jSavedAt["utc"]   = fmtPgTimestamp(stSavedAt.toUTC());
+	jSavedAt["local"] = fmtPgTimestamp(stSavedAt.toLocalTime());
+	root["saved_at"] = jSavedAt;
+
+	if(stFailedAt != SysTime.init){
+		JSONValue jFailedAt = JSONValue.emptyObject;
+		jFailedAt["utc"]   = fmtPgTimestamp(stFailedAt.toUTC());
+		jFailedAt["local"] = fmtPgTimestamp(stFailedAt.toLocalTime());
+		root["failed_at"] = jFailedAt;
+	}
+
+	JSONValue jBy = JSONValue.emptyObject;
+	jBy["program"] = PROG_NAME ~ " " ~ SAVE_FMT_VERSION;
+	jBy["cmdline"] = sCmdline;
+	root["saved_by"] = jBy;
+
+	JSONValue jSchema = JSONValue.emptyObject;
+	jSchema["version"] = schemaInfo.sVersion;
+	jSchema["revdate"] = schemaInfo.sRevdate;
+	root["dastelem_schema"] = jSchema;
+
+	// Echo the bounds even in the stub, since the operator may want to
+	// see what window was being attempted when the save failed.
+	JSONValue jBounds = JSONValue.emptyObject;
+	if(bHasBeg){
+		JSONValue jB = JSONValue.emptyObject;
+		jB["input"] = sBeginIn;
+		jB["tt2k"]  = JSONValue(ttBeg);
+		jBounds["begin"] = jB;
+	} else {
+		jBounds["begin"] = JSONValue(null);
+	}
+	if(bHasEnd){
+		JSONValue jE = JSONValue.emptyObject;
+		jE["input"] = sEndIn;
+		jE["tt2k"]  = JSONValue(ttEnd);
+		jBounds["end"] = jE;
+	} else {
+		jBounds["end"] = JSONValue(null);
+	}
+	root["l0_bounds"] = jBounds;
+
+	root["anomalies"] = anomaliesToJson(aAnomalies);
+
+	return root;
+}
+
+// Shared emitter for the anomalies[] array.  Used by both the stub-
+// failure and full-success manifests; aggregated per (table, type),
+// includes both the tt2k integer and the UTC text for each timestamp
+// so an operator can paste either form into a follow-up psql query.
+private JSONValue anomaliesToJson(L0Anomaly[] aAnomalies){
+	JSONValue ja = JSONValue.emptyArray;
+	foreach(a; aAnomalies){
+		JSONValue je = JSONValue.emptyObject;
+		je["type"]     = a.sType;
+		je["table"]    = a.sTable;
+		je["count"]    = JSONValue(a.nCount);
+		je["min_tt2k"] = JSONValue(a.nMinTt2k);
+		je["min_utc"]  = a.sMinUtc;
+		je["max_tt2k"] = JSONValue(a.nMaxTt2k);
+		je["max_utc"]  = a.sMaxUtc;
+		ja.array ~= je;
+	}
+	return ja;
+}
+
+// Construct the JSONValue tree for dastlm.json.  All field naming and
+// shape matches the format documented in the merge_cookbook / file-header
+// comments; SAVE_FMT_VERSION gates future evolutions.  Always emits
+// status='completed' -- buildStubFailureManifest writes the failed
+// variant at save start, and this overwrites only on success.
+private JSONValue buildSaveManifest(
+	bool bFull, SysTime stSavedAt, string sCmdline,
+	DasTelemSchema schemaInfo,
+	L0HighWater[] aHighWater,
+	L0PartialEntry[] aPartial,
+	L0Anomaly[] aAnomalies,
+	string sBeginIn, string sEndIn,
+	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd
+){
+	JSONValue root = JSONValue.emptyObject;
+	root["dastlm_save_fmt"] = SAVE_FMT_VERSION;
+	root["status"]          = "completed";
+	root["save_scope"]      = bFull ? "full" : "subset";
+
+	// saved_at.utc / .local in PG 'timestamp without time zone' text form
+	// (space separator, no zone decoration).  utc is authoritative; local
+	// is for tired-admin convenience and follows host TZ at save time.
+	JSONValue jSavedAt = JSONValue.emptyObject;
+	jSavedAt["utc"]   = fmtPgTimestamp(stSavedAt.toUTC());
+	jSavedAt["local"] = fmtPgTimestamp(stSavedAt.toLocalTime());
+	root["saved_at"] = jSavedAt;
+
+	// saved_by: program identity + cmdline.  Host and OS user deliberately
+	// omitted -- system identity is not needed in the manifest and would
+	// only leak operator-environment detail.
+	JSONValue jBy = JSONValue.emptyObject;
+	jBy["program"] = PROG_NAME ~ " " ~ SAVE_FMT_VERSION;
+	jBy["cmdline"] = sCmdline;
+	root["saved_by"] = jBy;
+
+	JSONValue jSchema = JSONValue.emptyObject;
+	jSchema["version"] = schemaInfo.sVersion;
+	jSchema["revdate"] = schemaInfo.sRevdate;
+	root["dastelem_schema"] = jSchema;
+
+	// Global high-water = the highest tt2k across all L0 tables, plus the
+	// table it came from.  null when no L0 table has any rows.
+	JSONValue jHw = JSONValue.emptyObject;
+	{
+		bool bAny = false;
+		long nGlobalTt2k = 0;
+		string sGlobalUtc;
+		string sGlobalTbl;
+		foreach(hw; aHighWater){
+			if(!hw.bHasRows) continue;
+			if(!bAny || hw.nTt2k > nGlobalTt2k){
+				bAny = true;
+				nGlobalTt2k = hw.nTt2k;
+				sGlobalUtc  = hw.sUtc;
+				sGlobalTbl  = hw.sTable;
+			}
+		}
+		if(bAny){
+			jHw["tt2k"]       = JSONValue(nGlobalTt2k);
+			jHw["utc"]        = sGlobalUtc;
+			jHw["from_table"] = sGlobalTbl;
+		} else {
+			jHw["tt2k"]       = JSONValue(null);
+			jHw["utc"]        = JSONValue(null);
+			jHw["from_table"] = JSONValue(null);
+		}
+	}
+	root["l0_high_water"] = jHw;
+
+	// Per-table high-water array.  Empty tables get tt2k=null/utc=null.
+	JSONValue jTblHw = JSONValue.emptyArray;
+	foreach(hw; aHighWater){
+		JSONValue je = JSONValue.emptyObject;
+		je["table"] = hw.sTable;
+		if(hw.bHasRows){
+			je["tt2k"] = JSONValue(hw.nTt2k);
+			je["utc"]  = hw.sUtc;
+		} else {
+			je["tt2k"] = JSONValue(null);
+			je["utc"]  = JSONValue(null);
+		}
+		je["rows"] = JSONValue(hw.nRows);
+		jTblHw.array ~= je;
+	}
+	root["l0_tbl_high_water"] = jTblHw;
+
+	// Subset bounds (when in subset mode).  Echoes what the operator typed
+	// plus the resolved tt2k integers.  Full-dump mode emits null bounds
+	// for symmetry of consumers.
+	JSONValue jBounds = JSONValue.emptyObject;
+	if(bHasBeg){
+		JSONValue jB = JSONValue.emptyObject;
+		jB["input"] = sBeginIn;
+		jB["tt2k"]  = JSONValue(ttBeg);
+		jBounds["begin"] = jB;
+	} else {
+		jBounds["begin"] = JSONValue(null);
+	}
+	if(bHasEnd){
+		JSONValue jE = JSONValue.emptyObject;
+		jE["input"] = sEndIn;
+		jE["tt2k"]  = JSONValue(ttEnd);
+		jBounds["end"] = jE;
+	} else {
+		jBounds["end"] = JSONValue(null);
+	}
+	root["l0_bounds"] = jBounds;
+
+	// l0_partial[].  Empty in full-dump mode (no L0 was filtered, so no
+	// extras files exist alongside the pg_dump output).
+	JSONValue jPart = JSONValue.emptyArray;
+	foreach(e; aPartial){
+		JSONValue jp = JSONValue.emptyObject;
+		jp["table"] = e.sTable;
+		jp["file"]  = e.sRelFile;
+		jp["bytes"] = JSONValue(e.nBytes);
+		jp["rows"]  = JSONValue(e.stats.nRows);
+		if(e.stats.bEmpty){
+			jp["min_tt2k"] = JSONValue(null);
+			jp["max_tt2k"] = JSONValue(null);
+			jp["min_utc"]  = JSONValue(null);
+			jp["max_utc"]  = JSONValue(null);
+		} else {
+			jp["min_tt2k"] = JSONValue(e.stats.nMinTt2k);
+			jp["max_tt2k"] = JSONValue(e.stats.nMaxTt2k);
+			jp["min_utc"]  = e.stats.sMinUtc;
+			jp["max_utc"]  = e.stats.sMaxUtc;
+		}
+		jPart.array ~= jp;
+	}
+	root["l0_partial"] = jPart;
+
+	root["anomalies"] = anomaliesToJson(aAnomalies);
+
+	return root;
+}
+
+// Write the manifest with pretty-printing so an operator can read it
+// without piping through jq.  std.json.toJSON's prettyPrint option emits
+// 4-space indentation and sorts keys lexicographically -- the latter is
+// a bit unfortunate for our preferred top-level ordering, but the cost
+// of writing our own walker isn't worth it.
+//
+// Write goes to dastlm.json.tmp first, then rename() swaps it into
+// place.  rename() within a single directory on POSIX is atomic -- a
+// reader sees either the prior dastlm.json or the new one, never a
+// half-written file even if the process is SIGKILL'd mid-write.
+private void writeDastlmJson(string sOutDir, JSONValue manifest){
+	import std.file: rename;
+	string sPath    = buildPath(sOutDir, "dastlm.json");
+	string sTmpPath = buildPath(sOutDir, "dastlm.json.tmp");
+	{
+		auto f = File(sTmpPath, "w");
+		scope(exit) f.close();
+		f.writeln(toJSON(manifest, true));
+	}
+	rename(sTmpPath, sPath);
+}
+
+// Total bytes of a directory tree (recursive).  Used in the post-save
+// summary line; not part of the manifest.  Quiet about errors -- if a
+// stat fails for some weird reason we just under-report the size.
+private ulong totalDirSize(string sPath){
+	ulong nTotal = 0;
+	try {
+		foreach(DirEntry e; dirEntries(sPath, SpanMode.depth)){
+			if(e.isFile){
+				try { nTotal += e.size; }
+				catch(Exception){ /* ignore */ }
+			}
+		}
+	} catch(Exception){ /* ignore */ }
+	return nTotal;
+}
+
+private int cmdSave(string[] pArgs){
+	string sLevel  = "info";
+	string sUser   = "";
+	string sHost   = "";
+	string sPort   = "";
+	string sBegin  = "";
+	string sEnd    = "";
+	int    nJobs   = defaultJobs();
+	string sOutDir = "";
+
+	// Snapshot the invocation BEFORE getCmdOpts consumes flags from pArgs.
+	// main() strips the subcommand token from pArgs before dispatch, so we
+	// re-prepend "save" to reconstruct what the operator actually typed.
+	string sCmdline = pArgs[0] ~ " save"
+	    ~ (pArgs.length > 1 ? " " ~ pArgs[1 .. $].join(" ") : "");
+
+	if(!getCmdOpts(pArgs,
+		PROG_NAME ~ " save",
+
+		"Produce a pg_dump -Fd backup of SRC_DB, optionally subset by tt2k",
+
+		PROG_NAME ~ " save [options] SRC_DB",
+
+		// Description
+		"Wraps pg_dump -Fd to produce a backup directory of SRC_DB, with
+		an optional tt2k window restricting which L0 bulk rows are dumped.
+		Metadata tables (version_t, inst_t, ds_*_t, cal_*_t, etc.) are
+		always dumped in full -- they are small and version-locked by the
+		dasTelem schema, so subsetting them buys nothing.\v
+		\v
+		With no -b/-e bound, save is purely a pg_dump wrapper: the output
+		directory is a standard pg_dump -Fd directory plus a sidecar
+		dastlm.json manifest describing the source's L0 high-water marks
+		and save provenance.  Any standard pg_restore (or dastlm_db_curate
+		stage) consumes it unchanged.\v
+		\v
+		With -b and/or -e set, save_scope='subset': L0 bulk rows outside
+		[begin, end] are excluded from the pg_dump output (via
+		--exclude-table-data) and the in-window rows are written as
+		PGCOPY-binary files under <BACKUP_DIR>/l0_extras/, one per L0
+		table.  dastlm.json lists them with row/byte counts and tt2k
+		bounds so the downstream stage step can load them.  The pg_dump
+		output remains a valid -Fd directory -- pg_restore on it will
+		simply produce empty L0 tables (which stage then fills in).\v
+		\v
+		Required privileges on SRC_DB: SELECT on every in-scope table
+		(static metadata + dynamic l0_*_t).  Membership in tlm_read is
+		sufficient; no write privileges are needed.  Save preflights the
+		permission check and refuses with a listing of missing grants
+		before creating any output directory or touching disk.\v
+		\v
+		Output directory is auto-named as
+		'{SRC_DB}_YYYY-MM-DD_HH-MM_{full,part}' in UTC, created under
+		--out-dir (default: CWD).  Refuses on existing non-empty target.",
+
+		// Footer
+		"EXAMPLES\v
+		\fRoutine full dump to CWD:\v
+		\v
+		\f    "~PROG_NAME~" save tracers_tlm\v
+		\v
+		\fFull dump to a specific backup volume:\v
+		\v
+		\f    "~PROG_NAME~" save -o /backups tracers_tlm\v
+		\v
+		\fSubset: last month of L0 data:\v
+		\v
+		\f    "~PROG_NAME~" save -b '2026-04-20 00:00:00' tracers_tlm\v
+		\v
+		\fWindowed subset (re-saving April):\v
+		\v
+		\f    "~PROG_NAME~" save -b '2026-04-01' -e '2026-04-30 23:59:59' tracers_tlm\v
+		\v
+		\fRemote cluster, read-only role, explicit backup volume:\v
+		\v
+		\f    "~PROG_NAME~" save -U tlm_reader -H harlak.priv -p 5433 \\\v
+		\f                       -o /backups tracers_tlm\v
+		\v
+		ENVIRONMENT\v
+		\f$DASTELEM - libpq cluster connection string (user, host, port,\v
+		\fpassword). -U/-H/-p override individual components.  Password\v
+		\flookup also honors ~/.pgpass via libpq defaults.\v
+		\v
+		AUTHOR\v
+		\fChris Piker <chris-piker@uiowa.edu> and Claude Opus 4.7",
+
+		// Args
+		"user|U",
+		"Override the cluster user from $DASTELEM.",
+		&sUser,
+
+		"host|H",
+		"Override the cluster host from $DASTELEM. Uppercase -- lowercase
+		-h is always help.",
+		&sHost,
+
+		"port|p",
+		"Override the cluster port from $DASTELEM.",
+		&sPort,
+
+		"begin|b",
+		"Lower bound on tt2k for L0 rows, inclusive.  Accepts the flexible
+		DasTime string forms: 'YYYY-MM-DD HH:MM:SS', 'YYYY-DDD' day-of-year,
+		'YYYY-MM-DDTHH:MM', etc.  Omit for 'from the beginning of data'.
+		Sets save_scope=subset when present alone or with --end.",
+		&sBegin,
+
+		"end|e",
+		"Upper bound on tt2k for L0 rows, inclusive.  Same flexible string
+		forms as --begin.  Omit for 'through the end of data'.  Sets
+		save_scope=subset when present alone or with --begin.",
+		&sEnd,
+
+		"jobs|j",
+		format("pg_dump parallelism AND L0 COPY-out fan-out.  Defaults to
+		1/4 of host CPU cores (currently %d on this %d-core host).  Same
+		knob covers the data-section workers in pg_dump's dump phase and
+		our parallel psql COPY-out subprocess pool.", defaultJobs(), totalCPUs),
+		&nJobs,
+
+		"out-dir|o",
+		"Parent directory under which the auto-named save directory is
+		created.  Default: current working directory.  The leaf name is
+		always synthesized; this flag only chooses where to put it.",
+		&sOutDir,
+
+		"level|l",
+		"Log level: trace, info, warn, err. Defaults to info.",
+		&sLevel,
+	)) return 13;
+
+	if(pArgs.length < 2){
+		errorf("save requires one positional arg: SRC_DB. See -h.");
+		return 13;
+	}
+	string sSrcDb = pArgs[1];
+
+	if(nJobs < 1){
+		errorf("--jobs must be >= 1 (got %d).", nJobs);
+		return 13;
+	}
+
+	loglevel(sLevel);
+
+	// Parse --begin / --end via DasTime; either side optional.
+	long ttBeg = 0, ttEnd = 0;
+	bool bHasBeg = !sBegin.empty;
+	bool bHasEnd = !sEnd.empty;
+	if(bHasBeg){
+		try { ttBeg = DasTime(sBegin).toTt2k(); }
+		catch(Exception e){
+			errorf("could not parse --begin '%s': %s", sBegin, e.msg);
+			return 13;
+		}
+	}
+	if(bHasEnd){
+		try { ttEnd = DasTime(sEnd).toTt2k(); }
+		catch(Exception e){
+			errorf("could not parse --end '%s': %s", sEnd, e.msg);
+			return 13;
+		}
+	}
+	if(bHasBeg && bHasEnd && ttBeg > ttEnd){
+		errorf("--begin (%s, tt2k=%d) must precede --end (%s, tt2k=%d)",
+		       sBegin, ttBeg, sEnd, ttEnd);
+		return 13;
+	}
+	bool bPartial = bHasBeg || bHasEnd;
+
+	ClusterInfo cluster;
+	try { cluster = resolveCluster(sUser, sHost, sPort); }
+	catch(Exception e){ errorf("%s", e.msg); return 13; }
+
+	infof("save plan:");
+	infof("  src_db    : %s", sSrcDb);
+	infof("  cluster   : %s@%s:%s", cluster.user, cluster.host, cluster.port);
+	infof("  begin     : %s",
+	      bHasBeg ? sBegin ~ format(" (tt2k=%d)", ttBeg) : "(none)");
+	infof("  end       : %s",
+	      bHasEnd ? sEnd   ~ format(" (tt2k=%d)", ttEnd) : "(none)");
+	infof("  scope     : %s", bPartial ? "subset" : "full");
+	infof("  out_dir   : %s", sOutDir.empty ? "(CWD)" : sOutDir);
+	infof("  jobs      : %d", nJobs);
+	infof("  log level : %s", sLevel);
+
+	// Open connection for preflight, discovery, high-water.
+	Connection conn = null;
+	scope(exit) if(conn !is null) destroy(conn);
+	try { conn = openConn(cluster, sSrcDb); }
+	catch(Exception e){
+		errorf("connection to %s failed: %s", sSrcDb, e.msg);
+		return 3;
+	}
+
+	// Refuses early if version_t lacks the dasTelem row.
+	DasTelemSchema schemaInfo;
+	try { schemaInfo = readSchemaInfo(conn); }
+	catch(Exception e){ errorf("%s", e.msg); return 3; }
+	infof("dasTelem schema: %s (revdate %s)",
+	      schemaInfo.sVersion, schemaInfo.sRevdate);
+
+	// Dynamic L0 table set.
+	string[] aL0Tables;
+	try { aL0Tables = discoverL0Tables(conn); }
+	catch(Exception e){
+		errorf("could not enumerate L0 tables: %s", e.msg);
+		return 3;
+	}
+	infof("source has %d L0 bulk table(s)", aL0Tables.length);
+
+	// Preflight: SELECT privilege on every in-scope table AND on every
+	// dasTelem-managed sequence (pg_dump reads sequence current-values
+	// separately; SELECT on the parent table doesn't cascade).  Collect
+	// ALL failures across both checks so the operator can fix the grants
+	// in one pass.
+	string[] aAllInScope = allStaticTables() ~ aL0Tables;
+	PrivCheck[] aTblPriv;
+	PrivCheck[] aSeqPriv;
+	try {
+		aTblPriv = checkTablePermsSelect(conn, aAllInScope);
+		aSeqPriv = checkSequencePermsSelect(conn, SEQUENCES_DASTELEM.dup);
+	} catch(Exception e){
+		errorf("preflight permission check failed: %s", e.msg);
+		return 3;
+	}
+	string[] aDeniedTables;
+	string[] aDeniedSeqs;
+	foreach(pc; aTblPriv) if(!pc.bCanRead) aDeniedTables ~= pc.sTable;
+	foreach(pc; aSeqPriv) if(!pc.bCanRead) aDeniedSeqs   ~= pc.sTable;
+	if(aDeniedTables.length > 0 || aDeniedSeqs.length > 0){
+		errorf("role %s lacks SELECT on %d in-scope object(s):",
+		       cluster.user,
+		       aDeniedTables.length + aDeniedSeqs.length);
+		foreach(t; aDeniedTables) errorf("  table:    public.%s", t);
+		foreach(s; aDeniedSeqs)   errorf("  sequence: public.%s", s);
+		errorf("Grant with: GRANT SELECT ON public.<name> TO tlm_read;");
+		errorf("(or have %s inherit through tlm_read membership)",
+		       cluster.user);
+		return 3;
+	}
+	infof("preflight: %d table(s) + %d sequence(s) all readable by %s",
+	      aAllInScope.length, SEQUENCES_DASTELEM.length, cluster.user);
+
+	// High-water marks: cheap (max on indexed tt2k), always computed
+	// because they're useful operator info regardless of save_scope.
+	L0HighWater[] aHighWater;
+	try { aHighWater = discoverHighWater(conn, aL0Tables); }
+	catch(Exception e){
+		errorf("could not compute L0 high-water marks: %s", e.msg);
+		return 3;
+	}
+
+	// Anomaly sweep: same cost class as high-water (one cheap query per
+	// L0 table).  Surfaces conditions like future-dated tt2k in the
+	// manifest so the operator can audit upstream data quality at-a-
+	// glance without ad-hoc SQL.
+	L0Anomaly[] aAnomalies;
+	try { aAnomalies = discoverAnomalies(conn, aL0Tables); }
+	catch(Exception e){
+		errorf("could not compute L0 anomalies: %s", e.msg);
+		return 3;
+	}
+	if(aAnomalies.length > 0){
+		warnf("anomalies detected in %d L0 table(s) -- see anomalies[] in dastlm.json",
+		      aAnomalies.length);
+	}
+
+	// Compute output directory and check pre-existence.
+	string sLeaf = saveLeafName(sSrcDb, !bPartial);
+	string sOutPath = sOutDir.empty ? sLeaf : buildPath(sOutDir, sLeaf);
+	bool bCreatedDir = false;
+	if(sOutPath.exists){
+		if(!sOutPath.isDir){
+			errorf("output path exists and is not a directory: %s", sOutPath);
+			return 3;
+		}
+		if(!isDirectoryEmpty(sOutPath)){
+			errorf("output directory exists and is not empty: %s", sOutPath);
+			errorf("Refusing to overwrite; rm -rf the dir if you mean to "~
+			       "replace it.");
+			return 3;
+		}
+	} else {
+		try { mkdirRecurse(sOutPath); bCreatedDir = true; }
+		catch(Exception e){
+			errorf("could not create %s: %s", sOutPath, e.msg);
+			return 3;
+		}
+	}
+	infof("output directory: %s", sOutPath);
+
+	// Capture saved_at as close as possible to the dump start.  pg_dump's
+	// own timestamp inside toc.dat is authoritative for the cluster; this
+	// is the dastlm save-side companion.
+	auto stSavedAt = Clock.currTime();
+
+	// Write a stub dastlm.json marked status='failed' BEFORE pg_dump
+	// runs.  Any interruption (Ctrl-C, crash, hard error) between here
+	// and the success-path overwrite below leaves the directory marked
+	// as failed.  On success we overwrite this with the full manifest.
+	try {
+		JSONValue stub = buildStubFailureManifest(
+			bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
+			sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd
+		);
+		writeDastlmJson(sOutPath, stub);
+	} catch(Exception e){
+		errorf("could not write initial dastlm.json: %s", e.msg);
+		// Narrow cleanup: if writing the stub failed before any other
+		// file landed in the dir AND we created the dir, remove it so
+		// the operator can retry without a manual rm.
+		if(bCreatedDir && isDirectoryEmpty(sOutPath)){
+			import std.file: rmdir;
+			try { rmdir(sOutPath); }
+			catch(Exception){ /* best-effort cleanup; ignore */ }
+		}
+		return 3;
+	}
+
+	// pg_dump + L0 partials.  Wrapped in one try/catch so any failure
+	// leaves the stub manifest in place as the failure marker; no extra
+	// work needed in the catch beyond logging.  Excludes L0 row data
+	// when in subset mode -- the per-L0 extras files fill in the rows.
+	L0PartialEntry[] aPartial;
+	try {
+		runPgDumpForSave(cluster, sSrcDb, sOutPath, nJobs, bPartial);
+		if(bPartial){
+			string sExtrasDir = buildPath(sOutPath, "l0_extras");
+			mkdirRecurse(sExtrasDir);
+			aPartial = copyOutAllL0Partials(conn, cluster, sSrcDb, aL0Tables,
+			                                sExtrasDir, ttBeg, ttEnd,
+			                                bHasBeg, bHasEnd, nJobs);
+		}
+	} catch(Exception e){
+		errorf("save failed: %s", e.msg);
+		// Overwrite the stub with a failure manifest carrying the specific
+		// error_msg and a failed_at timestamp.  If THIS write also fails
+		// (disk full, permission, etc.), the original generic-message stub
+		// stays in place -- still status='failed', just less informative.
+		try {
+			JSONValue failed = buildStubFailureManifest(
+				bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
+				sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd,
+				e.msg, Clock.currTime()
+			);
+			writeDastlmJson(sOutPath, failed);
+			warnf("%s/dastlm.json updated with error_msg + failed_at",
+			      sOutPath);
+		} catch(Exception e2){
+			warnf("could not update dastlm.json with error details: %s",
+			      e2.msg);
+			warnf("(generic 'failed' stub from save start remains in place)");
+		}
+		return 3;
+	}
+
+	// Success: overwrite the stub with the full status='completed'
+	// manifest carrying high-water marks, l0_partial entries, and the
+	// rest of the provenance.
+	JSONValue manifest = buildSaveManifest(
+		!bPartial, stSavedAt, sCmdline, schemaInfo, aHighWater, aPartial,
+		aAnomalies, sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd
+	);
+	try { writeDastlmJson(sOutPath, manifest); }
+	catch(Exception e){
+		errorf("could not write success dastlm.json: %s", e.msg);
+		warnf("dump succeeded but manifest is stale; treat %s as failed",
+		      sOutPath);
+		return 3;
+	}
+
+	ulong nTotalBytes = totalDirSize(sOutPath);
+	double dGb = nTotalBytes / 1.0e9;
+	infof("");
+	infof("save complete:");
+	infof("  directory : %s", sOutPath);
+	infof("  size      : %.2f GB", dGb);
+	infof("  scope     : %s", bPartial ? "subset" : "full");
+	if(bPartial){
+		long nRowsInWindow = 0;
+		foreach(e; aPartial) nRowsInWindow += e.stats.nRows;
+		infof("  L0 rows   : %d in window across %d table(s)",
+		      nRowsInWindow, aPartial.length);
+	}
+	if(aAnomalies.length > 0){
+		infof("  anomalies : %d L0 table(s) -- see anomalies[] in dastlm.json",
+		      aAnomalies.length);
+	}
+	return 0;
+}
+
+/* ************************************************************************* */
 /* scope subcommand                                                           */
 
 private int cmdScope(string[] pArgs){
@@ -1349,8 +2564,7 @@ private int cmdScope(string[] pArgs){
 		are not listed are left untouched by stage, diff, and merge.",
 
 		// Footer
-		"AUTHOR\v
-		\fChris Piker <chris-piker@uiowa.edu> via Claude Opus 4.7",
+		"\v"
 	)) return 13;
 
 	writeln(PROG_NAME ~ " in-scope table universe");
@@ -1385,7 +2599,7 @@ private int cmdStage(string[] pArgs){
 	string sUser          = "";
 	string sHost          = "";
 	string sPort          = "";
-	int    nJobs          = DEF_JOBS;
+	int    nJobs          = defaultJobs();
 	string sSource        = "";
 	string sTargetHint    = "";
 	string sConnectDb = "";
@@ -1431,9 +2645,7 @@ private int cmdStage(string[] pArgs){
 		ENVIRONMENT\v
 		\f$DASTELEM - libpq cluster connection string (user, host, port,\v
 		\fpassword). -U/-H/-p override individual components.\v
-		\v
-		AUTHOR\v
-		\fChris Piker <chris-piker@uiowa.edu> via Claude Opus 4.7",
+		\v",
 
 		// Args
 		"user|U",
@@ -1450,7 +2662,9 @@ private int cmdStage(string[] pArgs){
 		&sPort,
 
 		"jobs|j",
-		"pg_restore parallelism. Defaults to 4.",
+		format("pg_restore parallelism.  Defaults to 1/4 of host CPU
+		cores (currently %d on this %d-core host).",
+		defaultJobs(), totalCPUs),
 		&nJobs,
 
 		"source|s",
@@ -1565,9 +2779,7 @@ private int cmdDiff(string[] pArgs){
 		\v
 		ENVIRONMENT\v
 		\f$DASTELEM - libpq cluster connection string. -U/-H/-p override.\v
-		\v
-		AUTHOR\v
-		\fChris Piker <chris-piker@uiowa.edu> via Claude Opus 4.7",
+		\v",
 
 		// Args
 		"user|U",
@@ -1810,9 +3022,7 @@ private int cmdMerge(string[] pArgs){
 		\v
 		ENVIRONMENT\v
 		\f$DASTELEM - libpq cluster connection string. -U/-H/-p override.\v
-		\v
-		AUTHOR\v
-		\fChris Piker <chris-piker@uiowa.edu> via Claude Opus 4.7",
+		\v",
 
 		// Args
 		"user|U",
@@ -2024,6 +3234,7 @@ int main(string[] pArgs){
 	// the subcommand handler so getCmdOpts sees the expected argv shape.
 	string[] pSubArgs = pArgs[0..1] ~ pArgs[2..$];
 	switch(sCmd){
+		case "save":  return cmdSave(pSubArgs);
 		case "stage": return cmdStage(pSubArgs);
 		case "diff":  return cmdDiff(pSubArgs);
 		case "merge": return cmdMerge(pSubArgs);

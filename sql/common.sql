@@ -514,7 +514,8 @@ the check is in place so future verbs (e.g. cleanup) can extend it via
 ALTER TABLE.  cmdline holds the full argv (with any password redacted to
 ''***'') for postmortem.';
 
-grant select on merge_t to tlm_read;
+grant select on merge_t            to tlm_read;
+grant select on merge_t_run_id_seq to tlm_read;  -- bigserial under run_id
 
 
 create table merge_tbl_t (
