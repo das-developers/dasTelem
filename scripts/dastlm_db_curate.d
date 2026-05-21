@@ -36,80 +36,83 @@
  * available -- institutional IT may not allow it, or a downstream
  * database may want to build off a telemetry base while adding its
  * own tables (e.g. tracers_sci layers an "sci" schema on top of the
- * dasTelem "public" schema). In those cases the operationally cheap
- * path to sync new bulk telemetry is: pg_dump -Fd on the upstream,
- * ship the directory, restore + selective merge on the downstream.
- * This program is the downstream half of that workflow as a set of
- * curation subcommands.
+ * dasTelem "public" schema).  Where streaming replication is missing,
+ * dastlm_db_curate provides a save/stage/diff/merge cycle: 'save' on
+ * the upstream produces a portable backup directory, 'stage' on the
+ * downstream restores it into a temporary database, 'diff' previews
+ * the row counts, and 'merge' folds in-scope rows into the target.
  *
  * SUBCOMMANDS
  * -----------
+ *   save   SRC_DB                       Produce a pg_dump -Fd backup
+ *                                       of SRC_DB plus a sidecar
+ *                                       dastlm.json manifest.  Optional
+ *                                       -b/-e tt2k bounds restrict L0
+ *                                       bulk row data to a window;
+ *                                       metadata is always dumped in
+ *                                       full.  Subset saves drop per-
+ *                                       L0 PGCOPY-binary files in a
+ *                                       level0/ subdir.
  *   stage  BACKUP_DIR TEMP_DB           Create TEMP_DB and restore the
- *                                       pg_dump directory backup into it.
- *                                       Optional --source TAG records the
- *                                       upstream identity in TEMP_DB's
- *                                       stage_manifest_t for later forensics.
- *                                       Optional --target-hint TARG_DB
- *                                       records the intended merge target.
- *                                       No safety gates here -- stage is a
- *                                       general dasTelem-shaped restore.
+ *                                       backup into it.  Subset backups
+ *                                       get their L0 partial data
+ *                                       loaded after pg_restore via
+ *                                       psql \copy.  --restage drops
+ *                                       and recreates TEMP_DB if it
+ *                                       already exists and is
+ *                                       recognizable as a prior stage.
  *   diff   TEMP_DB TARG_DB              Compare TEMP_DB against TARG_DB:
- *                                       run safety gates and print per-table
- *                                       row-count deltas. Read-only.
- *   merge  TEMP_DB TARG_DB              Merge in-scope rows from TEMP_DB
- *                                       into TARG_DB. Re-runs safety gates;
- *                                       refuses on failure unless --force.
- *                                       Writes audit rows to merge_t and
+ *                                       run safety gates and print
+ *                                       per-table row-count deltas
+ *                                       with a lower-bound new-row
+ *                                       count.  Read-only.
+ *   merge  TEMP_DB TARG_DB              Merge in-scope rows from
+ *                                       TEMP_DB into TARG_DB.  Re-runs
+ *                                       safety gates; refuses on
+ *                                       failure unless --force.  Writes
+ *                                       audit rows to merge_t and
  *                                       merge_tbl_t in TARG_DB.
- *   scope                               Print the in-scope dasTelem table
- *                                       universe and exit.
+ *   scope                               Print the in-scope dasTelem
+ *                                       table universe and exit.
  *   help                                Print top-level help.
  *
- * The split into subcommands serves three purposes:
- *   1. pg_hba.conf often restricts which database names accept remote
- *      connections; operator-controlled TEMP_DB fits the allow list.
- *   2. Careful DBAs want to inspect a staged DB before merging; this
- *      makes that the default workflow.
- *   3. Future admin verbs (cleanup, verify, schema-diff) can join the
- *      same program without restructuring.
- *
- * stage is intentionally simple -- it does not need to know the target.
- * That makes stage useful as a standalone "stand up a fresh dasTelem-
- * shaped DB from a backup" primitive (for testing, inspection, or any
- * non-merge purpose). The trade-off is that bulk data is restored even
- * if a subsequent diff would have refused on a version/schema mismatch;
- * for the same-version contract this is rare, and 'diff' run immediately
- * after stage is the cheap way to verify.
- *
- * TEMP_DB and TARG_DB are positional dbname args (explicit beats
- * implicit). Cluster connection info (host, port, user, password)
- * comes from $DASTELEM with -U/-H/-p overrides. See CLUSTER CONNECTION
- * below.
+ * SRC_DB, TEMP_DB, and TARG_DB are positional dbname args (explicit
+ * beats implicit).  Cluster connection info (host, port, user,
+ * password) comes from $DASTELEM with -u/-U, -H, -p overrides.  See
+ * CLUSTER CONNECTION below.
  *
  * ASSUMPTIONS AND CONTRACT
  * ------------------------
- * Designed for one specific case: merging from another dasTelem
- * database of the SAME dasTelem schema version. If schemas differ,
- * that is a database-administrator problem to fix (typically by
- * upgrading the lagging side's dasTelem load); this program refuses
- * to merge and reports what diverged, but it does not auto-reconcile
- * and does not generate migration scripts.
+ * Designed for merging between dasTelem databases of the SAME schema
+ * version.  Schema mismatches are a database-administrator problem
+ * to fix (typically by upgrading the lagging side's dasTelem load);
+ * merge refuses and reports what diverged, but does not auto-
+ * reconcile or generate migration scripts.
+ *
+ * Role requirements differ per subcommand:
+ *   - 'save'                     Membership in tlm_read is sufficient.
+ *                                 SELECT on the in-scope universe of
+ *                                 public.* tables and dasTelem-managed
+ *                                 sequences.  No write privileges.
+ *   - 'stage', 'diff', 'merge'   tlm_curator (or equivalent): CREATEDB,
+ *                                 CREATE on public, INSERT/UPDATE on
+ *                                 the in-scope universe of public.*
+ *                                 tables on TARG_DB.  Defined in
+ *                                 deps/dastelem/sql/common.sql.  This
+ *                                 role is intentionally NOT a super-
+ *                                 user and NOT the owner of any
+ *                                 mission DB -- 'drop database TARG_DB'
+ *                                 from this role fails, which is a
+ *                                 small but real safety net.
  *
  * Other assumptions:
- *   - The curator role (from $DASTELEM / -U) has CREATEDB (for stage),
- *     CREATE on public (for auto-creating any in-scope tables missing
- *     from target during merge), and INSERT/UPDATE on the in-scope
- *     universe of public.* tables on TARG_DB.  tlm_curator (defined
- *     in deps/dastelem/sql/common.sql) is the standard fit.  Note this
- *     role is intentionally NOT a superuser and NOT the owner of any
- *     mission DB -- 'drop database TARG_DB' from this role fails, which
- *     is a small but real safety net.
  *   - No other process is concurrently writing to the in-scope tables
- *     on TARG_DB during a merge. Postgres row-level locks make a
+ *     on TARG_DB during a merge.  Postgres row-level locks make a
  *     concurrent writer technically safe but throughput-wasteful; we
  *     do not engineer for it.
  *   - The pg_restore backup was produced by pg_dump -Fd against a
- *     dasTelem-managed database. Other dump formats are out of scope.
+ *     dasTelem-managed database, or by 'save' here.  Other dump
+ *     formats are out of scope.
  *
  * POLICY: SOURCE WINS, NEVER DELETE
  * ---------------------------------
@@ -117,22 +120,28 @@
  * during a merge:
  *   - L0 bulk tables (matching 'l0%_t'): ON CONFLICT (tt2k) DO NOTHING.
  *     TT2000 is unique per spacecraft by construction; the same tt2k
- *     on both sides refers to the same packet. Source never overwrites
+ *     on both sides refers to the same packet.  Source never overwrites
  *     existing bulk rows.
- *   - Metadata tables (everything else in scope): ON CONFLICT (pk)
- *     DO UPDATE SET <every non-PK column from EXCLUDED>. Source wins.
- *     PKs are read from pg_constraint at runtime per table so we are
- *     not hardcoding them.
+ *   - Metadata tables: NOT YET IMPLEMENTED in v1.0.  merge prints a
+ *     "metadata merge not yet implemented" banner and skips the
+ *     in_both_static set.  Intended policy when it lands: ON CONFLICT
+ *     (pk) DO UPDATE SET <every non-PK column from EXCLUDED>, with
+ *     PKs read from pg_constraint at runtime.
  *
- * Target-only rows are never deleted from any table. A downstream
+ * Target-only rows are never deleted from any table.  A downstream
  * database that has added its own rows to dasTelem-managed metadata
- * tables (e.g. additional inst_t entries for project-specific hardware)
- * keeps those rows across every merge.
+ * tables (e.g. additional inst_t entries for project-specific
+ * hardware) keeps those rows across every merge.
  *
  * Tables in public that are not recognized as dasTelem-managed (e.g.
  * tracers_sci's leading-underscore _cal_* tables, or any non-dasTelem
- * project tables) are not touched. Same for everything in schemas
+ * project tables) are not touched.  Same for everything in schemas
  * other than public.
+ *
+ * Source-only in-scope tables (present in TEMP_DB but not TARG_DB)
+ * are NOT auto-created by merge in v1.0; they appear in the "would
+ * be created by merge" warning and are skipped.  Auto-creation via
+ * pg_dump --schema-only piping is a future followup.
  *
  * IN-SCOPE TABLE UNIVERSE
  * -----------------------
@@ -153,26 +162,53 @@
  * produced by level0.sql's l0table() naming function
  *   ('l0' || instrument || '_' || model || '_x' || hex(l0id) || '_t').
  *
- * Foreign-key ordering: the static groups are listed in TABLES_* below
- * in dependency-safe order; auto-creation of source-only tables during
- * merge walks the list in order so FK targets precede referencers.
+ * The TABLES_* groups in the constants section are listed in SQL-file
+ * load order (common -> hardware -> level0 -> level1 -> quicklook),
+ * which is also FK-dependency-safe should any future code need to
+ * walk the universe in dependency order.
  *
  * Excluded: level2.sql (tset_*) and monitor.sql (mon_*) are not yet
- * fully implemented in dasTelem and are out of scope. The merge_t /
- * merge_tbl_t tracking tables are also out of scope (populated by this
- * program, not synced by it).
+ * fully implemented in dasTelem and are out of scope.  The merge_t /
+ * merge_tbl_t tracking tables are also out of scope (populated by
+ * this program, not synced by it).
  *
- * Excluded by category: views, functions, triggers, sequences. These
+ * Excluded by category: views, functions, triggers, sequences.  These
  * are dasTelem CODE rather than DATA, kept in version control and
  * loaded from the SQL files via the standard psql -f path.
  *
- * STAGE_MANIFEST_T (lives in TEMP_DB only, written by stage)
- * ---------------------------------------------------------
+ * SAVE OUTPUT FORMAT
+ * ------------------
+ * A 'save' BACKUP_DIR is a strict superset of pg_dump -Fd output:
+ *
+ *   <BACKUP_DIR>/                  pg_dump -Fd directory (toc.dat
+ *                                  + per-table .dat.gz files)
+ *   <BACKUP_DIR>/dastlm.json       Sidecar manifest written by save
+ *                                  and consumed by stage.  Carries
+ *                                  status, save_scope, saved_at,
+ *                                  dastelem_schema, l0_high_water,
+ *                                  l0_tbl_high_water, anomalies, and
+ *                                  l0_partial[] entries when subset.
+ *   <BACKUP_DIR>/level0/<tbl>.pgcopy
+ *                                  PGCOPY-binary files written only
+ *                                  for subset (-b/-e) saves.  One
+ *                                  per L0 table with non-zero rows
+ *                                  in the window.  pg_restore ignores
+ *                                  them (not in toc.dat); stage loads
+ *                                  them after pg_restore via psql
+ *                                  \copy.
+ *
+ * Plain pg_restore on a save BACKUP_DIR works -- the extras are
+ * invisible to it.  Subset saves restored that way produce empty L0
+ * tables; only stage (or any future tool that reads dastlm.json)
+ * loads the partial data.
+ *
+ * STAGE_MANIFEST_T (in TEMP_DB only, written by stage)
+ * ----------------------------------------------------
  * stage creates a stage_manifest_t table inside TEMP_DB's public
- * schema and writes a single row recording what was staged. This is
+ * schema and writes a single row recording what was staged.  This is
  * NOT a dasTelem-end-state table -- it does not appear in common.sql
- * and lives only in temp databases. Defined by STAGE_MANIFEST_SQL in
- * this source file.
+ * and lives only in temp databases.  Defined by STAGE_MANIFEST_SQL
+ * in this source file.
  *
  * Columns:
  *   backup_dir   text not null       absolute path of the input dir
@@ -180,224 +216,112 @@
  *   target_hint  text                 optional --target-hint TARG_DB
  *   staged_at    timestamp            when stage finished (UTC)
  *
- * diff reads stage_manifest_t for forensic context (prints source_tag
- * and target_hint as part of its output header). merge reads it to
- * populate merge_t.src_db: if source_tag is set, that becomes src_db;
- * otherwise the fallback is 'pgrestore:' || backup_dir. merge also
- * compares its cmdline TARG_DB against target_hint and warns (but does
- * not refuse) if they disagree.
+ * diff reads stage_manifest_t for forensic context.  merge reads it
+ * to populate merge_t.src_db: if source_tag is set, that becomes
+ * src_db; otherwise the fallback is 'pgrestore:' || backup_dir.
+ *
+ * The table's presence is also used by stage --restage as the
+ * "this is a prior stage DB that's safe to drop and recreate"
+ * marker.  Real production databases never have this table, so the
+ * marker check refuses to drop them even if the operator passes
+ * the wrong TEMP_DB name.
  *
  * SAFETY GATES (run by diff and merge, not by stage)
  * --------------------------------------------------
  * Two checks run before any merge writes target rows:
  *
- * 1. VERSION CHECK -- primary contract enforcement. Both sides have a
- *    version_t row for item='dasTelem'. Mismatch -> exit 4 with a
- *    short diagnostic:
- *      ERROR: dasTelem version mismatch
- *        source:  0.6.1   (in TEMP_DB tlm_scratch)
- *        target:  0.6.0   (in TARG_DB tracers_sci)
- *      Upgrade the lagging side and re-stage. Use --force to merge
- *      anyway (not recommended).
+ * 1. VERSION CHECK -- primary contract enforcement.  Both sides have
+ *    a version_t row for item='dasTelem'.  Mismatch -> exit 4 unless
+ *    --force.
  *
- * 2. SCHEMA-EQUALITY CHECK -- belt-and-suspenders. Queries
+ * 2. SCHEMA-EQUALITY CHECK -- belt-and-suspenders.  Queries
  *    information_schema.columns on both sides for every in-scope
- *    table present in both. Any divergence in column names, types,
- *    or ordering is collected and reported. Non-empty diff fails the
- *    run with exit 4 unless --force.
+ *    table present in both.  Any divergence in column names, types,
+ *    or ordering is collected and reported.  Non-empty diff fails
+ *    the run with exit 4 unless --force.
  *
- * diff runs both gates, prints any report, then prints row-count
- * deltas for tables that still match -- it never refuses. merge
- * runs both gates and refuses on failure unless --force.
+ * diff runs both gates and reports them informationally; it never
+ * refuses.  merge runs both gates and refuses on failure unless
+ * --force.
  *
  * MISMATCH REPORT FORMAT
  * ----------------------
  * On stderr (and optionally --report-out PATH), per-table sections
  * laying out target-missing columns, source-missing columns, and
- * type/order differences. Each finding is paired with a "Consider:"
- * line suggesting a plausible ALTER TABLE or SQL reload. We propose
- * remediation; we do not claim to know the correct one. The DBA
- * decides whether to ALTER, reload, or revert dasTelem. Type changes
- * flag widening vs narrowing data-loss risk.
+ * type/length differences.  Operator-side remediation (ALTER TABLE,
+ * SQL reload, schema downgrade) is the DBA's call; merge does not
+ * attempt to repair schema drift.
  *
- * Example fragment:
- *   ds_var_t
- *     Target is missing columns present in source:
- *       use_cdf_id_format  varchar(32) not null
- *         Consider: ALTER TABLE ds_var_t ADD COLUMN use_cdf_id_format
- *                   varchar(32) NOT NULL DEFAULT '';
- *         Or reload deps/dastelem/sql/level1.sql via tagged migration.
- *     Type or ordering differences:
- *       enc:  source varchar(6), target varchar(8)
- *         Consider: ALTER TABLE ds_var_t ALTER COLUMN enc TYPE
- *                   varchar(8);
- *         (Widening only -- narrowing risks data loss.)
- *
- * BINARY COPY FORMAT NOTE
- * -----------------------
- * The byte stream produced by "COPY tbl TO STDOUT (FORMAT binary)" is
- * the standard PGCOPY binary wire format. It is exactly what dpq2's
- * putCopyData expects on the receiving "COPY tbl FROM STDIN (FORMAT
- * binary)" side. We splice the raw bytes through; we never decode
- * tuples. See telem_tis/source/tracers/telemdb.d:540-615 for a worked
- * example of synthesizing this format tuple-by-tuple. Binary requires
- * exact column-list and type agreement, which is why SAFETY GATE 2
- * exists.
+ * BINARY COPY FORMAT
+ * ------------------
+ * "COPY tbl TO STDOUT WITH (FORMAT binary)" produces the standard
+ * PGCOPY binary wire format, which is exactly what dpq2's
+ * putCopyData expects on the receiving "COPY tbl FROM STDIN WITH
+ * (FORMAT binary)" side.  We splice the raw bytes through; we never
+ * decode tuples.  Binary requires exact column-list and type
+ * agreement, which is why SAFETY GATE 2 exists.
  *
  * CLUSTER CONNECTION
  * ------------------
- * TEMP_DB and TARG_DB live on the same Postgres cluster (per the
- * pg_hba.conf rationale; cross-cluster sync is out of scope). Cluster
- * components come from:
+ * TEMP_DB, TARG_DB, and SRC_DB live on the same Postgres cluster
+ * (per the pg_hba.conf rationale; cross-cluster sync is out of
+ * scope).  Cluster components come from:
  *
  *   $DASTELEM env var          libpq connection string (host, port,
  *                              user, password, optional dbname).
- *   -U USER                    override user.
- *   -H HOST                    override host. Uppercase -- lowercase
+ *   -u/-U USER                 override user.  Both cases accepted.
+ *   -H HOST                    override host.  Uppercase -- lowercase
  *                              -h is help, deliberately differing
  *                              from psql.
  *   -p PORT                    override port.
  *
- * The dbname components of TEMP_DB and TARG_DB are always positional
- * args -- explicit beats implicit. If $DASTELEM carries a dbname it
- * is ignored for the purposes of TEMP_DB / TARG_DB resolution. The
- * password from $DASTELEM (if present) is passed via PGPASSWORD to
- * subprocesses.
+ * The dbname components of SRC_DB, TEMP_DB, and TARG_DB are always
+ * positional args -- explicit beats implicit.  If $DASTELEM carries
+ * a dbname it is ignored for those purposes.  The password from
+ * $DASTELEM (if present) is passed via PGPASSWORD to subprocesses.
  *
- * Password scrubbing: any password in $DASTELEM is stripped before
- * being written to merge_t.cmdline. The cmdline reconstructs the
- * invocation with any password replaced by '***'.
+ * EXECUTION OUTLINES
+ * ------------------
+ * Each subcommand's full flow is documented at the cmdSave / cmdStage
+ * / cmdDiff / cmdMerge implementations.  In brief:
  *
- * EXECUTION OUTLINE (stage)
- * -------------------------
- *   1. Parse args (BACKUP_DIR, TEMP_DB positionals; --source TAG and
- *      --target-hint TARG_DB optional).
- *   2. Resolve cluster from $DASTELEM and -U/-H/-p overrides.
- *   3. createdb TEMP_DB on the cluster.
- *   4. pg_restore -Fd -j N (full restore, both sections) into TEMP_DB.
- *      Errors from pg_restore on missing roles / btree_gist / ACL
- *      grants are the known-harmless set; logged at warn but do not
- *      abort.
- *   5. Connect to TEMP_DB and issue the CREATE TABLE + INSERT for
- *      stage_manifest_t: backup_dir = abspath(BACKUP_DIR),
- *      source_tag = --source value or NULL,
- *      target_hint = --target-hint value or NULL,
- *      staged_at = now() at time zone 'utc'.
- *   6. Print TEMP_DB name and a one-line "ready for diff/merge" hint.
- *      Exit 0.
+ *   save -- preflight role privileges (tables and dasTelem-managed
+ *           sequences), query source for L0 high-water marks and
+ *           anomalies, write a sibling stub manifest, run pg_dump -Fd
+ *           (with --exclude-table-data=l0*_t when bounded), spawn
+ *           parallel psql COPY-OUTs for the L0 window if subset,
+ *           pivot the sibling stub into the dir as dastlm.json,
+ *           overwrite with the status='completed' manifest on success.
  *
- * Cleanup: TEMP_DB is operator-controlled. stage never drops it. The
- * operator runs 'dropdb TEMP_DB' (or 'merge --drop-stage') when done.
+ *   stage -- preflight backup dir, drop+recreate TEMP_DB under
+ *            --restage if marker-recognizable, createdb, pg_restore
+ *            -Fd -j N (log to $TMPDIR/dastlm/<...>.stage.log), if
+ *            dastlm.json signals a subset save then drop the L0
+ *            PRIMARY KEYs, run parallel psql \copy of each
+ *            level0/*.pgcopy, then re-add PRIMARY KEYs.  Write
+ *            stage_manifest_t row.
  *
- * EXECUTION OUTLINE (diff)
- * ------------------------
- *   1. Parse args (TEMP_DB, TARG_DB positionals).
- *   2. Resolve cluster.
- *   3. Connect to TEMP_DB and read stage_manifest_t (if present) for
- *      forensic context to print at the top of the report.
- *   4. Run VERSION CHECK and SCHEMA-EQUALITY CHECK. Print mismatch
- *      report if any (and --report-out PATH). diff does not refuse;
- *      it always reports what it can.
- *   5. For each in-scope table that exists on both sides and matches
- *      schemas, SELECT count(*) on both sides plus an anti-join count
- *      to estimate how many source rows a merge would actually insert.
- *   6. Print a tabular report:
- *        table     src_rows   tgt_rows   delta    would_insert
- *        l0...     12345      11000      +1345    1345
- *        ...
- *   7. Exit 0.
+ *   diff -- read stage_manifest_t, run VERSION + SCHEMA gates, print
+ *           a per-table src_rows / cur_tgt_rows / min_new_rows table
+ *           to stdout.  Never refuses.  Read-only.
  *
- * diff is read-only on both DBs. No audit rows written.
- *
- * EXECUTION OUTLINE (merge)
- * -------------------------
- *   1. Parse args (TEMP_DB, TARG_DB positionals).
- *   2. Resolve cluster.
- *   3. Connect to TEMP_DB and read stage_manifest_t. If target_hint
- *      is set and disagrees with the cmdline TARG_DB, warn (but do
- *      not refuse). Compute src_db = source_tag if set, else
- *      'pgrestore:' || backup_dir.
- *   4. Connect to TARG_DB. CREATE TABLE IF NOT EXISTS merge_t,
- *      merge_tbl_t (so first-run is automatic on TARG_DBs loaded
- *      before these tables were defined).
- *   5. Run VERSION CHECK and SCHEMA-EQUALITY CHECK. Mismatch ->
- *      exit 4 unless --force.
- *   6. Resume check: SELECT the most-recent merge_t row with src_db
- *      matching the value computed in step 3. If it exists and
- *      status='started', reuse its run_id and treat its merge_tbl_t
- *      completed rows as already-done. Otherwise INSERT a fresh
- *      'started' merge_t row.
- *   7. Classify tables. For source-only in-scope tables: pg_dump
- *      --schema-only -t name from TEMP_DB, psql into TARG_DB, in FK
- *      order so referenced tables come first.
- *   8. For each in-scope table to merge (skipping ones already
- *      'completed' in the current run_id, per step 6), on a single
- *      TARG_DB connection, ONE TRANSACTION per table:
- *      BEGIN
- *      SET LOCAL synchronous_commit=off
- *      SET LOCAL maintenance_work_mem='2GB'
- *      INSERT a merge_tbl_t row with status='started' (FK to merge_t)
- *      CREATE TEMP TABLE stage (LIKE target_table INCLUDING DEFAULTS)
- *      Open psql subprocess on TEMP_DB:
- *        COPY public.tbl TO STDOUT WITH (FORMAT binary)
- *      Stream stdout into dpq2 putCopyData against:
- *        COPY pg_temp.stage FROM STDIN WITH (FORMAT binary)
- *      Class-specific INSERT ... SELECT FROM stage ON CONFLICT ...
- *      UPDATE merge_tbl_t row with counts + status='completed'
- *      COMMIT
- *   9. UPDATE merge_t: completed_at, status='completed' if all
- *      tables completed, 'failed' if any did.
- *  10. Print run summary from merge_tbl_t.
- *  11. If --drop-stage: dropdb TEMP_DB.
- *
- * Per-table failure: the data txn rolls back (rolling back the
- * 'started' merge_tbl_t row with it); the loop then INSERTs a fresh
- * 'failed' merge_tbl_t row with error_msg in a separate short
- * transaction so the failure is recorded in the audit history, and
- * continues with the next table.
- *
- * Resume after crash: re-run 'merge TEMP_DB TARG_DB' against the same
- * TEMP_DB. Step 6 reuses the prior run_id and step 8 skips tables
- * already 'completed'. No flag required; merge is restart-safe by
- * design.
+ *   merge -- ensure merge_t / merge_tbl_t exist on TARG_DB, run gates
+ *            (refuse on failure absent --force), beginRun (creates a
+ *            fresh 'started' merge_t row -- resume support is a
+ *            documented future feature, not yet wired), for each L0
+ *            bulk table run a single-transaction COPY-pipe through a
+ *            TEMP TABLE stage and INSERT ... ON CONFLICT (tt2k) DO
+ *            NOTHING.  Write per-table merge_tbl_t row with counts.
+ *            Finish merge_t.  Print summary table to stdout.
  *
  * EXIT CODES
  * ----------
  *   0   success
- *   3   merge ran but at least one in-scope table failed; merge_t
- *       status='failed'; per-table status in merge_tbl_t
+ *   3   ran but at least one in-scope table failed; check merge_t /
+ *       merge_tbl_t for per-table status
  *   4   safety gate refused (version or schema mismatch); use --force
  *       to override
  *  13   bad command-line arguments
- *
- * FUNCTION STUBS (filled in over subsequent revisions)
- * ----------------------------------------------------
- *   resolveCluster(u, h, p)            parse $DASTELEM + -U/-H/-p
- *   ensureMergeTables(target)          CREATE TABLE IF NOT EXISTS
- *   createTempDb(cluster, name)        createdb against cluster
- *   restoreFull(cluster, temp,         pg_restore (full) into TEMP_DB
- *               srcPath, nJobs)
- *   writeStageManifest(temp, dir,      INSERT into stage_manifest_t
- *                      sourceTag, hint)
- *   readStageManifest(temp)            SELECT from stage_manifest_t
- *   openConn(cluster, dbname)          dpq2 Connection
- *   checkVersions(temp, target)        gate 1; version_t comparison
- *   classifyTables(temp, target)       returns ClassifiedTables
- *   compareSchemas(temp, target,       gate 2; info_schema column diff
- *                  tables)
- *   reportMismatches(diffs, reportOut) pretty-print stderr + opt. file
- *   beginOrResumeRun(target, srcDb,    INSERT 'started' merge_t or
- *                    cmdline)          reuse existing one
- *   createMissingTables(cluster, temp, pg_dump --schema-only + psql
- *                       target, names)  for each source-only table
- *   mergeBulkTable(temp, target,       COPY-pipe + staging merge for
- *                  runId, table)        one l0_*_t table
- *   mergeMetaTable(temp, target,       same, but ON CONFLICT DO UPDATE
- *                  runId, table)
- *   countDeltas(temp, target, tables)  diff subcommand row-count report
- *   finishRun(target, runId, status)   UPDATE merge_t completed_at,...
- *   reportSummary(target, runId)       post-merge console report
- *   dropTempDb(cluster, temp)          merge --drop-stage helper
  * ************************************************************************* */
 
 import core.stdc.stdlib:      exit;
@@ -445,11 +369,11 @@ private int defaultJobs(){
 // stabilizes after first real-world iteration.
 private enum string SAVE_FMT_VERSION = "0.1";
 
-// Static in-scope tables, grouped by source SQL file. Order within a
-// group MATTERS for the auto-create path: FK targets must be created
-// before tables that reference them. The grouped order below mirrors
-// the SQL file load order (common -> hardware -> level0 -> level1 ->
-// quicklook), which is the safe direction for FK deps.
+// Static in-scope tables, grouped by source SQL file.  The grouped
+// order mirrors SQL file load order (common -> hardware -> level0 ->
+// level1 -> quicklook), which is also FK-dependency-safe if any
+// future code needs to walk the universe in dependency order (e.g.
+// the as-yet-unimplemented auto-create-source-only-tables path).
 
 private enum string[] TABLES_COMMON = [
 	"tt2k_seg_t",
@@ -2894,6 +2818,16 @@ private Pid spawnPsqlCopyIn(ClusterInfo cluster, string sDbName,
 	return spawnProcess(aCmd, env);
 }
 
+// Captured PRIMARY KEY info for an L0 table we're about to bulk-load.
+// We drop the constraint before the \copy loop, restore it after.
+// pg_get_constraintdef returns the full SQL fragment ("PRIMARY KEY
+// (tt2k)") so re-adding is one ALTER TABLE without us hand-building it.
+private struct L0PkInfo {
+	string sTable;
+	string sName;
+	string sDef;
+}
+
 // After pg_restore finishes, look for dastlm.json in BACKUP_DIR.  If
 // absent, treat the backup as a plain pg_dump -Fd directory (preserving
 // the original stage behavior).  If present:
@@ -2902,6 +2836,16 @@ private Pid spawnPsqlCopyIn(ClusterInfo cluster, string sDbName,
 //   - if save_scope == 'subset', iterate l0_partial[] and COPY-FROM
 //     each level0/<table>.pgcopy file into the matching public.<table>
 //     on TEMP_DB
+//
+// IMPORTANT performance shape: pg_restore emits L0 tables with their
+// PRIMARY KEY already built (since save's --exclude-table-data only
+// skipped the data section, not the post-data CREATE INDEX/ADD PK
+// entries).  COPY-FROM into an already-indexed table maintains the
+// B-tree per row, which is much slower than the post-data batch index
+// build pg_restore does for plain full saves.  We mirror pg_restore's
+// trick: drop the L0 PK constraints before the \copy loop and re-add
+// them after.  Re-add is a single sorted batch build per table, ~5-10x
+// faster than per-row maintenance on real-sized telemetry tables.
 //
 // Parallelism uses the same nJobs knob as pg_restore -- batched psql
 // subprocesses, up to N concurrent, wait for whole batch before next.
@@ -2966,6 +2910,48 @@ private void loadDastlmExtras(ClusterInfo cluster, string sTempDb,
 	infof("loading %d L0 partial file(s) into %s (%d parallel)",
 	      aPartial.length, sTempDb, nJobs);
 
+	// Discover & drop L0 PRIMARY KEY constraints for every table about
+	// to be loaded with non-zero rows.  See function-header comment for
+	// the "why" -- this matches pg_restore's deferred-index trick so
+	// COPY-FROM runs against bare unindexed tables.
+	Connection ddl = openConn(cluster, sTempDb);
+	scope(exit) destroy(ddl);
+	ddl.exec("SET maintenance_work_mem = '2GB'");
+
+	L0PkInfo[] aPks;
+	foreach(entry; aPartial){
+		string sTable = entry["table"].str;
+		long nRows = 0;
+		if("rows" in entry.object) nRows = entry["rows"].integer;
+		if(nRows == 0) continue;
+
+		string sQualified = "public." ~ ddl.escapeIdentifier(sTable);
+		auto res = ddl.exec(format(
+			"SELECT conname, pg_get_constraintdef(oid) "~
+			"FROM pg_constraint "~
+			"WHERE conrelid = %s::regclass AND contype = 'p'",
+			ddl.escapeLiteral(sQualified)
+		));
+		if(res.length == 0){
+			warnf("  %s: no PRIMARY KEY found, loading with existing indexes",
+			      sTable);
+			continue;
+		}
+		aPks ~= L0PkInfo(sTable, res[0][0].as!string, res[0][1].as!string);
+	}
+
+	if(aPks.length > 0){
+		infof("dropping %d PRIMARY KEY constraint(s) for fast bulk load",
+		      aPks.length);
+		foreach(pk; aPks){
+			ddl.exec(format(
+				"ALTER TABLE public.%s DROP CONSTRAINT %s",
+				ddl.escapeIdentifier(pk.sTable),
+				ddl.escapeIdentifier(pk.sName)
+			));
+		}
+	}
+
 	// Batched parallel psql COPY-FROMs.  Skips zero-row entries (a
 	// .pgcopy file with header+trailer but no tuples is valid; loading
 	// it is just no-op work).
@@ -3014,6 +3000,26 @@ private void loadDastlmExtras(ClusterInfo cluster, string sTempDb,
 		}
 
 		nIdx = nEnd;
+	}
+
+	// Re-add the PRIMARY KEY constraints we dropped.  Serial via the
+	// single DDL connection -- Postgres internally parallelizes each
+	// index build (up to max_parallel_maintenance_workers, default 2)
+	// and maintenance_work_mem is already set to 2GB.  Per-table
+	// timing surfaced so the operator sees progress on big tables.
+	if(aPks.length > 0){
+		infof("rebuilding %d PRIMARY KEY constraint(s)", aPks.length);
+		foreach(pk; aPks){
+			auto tStart = MonoTime.currTime;
+			ddl.exec(format(
+				"ALTER TABLE public.%s ADD CONSTRAINT %s %s",
+				ddl.escapeIdentifier(pk.sTable),
+				ddl.escapeIdentifier(pk.sName),
+				pk.sDef
+			));
+			auto nElapsed = (MonoTime.currTime - tStart).total!"seconds";
+			infof("  %-22s PK rebuilt in %d sec", pk.sTable, nElapsed);
+		}
 	}
 
 	infof("L0 partial load complete");
@@ -3762,197 +3768,3 @@ int main(string[] pArgs){
 	}
 }
 
-/* ************************************************************************* */
-/* Function stubs -- block-comment specifications, to be implemented in     */
-/* subsequent revisions and replaced by real D code as each lands.          */
-
-/* void ensureMergeTables(Connection target)
- *
- * Issues CREATE TABLE IF NOT EXISTS for public.merge_t and
- * public.merge_tbl_t in TARG_DB using the same column definitions as
- * deps/dastelem/sql/common.sql. Called unconditionally at the start
- * of merge after the TARG_DB connection is open. Idempotent. Throws
- * on connection or permission error.
- */
-
-/* void createTempDb(ClusterInfo cluster, string sTempDb)
- *
- * Runs createdb against the cluster to create sTempDb. Caller is
- * responsible for cleanup (operator-controlled; stage never drops).
- * Throws on createdb failure (already exists, permissions, etc.) with
- * the underlying error surfaced.
- */
-
-/* void restoreFull(ClusterInfo cluster, string sTempDb,
- *                  string sSrcPath, int nJobs)
- *
- * Runs pg_restore -Fd -j N -d sTempDb sSrcPath (full restore --
- * schema and data, both sections in one pass). Errors from pg_restore
- * on missing roles / btree_gist / ACL grants are the known-harmless
- * set documented in docs/tracers_sci_db_update.md; logged at warn but
- * do not abort.
- */
-
-/* void writeStageManifest(Connection temp, string sBackupDir,
- *                         string sSourceTag, string sTargetHint)
- *
- * Issues the STAGE_MANIFEST_SQL CREATE TABLE in TEMP_DB and INSERTs a
- * single row with backup_dir = abspath(sBackupDir), source_tag = (NULL
- * if empty), target_hint = (NULL if empty), staged_at default to now()
- * UTC. Called at the end of stage.
- */
-
-/* StageManifest readStageManifest(Connection temp)
- *
- * SELECTs the single stage_manifest_t row from TEMP_DB. Returns a
- * StageManifest struct (backup_dir, source_tag, target_hint, staged_at).
- * Throws if the table is missing (TEMP_DB was not produced by this
- * program's stage subcommand). Used by diff for context and by merge
- * to populate merge_t.src_db.
- */
-
-/* Connection openConn(ClusterInfo cluster, string sDbname)
- *
- * Constructs a libpq connection string from cluster + dbname and
- * returns a new dpq2 Connection. Caller is responsible for
- * 'scope(exit) destroy(conn)'. Password from cluster.password is
- * spliced in without ever being written to a log line.
- */
-
-/* VersionCheckResult checkVersions(Connection temp, Connection target)
- *
- * SAFETY GATE 1. SELECTs the version_t row for item='dasTelem' on both
- * sides. Returns a struct with both versions and a bool agree=. Caller
- * formats the diagnostic and decides whether to abort based on the
- * result and --force. Read-only; never modifies either side.
- */
-
-/* ClassifiedTables classifyTables(Connection temp, Connection target)
- *
- * Returns a struct partitioning public-schema tables into:
- *   - in_both_static[]  metadata tables present in both
- *   - in_both_bulk[]    l0_*_t tables present in both
- *   - source_only[]     in-scope, present in temp but not target
- *   - target_only[]     in-scope, present in target but not temp
- *   - out_of_scope[]    present in one or both but not dasTelem-managed
- * Queried via information_schema.tables on both sides. Out-of-scope
- * tables get logged at debug for postmortem visibility.
- */
-
-/* SchemaDiff[] compareSchemas(Connection temp, Connection target,
- *                             string[] tables)
- *
- * SAFETY GATE 2. For each named table pulls (column_name, data_type,
- * character_maximum_length, ordinal_position) from
- * information_schema.columns on both sides and emits a SchemaDiff for
- * any divergence. Empty return = all good, OK to proceed. Each
- * SchemaDiff carries enough structure for reportMismatches to
- * categorize as "target-missing", "source-missing", or "type-or-order".
- */
-
-/* void reportMismatches(SchemaDiff[] diffs, string sReportOut)
- *
- * Pretty-prints to stderr in the format documented in the MISMATCH
- * REPORT FORMAT block above. If sReportOut is non-empty, also writes
- * the same content to that path. Caller is responsible for sequencing
- * (this function does not exit; it just emits the report). The
- * "Consider:" lines are synthesized per-finding by small helpers
- * inside this routine.
- */
-
-/* long beginOrResumeRun(Connection target, string sSrcDb,
- *                       string sCmdline)
- *
- * Looks for the most-recent merge_t row with src_db matching sSrcDb.
- * If one exists with status='started', returns its run_id (resume
- * path). Otherwise INSERTs a fresh merge_t row with status='started',
- * mode='merge', src_db=sSrcDb, cmdline=sCmdline (with any password
- * redacted to '***'), and returns the new run_id. Wraps the INSERT in
- * its own short transaction so the row is visible to operators
- * watching from a separate psql session.
- */
-
-/* void createMissingTables(ClusterInfo cluster, string sTempDb,
- *                          Connection target, string[] sources)
- *
- * For each source-only in-scope table, pg_dump --schema-only -t name
- * from sTempDb and pipes the output through psql against target.
- * Uses psql -1 so a parse error on any one table aborts the lot.
- * Iteration order is the static FK-safe order from allStaticTables().
- */
-
-/* MergeResult mergeBulkTable(Connection temp, Connection target,
- *                            ClusterInfo cluster, string sTempDb,
- *                            long runId, string sTable)
- *
- * Per-l0_*_t table merge, single transaction containing both the data
- * COPY and the merge_tbl_t bookkeeping:
- *   BEGIN
- *   SET LOCAL synchronous_commit = off
- *   SET LOCAL maintenance_work_mem = '2GB'
- *   INSERT INTO merge_tbl_t (run_id, target_table, started_at, status)
- *     VALUES (runId, sTable, now(), 'started')
- *   CREATE TEMP TABLE stage (LIKE sTable INCLUDING DEFAULTS)
- *   spawn psql -h <cluster> -d sTempDb -c
- *     "COPY public.sTable TO STDOUT WITH (FORMAT binary)"
- *   target.exec("COPY pg_temp.stage FROM STDIN WITH (FORMAT binary)")
- *   pipe: read source stdout in 64K chunks, target.putCopyData(chunk)
- *   target.putCopyEnd()
- *   INSERT INTO public.sTable SELECT * FROM stage
- *     ON CONFLICT (tt2k) DO NOTHING
- *   capture rowcount via GET DIAGNOSTICS
- *   UPDATE merge_tbl_t SET rows_inserted=..., rows_skipped=...,
- *     completed_at=now(), status='completed'
- *     WHERE run_id = runId AND target_table = sTable
- *   COMMIT
- * Returns counts for the run-level summary. On failure the data txn
- * rolls back (along with the 'started' merge_tbl_t row); caller then
- * INSERTs a fresh 'failed' merge_tbl_t row in a separate short
- * transaction so the failure stays in the audit history, and
- * continues with the next table.
- */
-
-/* MergeResult mergeMetaTable(Connection temp, Connection target,
- *                            ClusterInfo cluster, string sTempDb,
- *                            long runId, string sTable)
- *
- * Same shape as mergeBulkTable but with two differences:
- *   - the ON CONFLICT clause is DO UPDATE SET (every non-PK column
- *     gets EXCLUDED.col) -- requires reading the PK definition from
- *     pg_constraint at runtime to build the SET list
- *   - rows_updated is captured separately from rows_inserted (Postgres
- *     returns the combined count from INSERT ... ON CONFLICT DO UPDATE,
- *     so we get rows_updated by a pre-SELECT count of overlap)
- */
-
-/* void countDeltas(Connection temp, Connection target, string[] tables)
- *
- * For each in-scope table on both sides with matching schemas, SELECT
- * count(*) on both sides plus an anti-join estimate of source rows a
- * merge would insert. Prints a tabular report to stdout. Used by the
- * diff subcommand. Does not write to either DB.
- */
-
-/* void finishRun(Connection target, long runId, string sStatus,
- *                string sErrorMsg = null)
- *
- * UPDATE merge_t SET completed_at = now() at time zone 'utc',
- *                    status = sStatus, error_msg = sErrorMsg
- * WHERE run_id = runId.
- */
-
-/* void reportSummary(Connection target, long runId)
- *
- * Console summary at the end of a merge run. Pulls all merge_tbl_t
- * rows for runId, sorts by target_table, prints columns: table,
- * src_rows, inserted, updated, skipped, status. Reads from the DB
- * rather than carrying counts in memory so the report is authoritative
- * even after a crash + resume.
- */
-
-/* void dropTempDb(ClusterInfo cluster, string sTempDb)
- *
- * dropdb sTempDb against the cluster. Called by merge if --drop-stage
- * was set and the run completed successfully. Logs the drop at info
- * level so the operator sees the cleanup happened.
- */
