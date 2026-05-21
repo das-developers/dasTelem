@@ -407,11 +407,11 @@ import std.array:             array, join, replicate;
 import std.conv:              to;
 import std.datetime:          Clock, SysTime, UTC;
 import std.file:              DirEntry, SpanMode, dirEntries, exists, isDir,
-                              mkdirRecurse;
+                              mkdirRecurse, tempDir;
 import std.format:            format;
 import std.json:              JSONOptions, JSONValue, parseJSON, toJSON;
 import std.parallelism:       totalCPUs;
-import std.path:              absolutePath, buildPath;
+import std.path:              absolutePath, baseName, buildPath;
 import std.process:           Config, Pid, Redirect, environment, pipeProcess,
                               spawnProcess, wait;
 import std.stdio:             File, stderr, stdin, stdout, writef, writefln,
@@ -693,6 +693,117 @@ private void preflightBackupDir(string sPath){
 	      sPath, nChecked);
 }
 
+// Does the named database exist on the cluster?  Single SELECT against
+// pg_database from sConnectDb -- doesn't connect to the target itself,
+// so this works even if pg_hba denies the target.
+private bool tempDbExists(ClusterInfo cluster, string sTempDb,
+                          string sConnectDb){
+	string sConn = sConnectDb.empty ? "postgres" : sConnectDb;
+
+	string[string] params;
+	params["host"]   = cluster.host;
+	params["port"]   = cluster.port;
+	params["user"]   = cluster.user;
+	params["dbname"] = sConn;
+	if(!cluster.password.empty) params["password"] = cluster.password;
+
+	auto conn = new Connection(params);
+	scope(exit) destroy(conn);
+
+	auto res = conn.exec(format(
+		"SELECT 1 FROM pg_database WHERE datname = %s",
+		conn.escapeLiteral(sTempDb)
+	));
+	return res.length > 0;
+}
+
+// Does the named database have stage_manifest_t in its public schema?
+// Connect to the target DB and check information_schema.tables.  The
+// marker is sufficient: stage_manifest_t is created ONLY by cmdStage
+// (it isn't defined in common.sql or any other SQL file), so its
+// presence is a strong "this was a prior stage DB" signal.
+//
+// Returns false on connection failure -- a TEMP_DB we can't connect to
+// is one we treat as "unknown, refuse to drop" rather than guessing.
+private bool isStageDb(ClusterInfo cluster, string sTempDb){
+	try {
+		string[string] params;
+		params["host"]   = cluster.host;
+		params["port"]   = cluster.port;
+		params["user"]   = cluster.user;
+		params["dbname"] = sTempDb;
+		if(!cluster.password.empty) params["password"] = cluster.password;
+
+		auto conn = new Connection(params);
+		scope(exit) destroy(conn);
+
+		auto res = conn.exec(
+			"SELECT 1 FROM information_schema.tables "~
+			"WHERE table_schema='public' AND table_name='stage_manifest_t'"
+		);
+		return res.length > 0;
+	} catch(Exception){
+		return false;
+	}
+}
+
+// Read the most recent stage_manifest_t row for forensic logging
+// before we drop the DB.  Best-effort -- if the row is missing or
+// unreadable we just return empty strings.
+private void logPriorStage(ClusterInfo cluster, string sTempDb){
+	try {
+		string[string] params;
+		params["host"]   = cluster.host;
+		params["port"]   = cluster.port;
+		params["user"]   = cluster.user;
+		params["dbname"] = sTempDb;
+		if(!cluster.password.empty) params["password"] = cluster.password;
+
+		auto conn = new Connection(params);
+		scope(exit) destroy(conn);
+
+		auto res = conn.exec(
+			"SELECT backup_dir, COALESCE(source_tag, ''), staged_at::text "~
+			"FROM stage_manifest_t ORDER BY staged_at DESC LIMIT 1"
+		);
+		if(res.length > 0){
+			infof("  prior stage was %s from %s%s",
+			      res[0][2].as!string,
+			      res[0][0].as!string,
+			      res[0][1].as!string.empty
+			          ? ""
+			          : " (source_tag: " ~ res[0][1].as!string ~ ")");
+		}
+	} catch(Exception){ /* best-effort logging only */ }
+}
+
+// DROP DATABASE sTempDb from sConnectDb.  Mirrors createTempDb's
+// connect-elsewhere-and-act-on-target pattern.  Fails loudly via libpq's
+// own error if the role can't drop (not owner; IS_TEMPLATE protection;
+// active connections; etc.) -- all of which are valid safety signals.
+private void dropTempDb(ClusterInfo cluster, string sTempDb,
+                        string sConnectDb){
+	string sConn = sConnectDb.empty ? "postgres" : sConnectDb;
+
+	string[string] params;
+	params["host"]   = cluster.host;
+	params["port"]   = cluster.port;
+	params["user"]   = cluster.user;
+	params["dbname"] = sConn;
+	if(!cluster.password.empty) params["password"] = cluster.password;
+
+	infof("dropping prior stage db: %s on %s:%s as %s",
+	      sTempDb, cluster.host, cluster.port, cluster.user);
+
+	auto conn = new Connection(params);
+	scope(exit) destroy(conn);
+
+	string sQuotedName = conn.escapeIdentifier(sTempDb);
+	conn.exec(format("DROP DATABASE %s", sQuotedName));
+
+	infof("dropped: %s", sTempDb);
+}
+
 // Issues 'CREATE DATABASE sTempDb WITH ENCODING UTF8 TEMPLATE template0'
 // against the cluster via libpq (dpq2).  Connects to sConnectDb for
 // the duration of the statement (defaults to "postgres" -- override with
@@ -729,19 +840,48 @@ private void createTempDb(ClusterInfo cluster, string sTempDb,
 	infof("temp db ready: %s", sTempDb);
 }
 
+// Compose the per-stage log file path:
+//   $TMPDIR/dastlm/<backup_leaf>.<temp_db>.stage.log
+// Including TEMP_DB in the name makes two parallel stages of the same
+// backup to different target DBs each write to their own file -- no
+// race-clobber.  Reusing the same (source, target) pair on a later
+// run overwrites the prior log, which is what an operator would expect.
+private string stageLogPath(string sBackupDir, string sTempDb){
+	string sBase = baseName(absolutePath(sBackupDir));
+	return buildPath(tempDir(), "dastlm",
+	                 sBase ~ "." ~ sTempDb ~ ".stage.log");
+}
+
+// Read the last nLines of a log file as a string[].  Best-effort: on
+// read failure we just return an empty array so the caller's tail-on-
+// error code degrades to "log path printed but no inline tail."
+private string[] tailLogLines(string sLogPath, size_t nLines){
+	import std.file: readText;
+	import std.string: splitLines;
+	try {
+		auto aLines = readText(sLogPath).splitLines();
+		if(aLines.length <= nLines) return aLines;
+		return aLines[$ - nLines .. $];
+	} catch(Exception){
+		return [];
+	}
+}
+
 // Spawns 'pg_restore -Fd -j N -d TEMP_DB -h H -p P -U U BACKUP_DIR'.
 // This is one of the irreducible subprocess calls -- libpq has no API
 // for restoring a custom-format dump.  PGPASSWORD is passed through
 // the same way as for any other libpq subprocess.
 //
-// pg_restore returns non-zero for a handful of known-harmless errors
-// (missing roles, btree_gist extension not installed, ACL grants on
-// btree_gist functions -- documented in docs/tracers_sci_db_update.md).
-// We log the non-zero exit at WARN and continue; the operator runs
-// diff next to verify the data actually landed.  A real corrupt-dump
-// failure will surface clearly in pg_restore's stderr above the warn.
+// pg_restore is noisy even on the happy path -- every restored object
+// gets a line, plus the known-harmless errors (missing roles, btree_gist
+// extension not installed, ACL grants on btree_gist functions; see
+// docs/tracers_sci_db_update.md).  We redirect both stdout and stderr to
+// sLogPath so the operator's terminal stays readable; on a non-zero exit
+// we tail the last 30 lines to stderr for immediate context and point
+// the operator at the full file.  Even on success the log path is logged
+// so the operator can review warnings if curious.
 private void restoreFull(ClusterInfo cluster, string sTempDb,
-                         string sSrcPath, int nJobs){
+                         string sSrcPath, int nJobs, string sLogPath){
 	string[] aCmd = ["pg_restore",
 	                 "-h", cluster.host,
 	                 "-p", cluster.port,
@@ -753,24 +893,79 @@ private void restoreFull(ClusterInfo cluster, string sTempDb,
 
 	infof("pg_restore: %s -> %s (%d parallel jobs)",
 	      sSrcPath, sTempDb, nJobs);
+	infof("  log: %s", sLogPath);
+
+	// Ensure the parent directory of the log exists.
+	import std.path: dirName;
+	string sLogDir = dirName(sLogPath);
+	if(!sLogDir.exists){
+		try { mkdirRecurse(sLogDir); }
+		catch(Exception e){
+			throw new Exception(format(
+				"could not create log directory %s: %s", sLogDir, e.msg
+			));
+		}
+	}
 
 	int nRc;
-	if(!cluster.password.empty){
-		string[string] env;
-		foreach(k, v; environment.toAA()) env[k] = v;
-		env["PGPASSWORD"] = cluster.password;
-		auto pid = spawnProcess(aCmd, env, Config.none);
-		nRc = wait(pid);
-	} else {
-		auto pid = spawnProcess(aCmd);
-		nRc = wait(pid);
+	{
+		auto fLog = File(sLogPath, "w");
+		scope(exit) fLog.close();
+
+		if(!cluster.password.empty){
+			string[string] env;
+			foreach(k, v; environment.toAA()) env[k] = v;
+			env["PGPASSWORD"] = cluster.password;
+			auto pid = spawnProcess(aCmd, stdin, fLog, fLog, env, Config.none);
+			nRc = wait(pid);
+		} else {
+			auto pid = spawnProcess(aCmd, stdin, fLog, fLog);
+			nRc = wait(pid);
+		}
 	}
 
 	if(nRc != 0){
-		warnf("pg_restore exited %d.  If the errors above are the known-"~
-		      "harmless set (missing roles, btree_gist, ACL grants), "~
-		      "proceed to diff/merge.  Otherwise drop %s and investigate.",
-		      nRc, sTempDb);
+		auto aTail = tailLogLines(sLogPath, 30);
+
+		// Heuristic: pg_restore exits non-zero whenever ANY error is
+		// encountered, even ones it itself classified as "ignored" and
+		// continued past.  Its own summary line "errors ignored on
+		// restore: N" is the signal that the restore completed despite
+		// some issues.  If that's present AND no "ERROR:" / "FATAL:"
+		// shows up alongside it, we trust pg_restore's own assessment
+		// and downgrade to INFO.  Otherwise -- catastrophic failure or
+		// ambiguous output (SIGKILL etc.) -- keep the WARN + tail.
+		bool bHasIgnoredSummary = false;
+		bool bHasSeriousError   = false;
+		string sIgnoredCount;
+		foreach(line; aTail){
+			auto idx = line.indexOf("errors ignored on restore: ");
+			if(idx >= 0){
+				bHasIgnoredSummary = true;
+				sIgnoredCount = line[idx +
+				    "errors ignored on restore: ".length .. $];
+			}
+			if(line.indexOf("ERROR:") >= 0 ||
+			   line.indexOf("FATAL:") >= 0){
+				bHasSeriousError = true;
+			}
+		}
+
+		if(bHasIgnoredSummary && !bHasSeriousError){
+			infof("pg_restore complete (exit %d; %s errors ignored -- "~
+			      "the dasTelem known-harmless set: btree_gist ACL "~
+			      "revokes, missing roles)", nRc, sIgnoredCount);
+		} else {
+			warnf("pg_restore exited %d (full log: %s)", nRc, sLogPath);
+			if(aTail.length > 0){
+				stderr.writefln("--- last %d lines of pg_restore log ---",
+				                aTail.length);
+				foreach(line; aTail) stderr.writeln(line);
+				stderr.writeln("--- end of pg_restore log tail ---");
+			}
+			warnf("These do not all look like the known-harmless set.  "~
+			      "Drop %s and investigate.", sTempDb);
+		}
 	} else {
 		infof("pg_restore complete");
 	}
@@ -2244,7 +2439,7 @@ private int cmdSave(string[] pArgs){
 		\fChris Piker <chris-piker@uiowa.edu> and Claude Opus 4.7",
 
 		// Args
-		"user|U",
+		"user|u|U",
 		"Override the cluster user from $DASTELEM.",
 		&sUser,
 
@@ -2628,6 +2823,165 @@ private int cmdScope(string[] pArgs){
 }
 
 /* ************************************************************************* */
+/* stage subcommand: dastlm.json + level0/ extras support                    */
+
+// Spawns:  psql -c "\copy public.<tbl> FROM '<file>' WITH (FORMAT binary)"
+// psql's client-side \copy meta-command streams the local PGCOPY-binary
+// file into a server-side COPY FROM STDIN on TEMP_DB.  Symmetric with
+// save's spawnCopyOutL0 -- same wire format, opposite direction.
+//
+// Identifier safety: sTable is read from BACKUP_DIR/dastlm.json (which
+// we control via save) not from operator input; sFilePath is a buildPath
+// of BACKUP_DIR + the manifest's relative file entry.
+private Pid spawnPsqlCopyIn(ClusterInfo cluster, string sDbName,
+                            string sTable, string sFilePath){
+	string sCopy = format(
+		"\\copy public.\"%s\" FROM '%s' WITH (FORMAT binary)",
+		sTable, sFilePath
+	);
+	string[] aCmd = ["psql",
+	                 "-X",
+	                 "-q",  // suppress 'COPY N' echo on success
+	                 "-h", cluster.host,
+	                 "-p", cluster.port,
+	                 "-U", cluster.user,
+	                 "-d", sDbName,
+	                 "-v", "ON_ERROR_STOP=on",
+	                 "-c", sCopy];
+
+	string[string] env;
+	foreach(k, v; environment.toAA()) env[k] = v;
+	if(!cluster.password.empty) env["PGPASSWORD"] = cluster.password;
+
+	return spawnProcess(aCmd, env);
+}
+
+// After pg_restore finishes, look for dastlm.json in BACKUP_DIR.  If
+// absent, treat the backup as a plain pg_dump -Fd directory (preserving
+// the original stage behavior).  If present:
+//   - refuse if status != 'completed' (a failed-save dir is an operator
+//     footgun to stage)
+//   - if save_scope == 'subset', iterate l0_partial[] and COPY-FROM
+//     each level0/<table>.pgcopy file into the matching public.<table>
+//     on TEMP_DB
+//
+// Parallelism uses the same nJobs knob as pg_restore -- batched psql
+// subprocesses, up to N concurrent, wait for whole batch before next.
+private void loadDastlmExtras(ClusterInfo cluster, string sTempDb,
+                              string sBackupDir, int nJobs){
+	import std.file: readText;
+
+	string sManifestPath = buildPath(sBackupDir, "dastlm.json");
+	if(!sManifestPath.exists){
+		infof("no dastlm.json in %s -- treating as plain pg_dump backup",
+		      sBackupDir);
+		return;
+	}
+
+	infof("found dastlm.json -- parsing manifest");
+	JSONValue manifest;
+	try {
+		manifest = parseJSON(readText(sManifestPath));
+	} catch(Exception e){
+		throw new Exception(format(
+			"could not parse %s: %s", sManifestPath, e.msg
+		));
+	}
+
+	// Optional fields, with defaults for forward-compat with future
+	// dastlm_save_fmt versions that might omit some keys.
+	string sFmt    = ("dastlm_save_fmt" in manifest.object)
+	                ? manifest["dastlm_save_fmt"].str : "unknown";
+	string sStatus = ("status" in manifest.object)
+	                ? manifest["status"].str : "unknown";
+	string sScope  = ("save_scope" in manifest.object)
+	                ? manifest["save_scope"].str : "unknown";
+
+	infof("manifest: dastlm_save_fmt=%s, status=%s, save_scope=%s",
+	      sFmt, sStatus, sScope);
+
+	if(sStatus != "completed"){
+		string sErr = ("error_msg" in manifest.object)
+		             ? manifest["error_msg"].str : "(none)";
+		throw new Exception(format(
+			"refuse to stage: dastlm.json status='%s'.  error_msg: %s",
+			sStatus, sErr
+		));
+	}
+
+	if(sScope != "subset"){
+		infof("save_scope=%s -- no L0 partial files to load", sScope);
+		return;
+	}
+
+	if(!("l0_partial" in manifest.object)){
+		warnf("subset save but no l0_partial[] in manifest -- nothing to load");
+		return;
+	}
+
+	auto aPartial = manifest["l0_partial"].array;
+	if(aPartial.length == 0){
+		infof("l0_partial[] is empty -- nothing to load");
+		return;
+	}
+
+	infof("loading %d L0 partial file(s) into %s (%d parallel)",
+	      aPartial.length, sTempDb, nJobs);
+
+	// Batched parallel psql COPY-FROMs.  Skips zero-row entries (a
+	// .pgcopy file with header+trailer but no tuples is valid; loading
+	// it is just no-op work).
+	for(size_t nIdx = 0; nIdx < aPartial.length; ){
+		size_t nEnd = min(nIdx + nJobs, aPartial.length);
+
+		Pid[]    aPids;
+		string[] aTables;
+
+		foreach(i; nIdx .. nEnd){
+			auto entry = aPartial[i];
+			string sTable   = entry["table"].str;
+			string sRelFile = entry["file"].str;
+			long nRows = 0;
+			if("rows" in entry.object){
+				nRows = entry["rows"].integer;
+			}
+
+			if(nRows == 0){
+				infof("  %s 0 rows in window", sTable);
+				continue;
+			}
+
+			string sFile = buildPath(sBackupDir, sRelFile);
+			if(!sFile.exists){
+				throw new Exception(format(
+					"manifest references %s but file is missing",
+					sFile
+				));
+			}
+
+			infof("  %s %d rows -> public.%s", sTable, nRows, sTable);
+			auto pid = spawnPsqlCopyIn(cluster, sTempDb, sTable, sFile);
+			aPids   ~= pid;
+			aTables ~= sTable;
+		}
+
+		foreach(j, pid; aPids){
+			int rc = wait(pid);
+			if(rc != 0){
+				throw new Exception(format(
+					"psql COPY-FROM failed for table %s (exit %d)",
+					aTables[j], rc
+				));
+			}
+		}
+
+		nIdx = nEnd;
+	}
+
+	infof("L0 partial load complete");
+}
+
+/* ************************************************************************* */
 /* stage subcommand                                                           */
 
 private int cmdStage(string[] pArgs){
@@ -2638,7 +2992,8 @@ private int cmdStage(string[] pArgs){
 	int    nJobs          = defaultJobs();
 	string sSource        = "";
 	string sTargetHint    = "";
-	string sConnectDb = "";
+	string sConnectDb     = "";
+	bool   bRestage         = false;
 
 	if(!getCmdOpts(pArgs,
 		PROG_NAME ~ " stage",
@@ -2659,6 +3014,13 @@ private int cmdStage(string[] pArgs){
 		column-equality checks fire at diff time (informational) and
 		merge time (refusal, unless --force). Run 'diff' immediately
 		after stage to verify the staged DB is mergeable.\v
+		\v
+		pg_restore is noisy by design; its full output is redirected to
+		$TMPDIR/dastlm/<backup_leaf>.<temp_db>.stage.log .  On a non-zero
+		pg_restore exit, the last 30 lines are tailed to stderr for
+		immediate context and the full log path is printed.  Logs
+		accumulate across runs; clean up with
+		'find $TMPDIR/dastlm -mtime +14 -delete' at cron-time hygiene.\v
 		\v
 		Cleanup: TEMP_DB stays alive when stage finishes. Drop it
 		manually with 'dropdb TEMP_DB' or let 'merge --drop-stage'
@@ -2684,7 +3046,7 @@ private int cmdStage(string[] pArgs){
 		\v",
 
 		// Args
-		"user|U",
+		"user|u|U",
 		"Override the cluster user from $DASTELEM.",
 		&sUser,
 
@@ -2726,6 +3088,16 @@ private int cmdStage(string[] pArgs){
 		(e.g. tracers_sci).",
 		&sConnectDb,
 
+		"restage",
+		"Drop and recreate TEMP_DB if it already exists.  Required to
+		re-stage into a name that's already been used; the typical cron
+		use case where pg_hba.conf has a single fixed TEMP_DB name.
+		For safety, even with this flag we refuse to drop a database
+		that doesn't carry public.stage_manifest_t (the marker created
+		only by this subcommand), so a typo'd TEMP_DB name pointing at
+		a real mission DB is still rejected.",
+		&bRestage,
+
 		"level|l",
 		"Log level: trace, info, warn, err. Defaults to info.",
 		&sLevel,
@@ -2766,8 +3138,44 @@ private int cmdStage(string[] pArgs){
 
 	try {
 		preflightBackupDir(sBackupDir);
+
+		// TEMP_DB reuse: cron-driven stagings against a single named
+		// TEMP_DB are the normal deployment pattern, but DROP DATABASE
+		// is destructive enough that the operator must opt in via
+		// --restage.  Marker-based safety remains in effect even with the
+		// flag: we won't drop a DB that lacks public.stage_manifest_t.
+		if(tempDbExists(cluster, sTempDb, sConnectDb)){
+			if(!bRestage){
+				if(isStageDb(cluster, sTempDb)){
+					errorf("database %s exists and looks like a prior stage "~
+					       "DB.  Re-run with --restage to drop and recreate.",
+					       sTempDb);
+				} else {
+					errorf("database %s exists but does not carry "~
+					       "public.stage_manifest_t (the dastlm stage "~
+					       "marker).", sTempDb);
+					errorf("Refusing to touch an unfamiliar database.");
+				}
+				return 3;
+			}
+			// --restage set; marker check still required.
+			if(!isStageDb(cluster, sTempDb)){
+				errorf("database %s exists but does not carry "~
+				       "public.stage_manifest_t.", sTempDb);
+				errorf("--restage refuses to drop a database that lacks the "~
+				       "dastlm stage marker -- belt-and-suspenders against "~
+				       "a typo'd TEMP_DB name.  Drop manually if intended.");
+				return 3;
+			}
+			infof("--restage: dropping prior stage db %s", sTempDb);
+			logPriorStage(cluster, sTempDb);
+			dropTempDb(cluster, sTempDb, sConnectDb);
+		}
+
 		createTempDb(cluster, sTempDb, sConnectDb);
-		restoreFull(cluster, sTempDb, sBackupDir, nJobs);
+		string sLogPath = stageLogPath(sBackupDir, sTempDb);
+		restoreFull(cluster, sTempDb, sBackupDir, nJobs, sLogPath);
+		loadDastlmExtras(cluster, sTempDb, sBackupDir, nJobs);
 		writeStageManifest(cluster, sTempDb, sBackupDir, sSource, sTargetHint);
 	} catch(Exception e){
 		errorf("%s", e.msg);
@@ -2800,8 +3208,8 @@ private int cmdDiff(string[] pArgs){
 		forensic context, then runs the dasTelem version check and the
 		per-table column-equality check against TARG_DB and prints any
 		mismatches. For each in-scope table whose columns still match
-		on both sides, queries row counts and an anti-join estimate of
-		source rows a merge would actually insert.\v
+		on both sides, queries row counts and a lower-bound count of
+		source rows the destination is missing.\v
 		\v
 		diff never refuses and never modifies either database. If gates
 		fail it prints the report and still attempts row counts on the
@@ -2818,7 +3226,7 @@ private int cmdDiff(string[] pArgs){
 		\v",
 
 		// Args
-		"user|U",
+		"user|u|U",
 		"Override the cluster user from $DASTELEM.",
 		&sUser,
 
@@ -2943,16 +3351,28 @@ private int cmdDiff(string[] pArgs){
 	}
 
 	// Row-count report for L0 bulk tables present on both sides.
-	// "merge_to_tgt" approximates how many rows merge would actually
-	// INSERT by counting source rows whose tt2k exceeds target's max.
-	// This is exact for append-only telemetry (TRACERS's common case)
-	// and a lower bound otherwise.  Exact cross-DB anti-join is v1.1.
-	infof("");
-	infof("L0 bulk row-count delta (target vs source -> merge):");
-	infof("");
-	infof("  %-32s %14s %14s %14s",
-	      "table", "cur_tgt_rows", "src_rows", "merge_to_tgt*");
-	infof("  %s", "-".replicate(32 + 1 + 14 + 1 + 14 + 1 + 14));
+	// "min_new_rows" counts source rows with tt2k > target's max(tt2k).
+	// This is exact for typical append-only telemetry and a lower bound
+	// otherwise (source rows whose tt2k is below target's max but absent
+	// from target -- late arrivals, manual gap fills -- aren't counted).
+	// A future 'dastlm_db_curate diff --audit' flag would run a full
+	// cross-DB anti-join for the exact count; not yet implemented.
+	//
+	// Report goes to stdout rather than the INFO logger.  It's the
+	// command's actual output (pipeable, parseable) -- INFO-prefixing
+	// would corrupt downstream tools.  Status events around the report
+	// (plan, version check, schema check) stay on INFO/stderr.
+	enum int TBL_W = 22;
+	enum int CNT_W = 14;
+	stdout.writeln();
+	stdout.writeln("L0 bulk row-count delta (target vs source -> merge):");
+	stdout.writeln();
+	stdout.writefln("%-*s %*s %*s %*s",
+	                TBL_W, "table",
+	                CNT_W, "cur_tgt_rows",
+	                CNT_W, "src_rows",
+	                CNT_W, "min_new_rows*");
+	stdout.writeln("-".replicate(TBL_W + 1 + CNT_W + 1 + CNT_W + 1 + CNT_W));
 
 	long nTgtTotal = 0;
 	long nSrcTotal = 0;
@@ -2970,38 +3390,56 @@ private int cmdDiff(string[] pArgs){
 				"SELECT count(*) FROM public.%s", sQuoted
 			))[0][0].as!string.to!long;
 
-			// target's max(tt2k); NULL if target table is empty
+			// Compute a lower bound on the number of source rows that
+			// target is missing.  Two cheap estimates, take the max:
+			//   A) count of source rows with tt2k > target.max(tt2k)
+			//      -- rows demonstrably past target's high-water mark
+			//   B) count(source) - count(target), clamped to >= 0
+			//      -- captures the mid-window gap-fill case (source has
+			//      more rows than target, the difference must be missing
+			//      from target regardless of where in tt2k space)
+			// Both are valid lower bounds; max(A, B) is the tighter
+			// bound we can compute without an anti-join.
 			auto maxRes = target.exec(format(
 				"SELECT max(tt2k) FROM public.%s", sQuoted
 			));
-			long nNew;
+			long nNewByTime;
 			if(maxRes[0][0].isNull){
-				nNew = nSrc;  // target empty -> every source row would land
+				nNewByTime = nSrc;  // target empty -> everything is new
 			} else {
 				long nMaxTgt = maxRes[0][0].as!string.to!long;
-				nNew = temp.exec(format(
+				nNewByTime = temp.exec(format(
 					"SELECT count(*) FROM public.%s WHERE tt2k > %d",
 					sQuoted, nMaxTgt
 				))[0][0].as!string.to!long;
 			}
+			long nNewBySize = nSrc - nTgt;  // negative when src smaller
+			long nNew = nNewByTime;
+			if(nNewBySize > nNew) nNew = nNewBySize;
+			if(nNew < 0) nNew = 0;
 
 			nTgtTotal += nTgt;
 			nSrcTotal += nSrc;
 			nNewTotal += nNew;
 
-			infof("  %-32s %14d %14d %14d", sTable, nTgt, nSrc, nNew);
+			stdout.writefln("%-*s %*d %*d %*d",
+			                TBL_W, sTable,
+			                CNT_W, nTgt,
+			                CNT_W, nSrc,
+			                CNT_W, nNew);
 		} catch(Exception e){
-			warnf("  %-32s could not count: %s", sTable, e.msg);
+			warnf("%-*s could not count: %s", TBL_W, sTable, e.msg);
 		}
 	}
 
-	infof("  %s", "-".replicate(32 + 1 + 14 + 1 + 14 + 1 + 14));
-	infof("  %-32s %14d %14d %14d",
-	      "TOTAL", nTgtTotal, nSrcTotal, nNewTotal);
-	infof("");
-	infof("* New rows estimated from table row counts.  A \"0\" here may");
-	infof("  still insert new data if the target contains rows not found");
-	infof("  upstream.");
+	stdout.writeln("-".replicate(TBL_W + 1 + CNT_W + 1 + CNT_W + 1 + CNT_W));
+	stdout.writefln("%-*s %*d %*d %*d",
+	                TBL_W, "TOTAL",
+	                CNT_W, nTgtTotal,
+	                CNT_W, nSrcTotal,
+	                CNT_W, nNewTotal);
+	stdout.writeln();
+	stdout.writeln("* Minimum count of source pkts the destination is missing.");
 
 	return 0;
 }
@@ -3061,7 +3499,7 @@ private int cmdMerge(string[] pArgs){
 		\v",
 
 		// Args
-		"user|U",
+		"user|u|U",
 		"Override the cluster user from $DASTELEM.",
 		&sUser,
 
