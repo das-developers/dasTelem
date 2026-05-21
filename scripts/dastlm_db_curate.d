@@ -47,8 +47,11 @@
  *   save   SRC_DB                       Produce a pg_dump -Fd backup
  *                                       of SRC_DB plus a sidecar
  *                                       dastlm.json manifest.  Optional
- *                                       -b/-e tt2k bounds restrict L0
- *                                       bulk row data to a window;
+ *                                       -b/-e bounds restrict L0 bulk
+ *                                       row data to a half-open window
+ *                                       (-m switches the axis from
+ *                                       tt2k -- packet data time -- to
+ *                                       mtime -- row modification time);
  *                                       metadata is always dumped in
  *                                       full.  Subset saves drop per-
  *                                       L0 PGCOPY-binary files in a
@@ -184,10 +187,15 @@
  *                                  + per-table .dat.gz files)
  *   <BACKUP_DIR>/dastlm.json       Sidecar manifest written by save
  *                                  and consumed by stage.  Carries
- *                                  status, save_scope, saved_at,
- *                                  dastelem_schema, l0_high_water,
- *                                  l0_tbl_high_water, anomalies, and
+ *                                  status, save_scope, l0_selector,
+ *                                  saved_at, dastelem_schema,
+ *                                  l0_high_water, l0_tbl_high_water,
+ *                                  l0_bounds, anomalies, and
  *                                  l0_partial[] entries when subset.
+ *                                  Bounds are half-open [begin, end);
+ *                                  l0_selector is "tt2k" (default) or
+ *                                  "mtime" (-m) on subset saves, null
+ *                                  on full saves.
  *   <BACKUP_DIR>/level0/<tbl>.pgcopy
  *                                  PGCOPY-binary files written only
  *                                  for subset (-b/-e) saves.  One
@@ -334,6 +342,7 @@ import std.file:              DirEntry, SpanMode, dirEntries, exists, isDir,
                               mkdirRecurse, tempDir;
 import std.format:            format;
 import std.json:              JSONOptions, JSONValue, parseJSON, toJSON;
+import std.math:              round;
 import std.parallelism:       totalCPUs;
 import std.path:              absolutePath, baseName, buildPath;
 import std.process:           Config, Pid, Redirect, environment, pipeProcess,
@@ -365,9 +374,14 @@ private int defaultJobs(){
 }
 
 // Version of the dastlm.json save manifest format emitted by cmdSave.
-// Bump to 0.2 when L2-table fields are added, 1.0 once the format
-// stabilizes after first real-world iteration.
-private enum string SAVE_FMT_VERSION = "0.1";
+// 0.1 -> 0.2: half-open l0_bounds (--end semantics shifted from
+//   inclusive to exclusive), new top-level l0_selector field on subset
+//   saves, l0_bounds value shape switches between {input, tt2k} and
+//   {input, mtime_utc} depending on l0_selector, and l0_partial[]
+//   entries gain min_mtime / max_mtime when l0_selector == "mtime".
+// Bump to 1.0 once the format stabilizes after first real-world
+// iteration with both selectors.
+private enum string SAVE_FMT_VERSION = "0.2";
 
 // Static in-scope tables, grouped by source SQL file.  The grouped
 // order mirrors SQL file load order (common -> hardware -> level0 ->
@@ -1554,15 +1568,78 @@ private struct L0HighWater {
 	long   nRows;
 }
 
-// Stats for one L0 table in subset mode: count + tt2k bounds of the rows
-// that landed in the partial COPY-out file.  bEmpty -> the file is a valid
+// Operator's row-selection intent for one save run.  Carries both axes
+// (tt2k and mtime) so the same struct flows through stats, COPY-out, and
+// manifest builders without each adding its own copy of "which axis,
+// what bounds."  bMtime picks the axis; bHasBeg/bHasEnd say which side(s)
+// are bounded.  The matching pair (ttBeg/ttEnd or sMtimeBeg/sMtimeEnd) is
+// populated; the other pair is ignored.
+//
+// sBeginIn / sEndIn carry the raw operator input strings for echo into
+// the dastlm.json manifest -- useful for forensics regardless of axis.
+//
+// All ranges are half-open [begin, end).  See feedback_half_open_ranges.
+private struct L0Selector {
+	bool   bMtime;       // false = tt2k axis, true = mtime axis
+	bool   bHasBeg;
+	bool   bHasEnd;
+	string sBeginIn;
+	string sEndIn;
+	long   ttBeg;        // tt2k axis, valid when !bMtime && bHasBeg
+	long   ttEnd;        // tt2k axis, valid when !bMtime && bHasEnd
+	string sMtimeBeg;    // PG 'timestamp without time zone' text (UTC),
+	string sMtimeEnd;    //   valid when bMtime && bHas{Beg,End}
+
+	// save_scope = subset when any bound is set, full otherwise.
+	bool isPartial() const { return bHasBeg || bHasEnd; }
+}
+
+// Emit a half-open WHERE clause matching the selector.  Used identically
+// by stats and COPY-out so the two predicates cannot drift apart.
+// Returns "" when neither side is bounded (caller should not invoke us in
+// that case -- a no-bound selector means full dump with no row filter).
+//
+// Safety on quoting: in mtime mode the literal embedded into the SQL is
+// from fmtPgTimestamp(), which only emits digits / hyphens / colons /
+// one space.  No SQL-injection surface from operator input -- the raw
+// -b/-e string is never embedded; it's parsed and reformatted first.
+private string whereForSelector(L0Selector sel){
+	if(!sel.bHasBeg && !sel.bHasEnd) return "";
+	string sCol = sel.bMtime ? "mtime" : "tt2k";
+	string sLo, sHi;
+	if(sel.bMtime){
+		sLo = format("'%s'", sel.sMtimeBeg);
+		sHi = format("'%s'", sel.sMtimeEnd);
+	} else {
+		sLo = format("%d", sel.ttBeg);
+		sHi = format("%d", sel.ttEnd);
+	}
+	if(sel.bHasBeg && sel.bHasEnd)
+		return format("WHERE %s >= %s AND %s < %s", sCol, sLo, sCol, sHi);
+	if(sel.bHasBeg)
+		return format("WHERE %s >= %s", sCol, sLo);
+	return format("WHERE %s < %s", sCol, sHi);
+}
+
+// Stats for one L0 table in subset mode: count + the rows' bounds on
+// whichever axis the operator selected by.  bEmpty -> the file is a valid
 // PGCOPY-binary stream with zero data tuples (header + trailer only).
+//
+// The tt2k bounds are always populated when bEmpty=false -- they describe
+// the data-time span actually captured, which is operator-relevant no
+// matter how the rows were chosen.  The mtime bounds are populated only
+// in mtime mode (the extra aggregate is free there since the WHERE is
+// already seq-scanning the table; in tt2k mode we keep the SELECT
+// index-only by skipping them).
 private struct L0PartialStats {
 	long   nRows;
 	long   nMinTt2k;
 	long   nMaxTt2k;
 	string sMinUtc;
 	string sMaxUtc;
+	string sMinMtime;    // populated only when selector was mtime-based
+	string sMaxMtime;    //   "
+	bool   bHasMtime;    // true if min/max mtime were computed
 	bool   bEmpty;
 }
 
@@ -1822,39 +1899,45 @@ private L0Anomaly[] discoverAnomalies(Connection conn, string[] aL0Tables){
 	return aOut;
 }
 
-// Per-L0-table stats for the rows that fall inside the [ttBeg, ttEnd]
-// subset window.  Used to populate l0_partial[] entries.  Called BEFORE
-// the actual COPY-out so the numbers reflect the same snapshot the COPY
-// will observe (modulo any new inserts by an active logger -- documented
+// Per-L0-table stats for the rows that fall inside the selector window.
+// Used to populate l0_partial[] entries.  Called BEFORE the actual
+// COPY-out so the numbers reflect the same snapshot the COPY will
+// observe (modulo any new inserts by an active logger -- documented
 // limitation when the upstream is actively logging during save).
+//
+// In mtime mode we also fetch min(mtime)::text / max(mtime)::text so
+// the manifest records both axes -- the data-time span captured AND
+// the ingest-time span the window covered.  Effectively free since the
+// query is already seq-scanning the table for the mtime WHERE.  In
+// tt2k mode we skip the mtime aggregates so the SELECT stays
+// index-only on the tt2k PK.
 private L0PartialStats statL0Partial(Connection conn, string sTable,
-                                     long ttBeg, long ttEnd,
-                                     bool bHasBeg, bool bHasEnd){
+                                     L0Selector sel){
 	string sQ = conn.escapeIdentifier(sTable);
-	string sWhere;
-	if(bHasBeg && bHasEnd)
-		sWhere = format("WHERE tt2k >= %d AND tt2k <= %d", ttBeg, ttEnd);
-	else if(bHasBeg)
-		sWhere = format("WHERE tt2k >= %d", ttBeg);
-	else if(bHasEnd)
-		sWhere = format("WHERE tt2k <= %d", ttEnd);
-	else
-		sWhere = "";
+	string sWhere = whereForSelector(sel);
+
+	string sCols =
+		"count(*), min(tt2k), max(tt2k), "~
+		"from_tt2k(min(tt2k))::text, from_tt2k(max(tt2k))::text";
+	if(sel.bMtime)
+		sCols ~= ", min(mtime)::text, max(mtime)::text";
 
 	auto res = conn.exec(format(
-		"SELECT count(*), min(tt2k), max(tt2k), "~
-		"       from_tt2k(min(tt2k))::text, "~
-		"       from_tt2k(max(tt2k))::text "~
-		"FROM public.%s %s", sQ, sWhere
+		"SELECT %s FROM public.%s %s", sCols, sQ, sWhere
 	));
 	L0PartialStats s;
-	s.nRows = res[0][0].as!string.to!long;
+	s.nRows  = res[0][0].as!string.to!long;
 	s.bEmpty = (s.nRows == 0);
 	if(!s.bEmpty){
 		s.nMinTt2k = res[0][1].as!string.to!long;
 		s.nMaxTt2k = res[0][2].as!string.to!long;
 		s.sMinUtc  = res[0][3].as!string;
 		s.sMaxUtc  = res[0][4].as!string;
+		if(sel.bMtime){
+			s.sMinMtime = res[0][5].as!string;
+			s.sMaxMtime = res[0][6].as!string;
+			s.bHasMtime = true;
+		}
 	}
 	return s;
 }
@@ -1920,17 +2003,8 @@ private void runPgDumpForSave(ClusterInfo cluster, string sSrcDb,
 // quote-ident around the table name in case a future dasTelem table name
 // contains an identifier-significant character.
 private Pid spawnCopyOutL0(ClusterInfo cluster, string sSrcDb, string sTable,
-                           string sOutFile, long ttBeg, long ttEnd,
-                           bool bHasBeg, bool bHasEnd){
-	string sWhere;
-	if(bHasBeg && bHasEnd)
-		sWhere = format("WHERE tt2k >= %d AND tt2k <= %d", ttBeg, ttEnd);
-	else if(bHasBeg)
-		sWhere = format("WHERE tt2k >= %d", ttBeg);
-	else if(bHasEnd)
-		sWhere = format("WHERE tt2k <= %d", ttEnd);
-	else
-		sWhere = "";
+                           string sOutFile, L0Selector sel){
+	string sWhere = whereForSelector(sel);
 
 	string sCopy = format(
 		"COPY (SELECT * FROM public.\"%s\" %s) TO STDOUT WITH (FORMAT binary)",
@@ -1969,7 +2043,7 @@ private Pid spawnCopyOutL0(ClusterInfo cluster, string sSrcDb, string sTable,
 private L0PartialEntry[] copyOutAllL0Partials(
 	Connection conn, ClusterInfo cluster, string sSrcDb,
 	string[] aTables, string sLevel0Dir,
-	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd, int nJobs
+	L0Selector sel, int nJobs
 ){
 	L0PartialEntry[] aOut;
 
@@ -1977,8 +2051,14 @@ private L0PartialEntry[] copyOutAllL0Partials(
 	// cheap.  Order matches aTables.
 	infof("  computing partial stats on %d table(s)...", aTables.length);
 	L0PartialStats[] aStats;
-	foreach(sTable; aTables){
-		aStats ~= statL0Partial(conn, sTable, ttBeg, ttEnd, bHasBeg, bHasEnd);
+	foreach(i, sTable; aTables){
+		// mtime-mode stats seq-scan each table (mtime is unindexed), so
+		// the loop can take many seconds.  Tick each table as we go --
+		// silence at 3 AM looks like a hang.  tt2k mode is index-only and
+		// fast enough that the per-table line is just noise.
+		if(sel.bMtime)
+			infof("  stat %d/%d: %s", i+1, aTables.length, sTable);
+		aStats ~= statL0Partial(conn, sTable, sel);
 	}
 
 	// Drive psql COPY-out in batches of nJobs.
@@ -1993,8 +2073,7 @@ private L0PartialEntry[] copyOutAllL0Partials(
 			string sTable = aTables[i];
 			string sFile  = buildPath(sLevel0Dir, sTable ~ ".pgcopy");
 			infof("  COPY-out: %s -> %s", sTable, sFile);
-			auto pid = spawnCopyOutL0(cluster, sSrcDb, sTable, sFile,
-			                          ttBeg, ttEnd, bHasBeg, bHasEnd);
+			auto pid = spawnCopyOutL0(cluster, sSrcDb, sTable, sFile, sel);
 			aBatchPids   ~= pid;
 			aBatchTables ~= sTable;
 			aBatchFiles  ~= sFile;
@@ -2027,10 +2106,25 @@ private L0PartialEntry[] copyOutAllL0Partials(
 
 // Render a SysTime as a PG 'timestamp without time zone' text -- shared
 // formatter used by both the stub-failure and full-success manifests.
+// Caller is responsible for calling .toUTC() or .toLocalTime() first; this
+// helper just reads the component getters, which return values relative
+// to the SysTime's embedded tz.
 private string fmtPgTimestamp(SysTime st){
 	return format("%04d-%02d-%02d %02d:%02d:%02d",
 		cast(int)st.year, cast(int)st.month,   cast(int)st.day,
 		cast(int)st.hour, cast(int)st.minute, cast(int)st.second);
+}
+
+// Render a DasTime as PG 'timestamp without time zone' text.  DasTime is
+// UTC by construction (no tz field), so no toUTC() dance is needed -- the
+// component getters are always UTC.  Used for mtime-axis bound text in
+// dastlm.json; routing through DasTime instead of SysTime keeps the path
+// structurally UTC-only.  round() on the seconds avoids 59.999 -> 59
+// surprise from a pure truncation cast.
+private string fmtPgTimestampDt(DasTime dt){
+	return format("%04d-%02d-%02d %02d:%02d:%02d",
+		dt.year, dt.month, dt.mday,
+		dt.hour, dt.minute, cast(int)(round(dt.second)));
 }
 
 // Initial dastlm.json written immediately after the save directory is
@@ -2045,18 +2139,23 @@ private string fmtPgTimestamp(SysTime st){
 // short error_msg pointing the operator at the explanation.  Omitted:
 // high-water marks and l0_partial (we may not have completed those yet).
 private JSONValue buildStubFailureManifest(
-	bool bPartial, SysTime stSavedAt, string sCmdline,
+	SysTime stSavedAt, string sCmdline,
 	DasTelemSchema schemaInfo,
 	L0Anomaly[] aAnomalies,
-	string sBeginIn, string sEndIn,
-	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd,
+	L0Selector sel,
 	string sErrMsg = "",
 	SysTime stFailedAt = SysTime.init
 ){
 	JSONValue root = JSONValue.emptyObject;
 	root["dastlm_save_fmt"] = SAVE_FMT_VERSION;
 	root["status"]          = "failed";
-	root["save_scope"]      = bPartial ? "subset" : "full";
+	root["save_scope"]      = sel.isPartial() ? "subset" : "full";
+	// Subset saves carry an l0_selector ("tt2k" or "mtime") so consumers
+	// know which axis the bounds apply to without sniffing the bounds
+	// shape; null on full saves where the field has no meaning.
+	root["l0_selector"]     = sel.isPartial()
+	    ? JSONValue(sel.bMtime ? "mtime" : "tt2k")
+	    : JSONValue(null);
 
 	// Two callers: initial pre-pg_dump write (no error captured yet) uses
 	// the generic message; catch-block update writes the specific error
@@ -2094,28 +2193,39 @@ private JSONValue buildStubFailureManifest(
 
 	// Echo the bounds even in the stub, since the operator may want to
 	// see what window was being attempted when the save failed.
-	JSONValue jBounds = JSONValue.emptyObject;
-	if(bHasBeg){
-		JSONValue jB = JSONValue.emptyObject;
-		jB["input"] = sBeginIn;
-		jB["tt2k"]  = JSONValue(ttBeg);
-		jBounds["begin"] = jB;
-	} else {
-		jBounds["begin"] = JSONValue(null);
-	}
-	if(bHasEnd){
-		JSONValue jE = JSONValue.emptyObject;
-		jE["input"] = sEndIn;
-		jE["tt2k"]  = JSONValue(ttEnd);
-		jBounds["end"] = jE;
-	} else {
-		jBounds["end"] = JSONValue(null);
-	}
-	root["l0_bounds"] = jBounds;
+	root["l0_bounds"] = boundsToJson(sel);
 
 	root["anomalies"] = anomaliesToJson(aAnomalies);
 
 	return root;
+}
+
+// Render the l0_bounds JSON tree for a selector.  Used by both the
+// stub-failure and full-success manifests so the shape stays in lockstep.
+// Full saves (no -b/-e) emit {begin: null, end: null} for shape symmetry.
+// Subset saves carry {input, tt2k:long} per side in tt2k mode and
+// {input, mtime_utc:string} per side in mtime mode.
+private JSONValue boundsToJson(L0Selector sel){
+	JSONValue jBounds = JSONValue.emptyObject;
+	if(sel.bHasBeg){
+		JSONValue jB = JSONValue.emptyObject;
+		jB["input"] = sel.sBeginIn;
+		if(sel.bMtime) jB["mtime_utc"] = sel.sMtimeBeg;
+		else           jB["tt2k"]      = JSONValue(sel.ttBeg);
+		jBounds["begin"] = jB;
+	} else {
+		jBounds["begin"] = JSONValue(null);
+	}
+	if(sel.bHasEnd){
+		JSONValue jE = JSONValue.emptyObject;
+		jE["input"] = sel.sEndIn;
+		if(sel.bMtime) jE["mtime_utc"] = sel.sMtimeEnd;
+		else           jE["tt2k"]      = JSONValue(sel.ttEnd);
+		jBounds["end"] = jE;
+	} else {
+		jBounds["end"] = JSONValue(null);
+	}
+	return jBounds;
 }
 
 // Shared emitter for the anomalies[] array.  Used by both the stub-
@@ -2144,18 +2254,20 @@ private JSONValue anomaliesToJson(L0Anomaly[] aAnomalies){
 // status='completed' -- buildStubFailureManifest writes the failed
 // variant at save start, and this overwrites only on success.
 private JSONValue buildSaveManifest(
-	bool bFull, SysTime stSavedAt, string sCmdline,
+	SysTime stSavedAt, string sCmdline,
 	DasTelemSchema schemaInfo,
 	L0HighWater[] aHighWater,
 	L0PartialEntry[] aPartial,
 	L0Anomaly[] aAnomalies,
-	string sBeginIn, string sEndIn,
-	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd
+	L0Selector sel
 ){
 	JSONValue root = JSONValue.emptyObject;
 	root["dastlm_save_fmt"] = SAVE_FMT_VERSION;
 	root["status"]          = "completed";
-	root["save_scope"]      = bFull ? "full" : "subset";
+	root["save_scope"]      = sel.isPartial() ? "subset" : "full";
+	root["l0_selector"]     = sel.isPartial()
+	    ? JSONValue(sel.bMtime ? "mtime" : "tt2k")
+	    : JSONValue(null);
 
 	// saved_at.utc / .local in PG 'timestamp without time zone' text form
 	// (space separator, no zone decoration).  utc is authoritative; local
@@ -2225,29 +2337,15 @@ private JSONValue buildSaveManifest(
 	root["l0_tbl_high_water"] = jTblHw;
 
 	// Subset bounds (when in subset mode).  Echoes what the operator typed
-	// plus the resolved tt2k integers.  Full-dump mode emits null bounds
-	// for symmetry of consumers.
-	JSONValue jBounds = JSONValue.emptyObject;
-	if(bHasBeg){
-		JSONValue jB = JSONValue.emptyObject;
-		jB["input"] = sBeginIn;
-		jB["tt2k"]  = JSONValue(ttBeg);
-		jBounds["begin"] = jB;
-	} else {
-		jBounds["begin"] = JSONValue(null);
-	}
-	if(bHasEnd){
-		JSONValue jE = JSONValue.emptyObject;
-		jE["input"] = sEndIn;
-		jE["tt2k"]  = JSONValue(ttEnd);
-		jBounds["end"] = jE;
-	} else {
-		jBounds["end"] = JSONValue(null);
-	}
-	root["l0_bounds"] = jBounds;
+	// plus the resolved value on whichever axis the selector chose.
+	// Full-dump mode emits null bounds for symmetry of consumers.
+	root["l0_bounds"] = boundsToJson(sel);
 
 	// l0_partial[].  Empty in full-dump mode (no L0 was filtered, so no
-	// extras files exist alongside the pg_dump output).
+	// extras files exist alongside the pg_dump output).  tt2k bounds are
+	// always emitted (data-time span of the captured rows, useful in
+	// either selector axis); mtime bounds appear only when selector was
+	// mtime-based, since tt2k-mode stats don't compute them.
 	JSONValue jPart = JSONValue.emptyArray;
 	foreach(e; aPartial){
 		JSONValue jp = JSONValue.emptyObject;
@@ -2265,6 +2363,15 @@ private JSONValue buildSaveManifest(
 			jp["max_tt2k"] = JSONValue(e.stats.nMaxTt2k);
 			jp["min_utc"]  = e.stats.sMinUtc;
 			jp["max_utc"]  = e.stats.sMaxUtc;
+		}
+		if(sel.bMtime){
+			if(e.stats.bEmpty || !e.stats.bHasMtime){
+				jp["min_mtime"] = JSONValue(null);
+				jp["max_mtime"] = JSONValue(null);
+			} else {
+				jp["min_mtime"] = e.stats.sMinMtime;
+				jp["max_mtime"] = e.stats.sMaxMtime;
+			}
 		}
 		jPart.array ~= jp;
 	}
@@ -2321,6 +2428,7 @@ private int cmdSave(string[] pArgs){
 	string sPort   = "";
 	string sBegin  = "";
 	string sEnd    = "";
+	bool   bMtime  = false;
 	int    nJobs   = defaultJobs();
 	string sOutDir = "";
 
@@ -2333,13 +2441,13 @@ private int cmdSave(string[] pArgs){
 	if(!getCmdOpts(pArgs,
 		PROG_NAME ~ " save",
 
-		"Produce a pg_dump -Fd backup of SRC_DB, optionally subset by tt2k",
+		"Produce a pg_dump -Fd backup of SRC_DB, optionally subset by time",
 
 		PROG_NAME ~ " save [options] SRC_DB",
 
 		// Description
-		"Wraps pg_dump -Fd to produce a backup directory of SRC_DB, with
-		an optional tt2k window restricting which L0 bulk rows are dumped.
+		"Wraps pg_dump -Fd to produce a backup directory of SRC_DB, with an
+		optional time window restricting which L0 bulk rows are dumped.
 		Metadata tables (version_t, inst_t, ds_*_t, cal_*_t, etc.) are
 		always dumped in full -- they are small and version-locked by the
 		dasTelem schema, so subsetting them buys nothing.\v
@@ -2351,13 +2459,25 @@ private int cmdSave(string[] pArgs){
 		stage) consumes it unchanged.\v
 		\v
 		With -b and/or -e set, save_scope='subset': L0 bulk rows outside
-		[begin, end] are excluded from the pg_dump output (via
+		[begin, end) are excluded from the pg_dump output (via
 		--exclude-table-data) and the in-window rows are written as
 		PGCOPY-binary files under <BACKUP_DIR>/level0/, one per L0
-		table.  dastlm.json lists them with row/byte counts and tt2k
-		bounds so the downstream stage step can load them.  The pg_dump
-		output remains a valid -Fd directory -- pg_restore on it will
-		simply produce empty L0 tables (which stage then fills in).\v
+		table.  Bounds are half-open: --begin inclusive, --end exclusive.\v
+		\v
+		By default the window applies to tt2k (packet data time).  Pass
+		-m / --mtime to window on mtime (row modification time) instead --
+		the right axis when packets may arrive at the source DB long
+		after their data time, and the operator wants 'rows changed since
+		the last save' rather than 'rows whose data falls in this range'.
+		mtime is unindexed on L0 tables, so mtime-axis selection seq-scans
+		each table; for typical cron-sized windows this is still cheap.\v
+		\v
+		dastlm.json lists the L0 partial files with row/byte counts and
+		the captured time bounds (always tt2k bounds; also mtime bounds
+		in mtime mode) so the downstream stage step can load them and
+		audit the slice.  The pg_dump output remains a valid -Fd directory
+		-- pg_restore on it will simply produce empty L0 tables (which
+		stage then fills in).\v
 		\v
 		Required privileges on SRC_DB: SELECT on every in-scope table
 		(static metadata + dynamic l0_*_t).  Membership in tlm_read is
@@ -2379,13 +2499,17 @@ private int cmdSave(string[] pArgs){
 		\v
 		\f    "~PROG_NAME~" save -o /backups tracers_tlm\v
 		\v
-		\fSubset: last month of L0 data:\v
+		\fSubset by data time (tt2k), everything since April 20:\v
 		\v
-		\f    "~PROG_NAME~" save -b '2026-04-20 00:00:00' tracers_tlm\v
+		\f    "~PROG_NAME~" save -b '2026-04-20' tracers_tlm\v
 		\v
-		\fWindowed subset (re-saving April):\v
+		\fWindowed subset by data time (re-saving April; half-open):\v
 		\v
-		\f    "~PROG_NAME~" save -b '2026-04-01' -e '2026-04-30 23:59:59' tracers_tlm\v
+		\f    "~PROG_NAME~" save -b '2026-04-01' -e '2026-05-01' tracers_tlm\v
+		\v
+		\fSubset by ingest time (mtime), rows modified in the past 24h:\v
+		\v
+		\f    "~PROG_NAME~" save -m -b '2026-05-20' -e '2026-05-21' tracers_tlm\v
 		\v
 		\fRemote cluster, read-only role, explicit backup volume:\v
 		\v
@@ -2415,17 +2539,30 @@ private int cmdSave(string[] pArgs){
 		&sPort,
 
 		"begin|b",
-		"Lower bound on tt2k for L0 rows, inclusive.  Accepts the flexible
-		DasTime string forms: 'YYYY-MM-DD HH:MM:SS', 'YYYY-DDD' day-of-year,
-		'YYYY-MM-DDTHH:MM', etc.  Omit for 'from the beginning of data'.
-		Sets save_scope=subset when present alone or with --end.",
+		"Lower bound for L0 row selection, inclusive (half-open [begin, end)).
+		Without -m this is a tt2k bound; with -m it is an mtime bound.
+		Accepts flexible DasTime string forms: 'YYYY-MM-DD HH:MM:SS',
+		'YYYY-DDD' day-of-year, 'YYYY-MM-DDTHH:MM', etc.  Omit for 'from
+		the beginning of data'.  Sets save_scope=subset when present
+		alone or with --end.",
 		&sBegin,
 
 		"end|e",
-		"Upper bound on tt2k for L0 rows, inclusive.  Same flexible string
-		forms as --begin.  Omit for 'through the end of data'.  Sets
-		save_scope=subset when present alone or with --begin.",
+		"Upper bound for L0 row selection, exclusive (half-open [begin, end)).
+		Without -m this is a tt2k bound; with -m it is an mtime bound.
+		Same flexible string forms as --begin.  Omit for 'through the end
+		of data'.  Sets save_scope=subset when present alone or with
+		--begin.",
 		&sEnd,
+
+		"mtime|m",
+		"Use mtime (row modification time) instead of tt2k (packet data
+		time) for -b/-e selection.  Useful when packets may arrive at the
+		source DB long after their data time and 'rows changed since the
+		last save' is what you want.  Requires at least one of -b/-e
+		(lonely -m exits 13).  mtime is unindexed on L0 tables; selection
+		seq-scans each table.",
+		&bMtime,
 
 		"jobs|j",
 		format("pg_dump parallelism AND L0 COPY-out fan-out.  Defaults to
@@ -2458,30 +2595,64 @@ private int cmdSave(string[] pArgs){
 
 	loglevel(sLevel);
 
-	// Parse --begin / --end via DasTime; either side optional.
+	// Parse --begin / --end via DasTime; either side optional.  Same
+	// parser feeds both axes -- in tt2k mode we use .toTt2k(), in mtime
+	// mode we render to PG 'timestamp without time zone' UTC text via
+	// fmtPgTimestampDt().  DasTime is UTC by construction, so there's no
+	// tz slip surface on the mtime path.  We populate BOTH the tt2k
+	// integers and the mtime text on every bounded side so the L0Selector
+	// carries everything regardless of axis -- the unused pair just sits
+	// at zero / "".
 	long ttBeg = 0, ttEnd = 0;
+	string sMtimeBeg = "", sMtimeEnd = "";
 	bool bHasBeg = !sBegin.empty;
 	bool bHasEnd = !sEnd.empty;
 	if(bHasBeg){
-		try { ttBeg = DasTime(sBegin).toTt2k(); }
+		DasTime dtBeg;
+		try { dtBeg = DasTime(sBegin); }
 		catch(Exception e){
 			errorf("could not parse --begin '%s': %s", sBegin, e.msg);
 			return 13;
 		}
+		ttBeg     = dtBeg.toTt2k();
+		sMtimeBeg = fmtPgTimestampDt(dtBeg);
 	}
 	if(bHasEnd){
-		try { ttEnd = DasTime(sEnd).toTt2k(); }
+		DasTime dtEnd;
+		try { dtEnd = DasTime(sEnd); }
 		catch(Exception e){
 			errorf("could not parse --end '%s': %s", sEnd, e.msg);
 			return 13;
 		}
+		ttEnd     = dtEnd.toTt2k();
+		sMtimeEnd = fmtPgTimestampDt(dtEnd);
 	}
-	if(bHasBeg && bHasEnd && ttBeg > ttEnd){
-		errorf("--begin (%s, tt2k=%d) must precede --end (%s, tt2k=%d)",
-		       sBegin, ttBeg, sEnd, ttEnd);
+	// Half-open: begin == end is the empty range, almost certainly a
+	// typo.  Refuse rather than silently save zero rows.
+	if(bHasBeg && bHasEnd && ttBeg >= ttEnd){
+		errorf("--begin (%s) must precede --end (%s); ranges are half-open",
+		       sBegin, sEnd);
+		return 13;
+	}
+	// Lonely -m has no work to do -- the selector axis means nothing
+	// without a bound to apply.  Loud failure beats silently behaving as
+	// a full save.
+	if(bMtime && !bHasBeg && !bHasEnd){
+		errorf("--mtime requires at least one of --begin/--end");
 		return 13;
 	}
 	bool bPartial = bHasBeg || bHasEnd;
+
+	L0Selector sel;
+	sel.bMtime    = bMtime;
+	sel.bHasBeg   = bHasBeg;
+	sel.bHasEnd   = bHasEnd;
+	sel.sBeginIn  = sBegin;
+	sel.sEndIn    = sEnd;
+	sel.ttBeg     = ttBeg;
+	sel.ttEnd     = ttEnd;
+	sel.sMtimeBeg = sMtimeBeg;
+	sel.sMtimeEnd = sMtimeEnd;
 
 	ClusterInfo cluster;
 	try { cluster = resolveCluster(sUser, sHost, sPort); }
@@ -2491,10 +2662,19 @@ private int cmdSave(string[] pArgs){
 	infof("  src_db    : %s", sSrcDb);
 	infof("  cluster   : %s@%s:%s", cluster.user, cluster.host, cluster.port);
 	infof("  begin     : %s",
-	      bHasBeg ? sBegin ~ format(" (tt2k=%d)", ttBeg) : "(none)");
+	      bHasBeg ? sBegin ~ (bMtime
+	          ? format(" (mtime=%s)", sMtimeBeg)
+	          : format(" (tt2k=%d)", ttBeg))
+	      : "(none)");
 	infof("  end       : %s",
-	      bHasEnd ? sEnd   ~ format(" (tt2k=%d)", ttEnd) : "(none)");
+	      bHasEnd ? sEnd ~ (bMtime
+	          ? format(" (mtime=%s)", sMtimeEnd)
+	          : format(" (tt2k=%d)", ttEnd))
+	      : "(none)");
 	infof("  scope     : %s", bPartial ? "subset" : "full");
+	if(bPartial)
+		infof("  axis      : %s (half-open [begin, end))",
+		      bMtime ? "mtime" : "tt2k");
 	infof("  out_dir   : %s", sOutDir.empty ? "(CWD)" : sOutDir);
 	infof("  jobs      : %d", nJobs);
 	infof("  log level : %s", sLevel);
@@ -2630,8 +2810,7 @@ private int cmdSave(string[] pArgs){
 	// forensic record of the attempt.
 	try {
 		JSONValue stub = buildStubFailureManifest(
-			bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
-			sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd
+			stSavedAt, sCmdline, schemaInfo, aAnomalies, sel
 		);
 		writeManifest(sSiblingMfst, stub);
 	} catch(Exception e){
@@ -2662,8 +2841,7 @@ private int cmdSave(string[] pArgs){
 			string sLevel0Dir = buildPath(sOutPath, "level0");
 			mkdirRecurse(sLevel0Dir);
 			aPartial = copyOutAllL0Partials(conn, cluster, sSrcDb, aL0Tables,
-			                                sLevel0Dir, ttBeg, ttEnd,
-			                                bHasBeg, bHasEnd, nJobs);
+			                                sLevel0Dir, sel, nJobs);
 		}
 	} catch(Exception e){
 		errorf("save failed: %s", e.msg);
@@ -2682,16 +2860,14 @@ private int cmdSave(string[] pArgs){
 					catch(Exception){ /* best-effort; we overwrite below */ }
 				}
 				JSONValue failed = buildStubFailureManifest(
-					bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
-					sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd,
+					stSavedAt, sCmdline, schemaInfo, aAnomalies, sel,
 					e.msg, Clock.currTime()
 				);
 				writeManifest(sFinalMfst, failed);
 				warnf("%s written with error_msg + failed_at", sFinalMfst);
 			} else if(sSiblingMfst.exists){
 				JSONValue failed = buildStubFailureManifest(
-					bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
-					sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd,
+					stSavedAt, sCmdline, schemaInfo, aAnomalies, sel,
 					e.msg, Clock.currTime()
 				);
 				writeManifest(sSiblingMfst, failed);
@@ -2709,8 +2885,8 @@ private int cmdSave(string[] pArgs){
 	// manifest carrying high-water marks, l0_partial entries, and the
 	// rest of the provenance.
 	JSONValue manifest = buildSaveManifest(
-		!bPartial, stSavedAt, sCmdline, schemaInfo, aHighWater, aPartial,
-		aAnomalies, sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd
+		stSavedAt, sCmdline, schemaInfo, aHighWater, aPartial,
+		aAnomalies, sel
 	);
 	try { writeManifest(sFinalMfst, manifest); }
 	catch(Exception e){
