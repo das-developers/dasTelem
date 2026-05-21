@@ -1429,7 +1429,7 @@ private struct L0PartialStats {
 // One entry in dastlm.json's l0_partial[] array.
 private struct L0PartialEntry {
 	string sTable;
-	string sRelFile;  // path relative to BACKUP_DIR root, e.g. "l0_extras/foo.pgcopy.bin"
+	string sRelFile;  // path relative to BACKUP_DIR root, e.g. "level0/foo.pgcopy"
 	long   nBytes;
 	L0PartialStats stats;
 }
@@ -1807,11 +1807,11 @@ private Pid spawnCopyOutL0(ClusterInfo cluster, string sSrcDb, string sTable,
 // per-table work in typical telemetry windows.
 //
 // Returns one L0PartialEntry per table (empty tables included; their
-// .pgcopy.bin file contains just the PGCOPY header + trailer and the
+// .pgcopy file contains just the PGCOPY header + trailer and the
 // stats.bEmpty flag tells stage not to bother loading them).
 private L0PartialEntry[] copyOutAllL0Partials(
 	Connection conn, ClusterInfo cluster, string sSrcDb,
-	string[] aTables, string sExtrasDir,
+	string[] aTables, string sLevel0Dir,
 	long ttBeg, long ttEnd, bool bHasBeg, bool bHasEnd, int nJobs
 ){
 	L0PartialEntry[] aOut;
@@ -1834,7 +1834,7 @@ private L0PartialEntry[] copyOutAllL0Partials(
 
 		foreach(i; nIdx .. nEnd){
 			string sTable = aTables[i];
-			string sFile  = buildPath(sExtrasDir, sTable ~ ".pgcopy.bin");
+			string sFile  = buildPath(sLevel0Dir, sTable ~ ".pgcopy");
 			infof("  COPY-out: %s -> %s", sTable, sFile);
 			auto pid = spawnCopyOutL0(cluster, sSrcDb, sTable, sFile,
 			                          ttBeg, ttEnd, bHasBeg, bHasEnd);
@@ -1856,7 +1856,7 @@ private L0PartialEntry[] copyOutAllL0Partials(
 		foreach(j; 0 .. aBatchPids.length){
 			L0PartialEntry e;
 			e.sTable   = aBatchTables[j];
-			e.sRelFile = "l0_extras/" ~ aBatchTables[j] ~ ".pgcopy.bin";
+			e.sRelFile = "level0/" ~ aBatchTables[j] ~ ".pgcopy";
 			e.nBytes   = DirEntry(aBatchFiles[j]).size;
 			e.stats    = aStats[nIdx + j];
 			aOut ~= e;
@@ -2118,26 +2118,27 @@ private JSONValue buildSaveManifest(
 	return root;
 }
 
-// Write the manifest with pretty-printing so an operator can read it
-// without piping through jq.  std.json.toJSON's prettyPrint option emits
-// 4-space indentation and sorts keys lexicographically -- the latter is
-// a bit unfortunate for our preferred top-level ordering, but the cost
-// of writing our own walker isn't worth it.
+// Write a manifest JSON to a specific file path.  Path-based rather
+// than directory-based so the same routine handles both the in-dir
+// dastlm.json and the pre-pg_dump sibling stub.
 //
-// Write goes to dastlm.json.tmp first, then rename() swaps it into
-// place.  rename() within a single directory on POSIX is atomic -- a
-// reader sees either the prior dastlm.json or the new one, never a
-// half-written file even if the process is SIGKILL'd mid-write.
-private void writeDastlmJson(string sOutDir, JSONValue manifest){
+// Write goes to <path>.tmp first, then rename() swaps it into place.
+// rename() within a single directory on POSIX is atomic -- a reader
+// sees either the prior file or the new one, never a half-written
+// file even if the process is SIGKILL'd mid-write.
+private void writeManifest(string sFilePath, JSONValue manifest){
 	import std.file: rename;
-	string sPath    = buildPath(sOutDir, "dastlm.json");
-	string sTmpPath = buildPath(sOutDir, "dastlm.json.tmp");
+	string sTmpPath = sFilePath ~ ".tmp";
 	{
 		auto f = File(sTmpPath, "w");
 		scope(exit) f.close();
-		f.writeln(toJSON(manifest, true));
+		// doNotEscapeSlashes suppresses the default '/' -> '\/' rendering,
+		// which is valid JSON but visually noisy for file paths in our
+		// manifest.  std.json picks the HTML-safe form by default; we
+		// don't embed the file in script tags so it isn't useful here.
+		f.writeln(toJSON(manifest, true, JSONOptions.doNotEscapeSlashes));
 	}
-	rename(sTmpPath, sPath);
+	rename(sTmpPath, sFilePath);
 }
 
 // Total bytes of a directory tree (recursive).  Used in the post-save
@@ -2195,7 +2196,7 @@ private int cmdSave(string[] pArgs){
 		With -b and/or -e set, save_scope='subset': L0 bulk rows outside
 		[begin, end] are excluded from the pg_dump output (via
 		--exclude-table-data) and the in-window rows are written as
-		PGCOPY-binary files under <BACKUP_DIR>/l0_extras/, one per L0
+		PGCOPY-binary files under <BACKUP_DIR>/level0/, one per L0
 		table.  dastlm.json lists them with row/byte counts and tt2k
 		bounds so the downstream stage step can load them.  The pg_dump
 		output remains a valid -Fd directory -- pg_restore on it will
@@ -2423,10 +2424,19 @@ private int cmdSave(string[] pArgs){
 		      aAnomalies.length);
 	}
 
-	// Compute output directory and check pre-existence.
-	string sLeaf = saveLeafName(sSrcDb, !bPartial);
-	string sOutPath = sOutDir.empty ? sLeaf : buildPath(sOutDir, sLeaf);
-	bool bCreatedDir = false;
+	// Compute output paths.  pg_dump -Fd creates the leaf directory
+	// itself and refuses any existing directory that isn't empty, so we
+	// can't pre-create the leaf and drop dastlm.json in before pg_dump
+	// runs.  Solution: write the pre-pg_dump stub manifest to a SIBLING
+	// file at <outdir>/<leaf>.json (the parent dir is necessarily
+	// writable since the operator picked it), then after pg_dump creates
+	// the leaf we rename the sibling into place as <leaf>/dastlm.json.
+	string sLeaf       = saveLeafName(sSrcDb, !bPartial);
+	string sOutBase    = sOutDir.empty ? "." : sOutDir;
+	string sOutPath    = buildPath(sOutBase, sLeaf);
+	string sSiblingMfst = buildPath(sOutBase, sLeaf ~ ".json");
+	string sFinalMfst   = buildPath(sOutPath, "dastlm.json");
+
 	if(sOutPath.exists){
 		if(!sOutPath.isDir){
 			errorf("output path exists and is not a directory: %s", sOutPath);
@@ -2438,90 +2448,116 @@ private int cmdSave(string[] pArgs){
 			       "replace it.");
 			return 3;
 		}
-	} else {
-		try { mkdirRecurse(sOutPath); bCreatedDir = true; }
+		// Empty existing dir is fine -- pg_dump accepts that case.
+	}
+	if(sSiblingMfst.exists){
+		errorf("sibling manifest from a prior failed save is present: %s",
+		       sSiblingMfst);
+		errorf("Refusing to overwrite; remove it if you mean to replace it.");
+		return 3;
+	}
+	if(!sOutDir.empty && !sOutDir.exists){
+		try { mkdirRecurse(sOutDir); }
 		catch(Exception e){
-			errorf("could not create %s: %s", sOutPath, e.msg);
+			errorf("could not create parent directory %s: %s",
+			       sOutDir, e.msg);
 			return 3;
 		}
 	}
 	infof("output directory: %s", sOutPath);
 
-	// Capture saved_at as close as possible to the dump start.  pg_dump's
-	// own timestamp inside toc.dat is authoritative for the cluster; this
-	// is the dastlm save-side companion.
 	auto stSavedAt = Clock.currTime();
 
-	// Write a stub dastlm.json marked status='failed' BEFORE pg_dump
-	// runs.  Any interruption (Ctrl-C, crash, hard error) between here
-	// and the success-path overwrite below leaves the directory marked
-	// as failed.  On success we overwrite this with the full manifest.
+	// Write the pre-pg_dump stub to the sibling location.  Any failure
+	// from here until the pivot leaves this sibling .json on disk as the
+	// forensic record of the attempt.
 	try {
 		JSONValue stub = buildStubFailureManifest(
 			bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
 			sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd
 		);
-		writeDastlmJson(sOutPath, stub);
+		writeManifest(sSiblingMfst, stub);
 	} catch(Exception e){
-		errorf("could not write initial dastlm.json: %s", e.msg);
-		// Narrow cleanup: if writing the stub failed before any other
-		// file landed in the dir AND we created the dir, remove it so
-		// the operator can retry without a manual rm.
-		if(bCreatedDir && isDirectoryEmpty(sOutPath)){
-			import std.file: rmdir;
-			try { rmdir(sOutPath); }
-			catch(Exception){ /* best-effort cleanup; ignore */ }
-		}
+		errorf("could not write sibling stub manifest %s: %s",
+		       sSiblingMfst, e.msg);
 		return 3;
 	}
 
-	// pg_dump + L0 partials.  Wrapped in one try/catch so any failure
-	// leaves the stub manifest in place as the failure marker; no extra
-	// work needed in the catch beyond logging.  Excludes L0 row data
-	// when in subset mode -- the per-L0 extras files fill in the rows.
+	// pg_dump + pivot + L0 partials.  pg_dump creates sOutPath; once it
+	// returns we rename the sibling into the dir as dastlm.json (the
+	// "pivot").  Any subsequent failure overwrites that dastlm.json with
+	// the specific error_msg.  A pg_dump failure BEFORE the dir was
+	// created leaves the sibling in place, which we update with the
+	// specific error so the operator can see what happened.
 	L0PartialEntry[] aPartial;
 	try {
 		runPgDumpForSave(cluster, sSrcDb, sOutPath, nJobs, bPartial);
+
+		// Pivot: atomic rename of sibling .json into the freshly-created
+		// dir as dastlm.json.  POSIX rename is atomic within one
+		// filesystem; sibling and dir live in the same parent so this
+		// always holds.
+		import std.file: rename;
+		rename(sSiblingMfst, sFinalMfst);
+		infof("manifest pivoted: %s -> %s", sSiblingMfst, sFinalMfst);
+
 		if(bPartial){
-			string sExtrasDir = buildPath(sOutPath, "l0_extras");
-			mkdirRecurse(sExtrasDir);
+			string sLevel0Dir = buildPath(sOutPath, "level0");
+			mkdirRecurse(sLevel0Dir);
 			aPartial = copyOutAllL0Partials(conn, cluster, sSrcDb, aL0Tables,
-			                                sExtrasDir, ttBeg, ttEnd,
+			                                sLevel0Dir, ttBeg, ttEnd,
 			                                bHasBeg, bHasEnd, nJobs);
 		}
 	} catch(Exception e){
 		errorf("save failed: %s", e.msg);
-		// Overwrite the stub with a failure manifest carrying the specific
-		// error_msg and a failed_at timestamp.  If THIS write also fails
-		// (disk full, permission, etc.), the original generic-message stub
-		// stays in place -- still status='failed', just less informative.
+		// Decide where to land the specific-error manifest.  If pg_dump
+		// got far enough to create the dir we may have pivoted already
+		// (or be in the awkward middle where pivot itself failed).
+		// Prefer dir/dastlm.json when the dir exists; rescue the sibling
+		// into the dir first if the pivot didn't complete.
 		try {
-			JSONValue failed = buildStubFailureManifest(
-				bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
-				sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd,
-				e.msg, Clock.currTime()
-			);
-			writeDastlmJson(sOutPath, failed);
-			warnf("%s/dastlm.json updated with error_msg + failed_at",
-			      sOutPath);
+			if(sOutPath.exists && sOutPath.isDir){
+				// If a stray sibling is still here, move it into the dir
+				// best-effort before we overwrite.
+				if(sSiblingMfst.exists){
+					import std.file: rename;
+					try { rename(sSiblingMfst, sFinalMfst); }
+					catch(Exception){ /* best-effort; we overwrite below */ }
+				}
+				JSONValue failed = buildStubFailureManifest(
+					bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
+					sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd,
+					e.msg, Clock.currTime()
+				);
+				writeManifest(sFinalMfst, failed);
+				warnf("%s written with error_msg + failed_at", sFinalMfst);
+			} else if(sSiblingMfst.exists){
+				JSONValue failed = buildStubFailureManifest(
+					bPartial, stSavedAt, sCmdline, schemaInfo, aAnomalies,
+					sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd,
+					e.msg, Clock.currTime()
+				);
+				writeManifest(sSiblingMfst, failed);
+				warnf("%s updated with error_msg + failed_at", sSiblingMfst);
+			} else {
+				warnf("no manifest location available to record failure");
+			}
 		} catch(Exception e2){
-			warnf("could not update dastlm.json with error details: %s",
-			      e2.msg);
-			warnf("(generic 'failed' stub from save start remains in place)");
+			warnf("could not record failure to manifest: %s", e2.msg);
 		}
 		return 3;
 	}
 
-	// Success: overwrite the stub with the full status='completed'
+	// Success: overwrite dastlm.json with the full status='completed'
 	// manifest carrying high-water marks, l0_partial entries, and the
 	// rest of the provenance.
 	JSONValue manifest = buildSaveManifest(
 		!bPartial, stSavedAt, sCmdline, schemaInfo, aHighWater, aPartial,
 		aAnomalies, sBegin, sEnd, ttBeg, ttEnd, bHasBeg, bHasEnd
 	);
-	try { writeDastlmJson(sOutPath, manifest); }
+	try { writeManifest(sFinalMfst, manifest); }
 	catch(Exception e){
-		errorf("could not write success dastlm.json: %s", e.msg);
+		errorf("could not write success manifest %s: %s", sFinalMfst, e.msg);
 		warnf("dump succeeded but manifest is stale; treat %s as failed",
 		      sOutPath);
 		return 3;
