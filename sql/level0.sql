@@ -278,6 +278,29 @@ $do$ language plpgsql;
 
 grant execute on function getl0table(int, text) to tlm_read;
 
+
+-- Bump mtime on L0 row updates ----------------------------------------------
+--
+-- A function to be attached as a "BEFORE UPDATE" trigger on the bulk packet
+-- storage tables.  It bumps the mtime column to current UTC when a row is 
+-- modified.
+-- 
+-- mtime really is supposed to be a record of when things changed, so don't 
+-- do the following unless you *really* have to for some extreme reason:
+-- 
+--     alter table l0xxx_t disable trigger mtime_l0xxx_t;
+--     update l0xxx_t set ... where ...;
+--     alter table l0xxx_t enable  trigger mtime_l0xxx_t;
+
+create or replace function trig_l0_mtime() returns trigger
+as $do$
+begin
+	new.mtime := now() at time zone 'utc';
+	return new;
+end;
+$do$ language plpgsql;
+
+
 -- Get an L0 table Name, creating it if does not exist -----------------------
 --
 -- This is a major security aspect of the database.  RW users can create
@@ -321,6 +344,14 @@ begin
 		-- Allow the read-write role to insert and update these data, but not
 		-- delete them.
 		execute format('grant insert,update on %I to tlm_write;', sTable);
+
+		-- Bump mtime on update, typically needed for SCLK-SCET correlation 
+		-- corrections.
+		execute format( 
+			'create trigger mtime_%s before update on %I '
+			'for each row execute function trig_l0_mtime();',
+			sTable, sTable
+		);
 		
 	end if;
 
