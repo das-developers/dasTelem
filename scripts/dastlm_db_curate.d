@@ -1423,8 +1423,6 @@ private MergeResult mergeBulkTable(Connection temp, Connection target,
 	r.src_rows     = temp.exec(sCountSql)[0][0].as!string.to!long;
 	r.tgt_rows_pre = target.exec(sCountSql)[0][0].as!string.to!long;
 
-	infof("  %s: src=%d, tgt_pre=%d", sTable, r.src_rows, r.tgt_rows_pre);
-
 	target.exec("BEGIN");
 	scope(failure) target.exec("ROLLBACK");
 
@@ -1470,7 +1468,7 @@ private MergeResult mergeBulkTable(Connection temp, Connection target,
 
 	// Pump bytes from psql stdout to target.putCopyData with periodic
 	// progress logs (every ~10s of wall time, so a 10GB table doesn't
-	// look hung between its "src=N, tgt_pre=M" and "inserted=X" lines).
+	// look hung waiting for its single per-table completion line).
 	ubyte[65536] aBuf;
 	ulong nBytes = 0;
 	auto tStart      = MonoTime.currTime;
@@ -1522,8 +1520,14 @@ private MergeResult mergeBulkTable(Connection temp, Connection target,
 
 	target.exec("COMMIT");
 
-	infof("  %s: inserted=%d, skipped=%d",
-	      sTable, r.rows_inserted, r.rows_skipped);
+	// One-line per-table progress, padded so columns line up across
+	// rows of typical telemetry counts (9-wide handles up to 999M --
+	// fine for every spacecraft except possibly Parker Solar Probe).
+	// INS is the rightmost column because that's the value an operator
+	// watching merge tick by actually cares about (the rest is context).
+	infof("  %-22s SRC %9d  DEST %9d  SKIP %9d  INS %9d",
+	      sTable, r.src_rows, r.tgt_rows_pre,
+	      r.rows_skipped, r.rows_inserted);
 	return r;
 }
 
@@ -1561,8 +1565,16 @@ private void finishRun(Connection target, long runId, string sStatus,
 }
 
 // Post-run console summary.  Pulls authoritative data from merge_tbl_t
-// so the report stays correct even after a crash-resume.
+// so the report stays correct even after a crash-resume.  Goes to
+// stdout (like diff's report) so a shell pipeline can capture and
+// post-process it without INFO-prefix noise.  Column widths match the
+// inline per-table progress (9-wide counts) so the summary is visually
+// continuous with what scrolled past during the run.
 private void reportSummary(Connection target, long runId){
+	enum int TBL_W  = 22;
+	enum int CNT_W  = 9;
+	enum int STAT_W = 10;
+
 	auto res = target.exec(format(
 		"SELECT target_table, src_rows, rows_inserted, rows_skipped, status, "~
 		"COALESCE(error_msg, '') "~
@@ -1570,21 +1582,30 @@ private void reportSummary(Connection target, long runId){
 		runId
 	));
 
-	infof("");
-	infof("merge summary (run_id=%d):", runId);
-	infof("  %-32s %12s %12s %12s  %-10s",
-	      "table", "src_rows", "inserted", "skipped", "status");
-	infof("  %s", "-".replicate(32+1+12+1+12+1+12+2+10));
+	stdout.writeln();
+	stdout.writefln("merge summary (run_id=%d):", runId);
+	stdout.writefln("%-*s %*s %*s %*s  %-*s",
+	                TBL_W,  "table",
+	                CNT_W,  "src",
+	                CNT_W,  "skipped",
+	                CNT_W,  "inserted",
+	                STAT_W, "status");
+	stdout.writeln("-".replicate(
+	    TBL_W + 1 + CNT_W + 1 + CNT_W + 1 + CNT_W + 2 + STAT_W));
 	foreach(i; 0 .. res.length){
-		string  sTbl  = res[i][0].as!string;
-		string  sSrc  = res[i][1].isNull ? "-" : res[i][1].as!string;
-		string  sIns  = res[i][2].isNull ? "-" : res[i][2].as!string;
-		string  sSkp  = res[i][3].isNull ? "-" : res[i][3].as!string;
-		string  sStat = res[i][4].as!string;
-		string  sErr  = res[i][5].as!string;
-		infof("  %-32s %12s %12s %12s  %-10s%s",
-		      sTbl, sSrc, sIns, sSkp, sStat,
-		      sErr.empty ? "" : "  err=" ~ sErr);
+		string sTbl  = res[i][0].as!string;
+		string sSrc  = res[i][1].isNull ? "-" : res[i][1].as!string;
+		string sIns  = res[i][2].isNull ? "-" : res[i][2].as!string;
+		string sSkp  = res[i][3].isNull ? "-" : res[i][3].as!string;
+		string sStat = res[i][4].as!string;
+		string sErr  = res[i][5].as!string;
+		stdout.writefln("%-*s %*s %*s %*s  %-*s%s",
+		                TBL_W,  sTbl,
+		                CNT_W,  sSrc,
+		                CNT_W,  sSkp,
+		                CNT_W,  sIns,
+		                STAT_W, sStat,
+		                sErr.empty ? "" : "  err=" ~ sErr);
 	}
 }
 
