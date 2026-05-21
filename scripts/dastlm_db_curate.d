@@ -1777,9 +1777,15 @@ private PrivCheck[] checkTablePermsSelect(Connection conn, string[] aTables){
 // Same shape as checkTablePermsSelect but against has_sequence_privilege.
 // pg_dump tries to read each sequence's current value, which needs SELECT
 // (or USAGE) on the sequence object -- distinct from SELECT on the parent
-// table that owns the bigserial.  We only audit dasTelem-managed sequences
-// declared in SEQUENCES_DASTELEM; other sequences in the DB are pg_dump's
-// problem to report if it cannot read them.
+// table that owns the bigserial.
+//
+// SEQUENCES_DASTELEM lists every sequence the dasTelem schema MIGHT have,
+// but not every sequence exists on every dasTelem DB.  Source-only DBs
+// like tracers_tlm never received a merge and so never grew merge_t /
+// merge_t_run_id_seq.  We LEFT JOIN information_schema.sequences so
+// non-existent sequences come back NULL, and the caller treats those as
+// "no check needed" (pg_dump won't try to read a sequence that isn't
+// there, so there's nothing to preflight).
 private PrivCheck[] checkSequencePermsSelect(Connection conn, string[] aSeqs){
 	if(aSeqs.length == 0) return [];
 
@@ -1790,25 +1796,36 @@ private PrivCheck[] checkSequencePermsSelect(Connection conn, string[] aSeqs){
 	string sQuery = format(
 		"WITH s(seq) AS (SELECT unnest(ARRAY[%s])) "~
 		"SELECT s.seq, "~
-		"       has_sequence_privilege(current_user, "~
-		"           'public.' || quote_ident(s.seq), 'SELECT') "~
-		"FROM s",
+		"       CASE WHEN i.sequence_name IS NULL THEN NULL "~
+		"            ELSE has_sequence_privilege(current_user, "~
+		"                 'public.' || quote_ident(s.seq), 'SELECT') "~
+		"       END "~
+		"FROM s "~
+		"LEFT JOIN information_schema.sequences i "~
+		"  ON i.sequence_schema = 'public' AND i.sequence_name = s.seq",
 		sArr
 	);
 
 	auto res = conn.exec(sQuery);
-	bool[string] aResMap;
+	PrivCheck[] aOut;
+	bool[string] aPermMap;
+	bool[string] aSeenMap;
 	foreach(i; 0 .. res.length){
 		string sName = res[i][0].as!string;
-		string sVal  = res[i][1].as!string;
-		aResMap[sName] = (sVal == "t" || sVal == "true");
+		aSeenMap[sName] = true;
+		if(res[i][1].isNull){
+			// Sequence not present on this DB -- treat as "not applicable
+			// here, no preflight needed".
+			aPermMap[sName] = true;
+		} else {
+			string sVal = res[i][1].as!string;
+			aPermMap[sName] = (sVal == "t" || sVal == "true");
+		}
 	}
-
-	PrivCheck[] aOut;
 	foreach(s; aSeqs){
 		PrivCheck pc;
 		pc.sTable = s;
-		pc.bCanRead = (s in aResMap) !is null ? aResMap[s] : false;
+		pc.bCanRead = (s in aPermMap) !is null ? aPermMap[s] : false;
 		aOut ~= pc;
 	}
 	return aOut;
