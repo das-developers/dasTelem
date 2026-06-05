@@ -73,6 +73,18 @@ you change one, change both.
 
 See docs/merge_cookbook.sh for the full curate workflow walkthrough.
 
+## Level 2 stream packet IDs (known gap)
+
+A das stream requires packet IDs unique within the stream, and an L2
+stream is one COLLECTION's datasets x instances interleaved.  The packet
+ID is `tset_ds_inst_t.l2id`, scoped per (collection, dataset, instance)
+but with NO `unique(collection, l2id)` constraint.  Two datasets -- or
+two instances of one dataset -- can collide on `l2id`, producing an
+invalid heterogeneous stream.  Masked today because every loaded
+collection streams a single instance.  See bug_l2id_stream_uniqueness.md.
+Fix is a collection-scoped uniqueness constraint; the L2 reader assumes
+collection-unique `l2id` once it lands.
+
 ## D scripts in scripts/
 
 Conventions matching the existing dastlm_* tools:

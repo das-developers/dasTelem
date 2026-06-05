@@ -168,7 +168,16 @@ int main(string[] pArgs){
 		"params|P",
 		"Select the parameters (variables) that should be output using a comma separated
 		list. The parameters available in each dataset vary greatly.  To get a list of
-		parameters in a dataset use -L.", &sParams
+		parameters in a dataset use -L.", &sParams,
+
+		"wait|w",
+		"After the initial data are sent, keep the connection open and stream new
+		rows as they are inserted (via LISTEN/NOTIFY) instead of exiting.  Not yet
+		implemented; reserved.", &bWait,
+
+		"realtime|r",
+		"Like --wait, but pace re-queried rows to their natural cadence for live
+		display.  Implies --wait.  Not yet implemented; reserved.", &bRealTime
 
 	)) return 13;
 
@@ -232,19 +241,18 @@ int main(string[] pArgs){
 	     coordinates.
 	*/
 
-	// knows how to make headers, packets and ask for data
-	auto streamer = DbStreamer!RtDbReader(conn, sColl, sInst, pDs, pParams);
+	// --realtime implies --wait
+	if(bRealTime) bWait = true;
 
-	// encapsalating the query request, could be other encapsalators
-	auto qi = streamer.timeQueryInfo();
-
-	// db reader uses class (aka Heap) semantics
-	auto pReader = new RtDbReader(qi, conn, dtBeg, dtEnd, bWait, bRealTime);
-
-	// run it
+	// The streamer reads the tset_* metadata, builds the |Sx| + |Hx| headers
+	// and one TableReader per dataset, then yields ubyte[] chunks: the header
+	// blob first, then one |Pd| packet per row in global time order.
 	size_t uPktsOut = 0;
 	try{
-		streamer.stream(pReader).tee!( _ => uPktsOut++).flushBinWriter;
+		auto streamer = DbStreamer!DASVER(
+			conn, sColl, sInst, pDs, pParams, dtBeg, dtEnd, rPad, bWait, bRealTime
+		);
+		streamer.tee!( _ => uPktsOut++).flushBinWriter;
 	}
 	catch(Exception ex){
 		if(uPktsOut == 0)
@@ -255,13 +263,16 @@ int main(string[] pArgs){
 
 
 	string sBeg = dtBeg.isoc();
-	string sEnd = dtBeg.isoc();
-	if(uPktsOut < 2)
+	string sEnd = dtEnd.isoc();
+	// uPktsOut counts the header blob (1) plus one element per packet.  Under
+	// --wait, zero data is normal (keep listening), so only flag NoData in the
+	// batch case.  The header element makes the data-present threshold 2.
+	if(!bWait && uPktsOut < 2)
 		writeException!DASVER(
 			StreamExc.NoData, format!"No data in range %s to %s"(sBeg, sEnd)
 		);
 	else
-		infof("%u packets output for range %s to %s", uPktsOut, sBeg, sEnd);
+		infof("%u stream elements output for range %s to %s", uPktsOut, sBeg, sEnd);
 
 	return 0;
 }
@@ -414,7 +425,10 @@ where pname = 'title' and collection = $1", sOnlyCat);
 
 		mColls[sOnlyCat].sSchema = _s(mTbl[0]["dbschema"]);
 
-		if(! mTbl[0]["pname"].isNull)
+		// The WHERE clause already filters to pname='title', so a surviving
+		// row's pval IS the title.  Guard on pval (the left join can yield a
+		// NULL pval if the collection has no title property at all).
+		if(! mTbl[0]["pval"].isNull)
 			mColls[sOnlyCat].sTitle = _s(mTbl[0]["pval"]);
 	}
 	else{
@@ -465,7 +479,11 @@ where pname = 'title' and collection = $1", sOnlyCat);
 			string sDs = _s(row["dataset"]);
 			if(!(sDs in coll.mDs))
 				coll.mDs[sDs] = DsInfo();
-			
+
+			// Left join: a dataset with no properties yields NULL pname/pval.
+			if(row["pname"].isNull())
+				continue;
+
 			string sPropVal  = _s(row["pval"]);
 			switch(_s(row["pname"])){
 			case "title":  coll.mDs[sDs].sTitle = sPropVal; break;
@@ -502,7 +520,10 @@ where collection = $1 order by dataset, param, pname;", sColl);
 				coll.mDs[sDs].mDims[sDim] = DimInfo(_s(row["pdim"]) );
 
 			DimInfo* pDim = &(coll.mDs[sDs].mDims[sDim]);
-			if(_s(row["pname"]) == "title")
+			// pdim/axis come from tset_ds_dim_t (always present); pname/pval
+			// come from the left-joined prop table and are NULL for a
+			// property-less dimension.
+			if(!row["pname"].isNull() && _s(row["pname"]) == "title")
 				pDim.sTitle = _s(row["pval"]);
 			if(!row["axis"].isNull()) pDim.sAxis = _s(row["axis"]);
 		}

@@ -1,263 +1,1048 @@
-/++ Stream pre-parsed time series data from the database +/
+/++ Stream pre-parsed (Level 2) time-series table data from the database as a
+ +  das2/das3 stream.
+ +
+ +  This is the L2 analog of the L0 packet reader (dastelem.dbase Lv0DbReader):
+ +  instead of CCSDS packet blobs it reads typed SQL columns and emits one das
+ +  stream packet per row.  The whole translation is driven by the tset_* and
+ +  cal_frame_t metadata tables -- there are no telemetry decisions in this code,
+ +  only a faithful mapping from (metadata + row data) to a legal das stream.
+ +
+ +  Milestone 1 scope: external rank-1 datasets, an internal geometric vector
+ +  (e.g. a GSM 3-vector), multiple `use` roles per dimension, heterogeneous
+ +  multi-dataset streams via a client-side k-way time merge, batch (time-sorted)
+ +  output.  Real-time (-w) and das2 output are architected for but not built
+ +  here; see docs/l2db_reader/.
+ +
+ +  Composition (reference+offset -> value, norm = magnitude, min/max/std_dev =
+ +  aspects) is the CONSUMER's job, performed per-dimension by role.  This encoder
+ +  never composes: it emits each variable tagged with its `use` and adds nothing.
+ +
+ +  AUTHOR: Chris Piker <chris-piker@uiowa.edu> via Claude Opus 4.8 (1M context)
+ +/
 
 module dastelem.dbstream;
 
-import std.algorithm: canFind, countUntil, map;
-import std.array:     array, join;
+import std.algorithm: canFind, countUntil, filter, map, sort;
+import std.array:     appender, array, join, Appender;
+import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
+import std.string:    representation, split;
+import std.typecons:  Rebindable;
 
-// TODO: Remove
-import std.stdio:     writeln;
-
-import das2.log:       loglevel, debugf, DASLOG_DEBUG;
+import das2.log:       loglevel, debugf, infof, warnf, DASLOG_DEBUG;
 import das2.time:      DasTime;
-import das2.producer:  Property;
+import das2.units:     Units, UNIT_US2000;
+import das2.producer:  Frame, Property, PktBuf, ProdException, StreamExc,
+                       StreamFmt, TagType, USE_HEAP, writeStreamHeader;
 
-import dastelem.dbase: Answer, Connection, DBContentException, Row, 
-                       QueryParams, TimeQueryInfo, Value, as, query, rangify;
+import dastelem.dbase: Answer, Connection, DBContentException, QueryParams,
+                       Row, Value, as, asArray, query, rangify;
+import dastelem.dbtime: TimeCoord, TimeKey, KeyVariant, TimeStore, timeStoreOf,
+                       chooseVariant, keyLess;
 
 
 /* ************************************************************************* */
 /* Little utilities */
 
-private string _s(in Value v){  return v.as!(string); }
+private string _s(in Value v){ return v.as!(string); }
 
 private Property _toProp(Row row){
-	return Property( 
-		row["pname"].as!string, row["ptype"].as!string, 
+	return Property(
+		row["pname"].as!string, row["ptype"].as!string,
 		row["pval"].as!string, row["punits"].as!string
 	);
 }
 
+/* Recommended plot scheme from the set of coordinate axis letters.  Mirrors
+ + config.d _recPlotScheme so L2 datasets get the same hint L1 datasets do. */
+private string _plotScheme(string[] pAxes){
+	string sBase;
+	if(      ["r","θ","φ"].map!(s => pAxes.canFind(s)).array.all) sBase = "spherical";
+	else if( ["φ","θ","a"].map!(s => pAxes.canFind(s)).array.all) sBase = "spherical";
+	else if( ["ρ","φ","z"].map!(s => pAxes.canFind(s)).array.all) sBase = "cylindrical";
+	else if( ["r","φ"    ].map!(s => pAxes.canFind(s)).array.all) sBase = "polar";
+	else if( ["x","y","z"].map!(s => pAxes.canFind(s)).array.all) sBase = "cartesian3d";
+	else sBase = "cartesian2d";
+	return sBase;
+}
+
+private bool all(bool[] b){ foreach(v; b) if(!v) return false; return true; }
+
+/* Coordinate plot-axis order, used to order <coord> elements and pick the
+ + dataset plot scheme.  Matches dbstream/codec aCoOrder. */
+private static immutable string[] aCoOrder = ["x","y","ρ","r","θ","φ","z","a"];
+
 
 /* ************************************************************************* */
+/* Output encoding derived from a backing-table column's SQL type.
+ +
+ + We preserve the source precision (float4 stays 4 bytes, not upcast to 8) so
+ + the stream is both faithful and bandwidth-cheap.  Host is little-endian and
+ + das clients byte-swap as needed, so everything goes out LE. */
 
-struct DimHandler {
-	string sName;
+enum PgKind { F4, F8, I2, I4, I8, TXT, UNKNOWN }
+
+struct ColEnc {
+	PgKind kind = PgKind.UNKNOWN;
+	string sEnc;     // das encoding token: LEreal | LEint | utf8
+	int    nBytes;   // itemBytes; -1 means variable length (text)
+	string sFill;    // fill string for the <packet> header
+}
+
+// information_schema.columns surface for one column.  udt_name carries the
+// concrete storage type (float4/int8/...) and, for an array column, the element
+// type prefixed with '_' (e.g. real[] -> data_type 'ARRAY', udt_name '_float4').
+struct ColInfo { string dataType; string udtName; }
+
+// Resolve the per-element encoding from a column's udt_name.  Array columns map
+// to their *element* encoding (the array-ness is tracked on the VarEmitter);
+// itemBytes is therefore the element width either way.
+ColEnc colEnc(ColInfo ci){
+	string udt = (ci.dataType == "ARRAY" && ci.udtName.length && ci.udtName[0] == '_')
+		? ci.udtName[1 .. $] : ci.udtName;
+	ColEnc e;
+	switch(udt){
+	case "float4": e = ColEnc(PgKind.F4, "LEreal", 4, "NaN"); break;
+	case "float8": e = ColEnc(PgKind.F8, "LEreal", 8, "NaN"); break;
+	case "int2":   e = ColEnc(PgKind.I2, "LEint",  2, to!string(short.min)); break;
+	case "int4":   e = ColEnc(PgKind.I4, "LEint",  4, to!string(int.min));   break;
+	case "int8":   e = ColEnc(PgKind.I8, "LEint",  8, to!string(long.min));  break;
+	case "text":
+	case "varchar":
+	case "bpchar": e = ColEnc(PgKind.TXT, "utf8", -1, ""); break;
+	default:
+		throw new DBContentException(format!(
+			"Backing-table column type '%s' (udt %s) is not supported by the L2 reader"
+		)(ci.dataType, ci.udtName));
+	}
+	return e;
 }
 
 
-struct InstHandler {
-	string sName;
-	string sTable;
-	short nPktId;
-}
+/* ************************************************************************* */
+/* One variable (a single param+use): pure row -> bytes, knows nothing about
+ + streams beyond its own header fragment.  Composition is NOT done here. */
 
-struct DsHandler {
-	string sName;
-	InstHandler[string] mInst;  // Listing of number of instances of the dataset
-	Property[] pProps;
-	DimHandler[] pDims;  // Use an array because these are ordered
+struct VarEmitter {
+	string   sUse;        // das VarRole: center, reference, offset, norm, std_dev, ...
+	string   sSemantic;   // datetime | integer | real | ...
+	string   sUnits;
+	short    nComps = 1;  // 1 for a scalar; component count for a vector
+	bool     bVector;
+	int[]    pShape;      // {record[,sample]}; inner sample axis > 0 == waveform
+	string   sSystem;     // pre-formatted: system="cartesian"   (vector only)
+	string   sDirs;       // pre-formatted: sysorder="0;1;2"     (vector only)
+	string   sIndex = "*";// external index shape (rank 1 -> "*")
+	ColEnc   enc;
+	string[] pSrcCols;    // source column name(s), in component order (transient:
+	                      // resolved to enc + pColIdx once table types are known)
+	int[]    pColIdx;     // positions in the SELECT row, in dirs/component order
+	Property[] pProps;    // var-level properties (incl. synthesized compLabel)
 
-	// Make a dataset with it's first instance
-	this(string sName, string sInst, string sTable, short nId)
-	{
-		this.sName = sName; 
-		mInst[sInst] = InstHandler(sInst, sTable, nId);
-	}
+	// Array-column vectors: one source column whose per-row array carries all
+	// nComps components (vs the multi-column model where each component is its
+	// own scalar column).  pElemOrder[outputPos] = array element index feeding
+	// that component (inverse of dirs); identity for dirs {0,1,2}.
+	bool     bArrayCol;
+	int[]    pElemOrder;
+	string   sWarnId;     // "dataset/param" tag for per-row length warnings
+	string[] pCnames;     // component labels (das2 splits a vector into named planes)
 
-	size_t add(string sInst, string sTable, short nId){
-		enforce( !(sInst in mInst), "Instance already defined!");
-		mInst[sInst] = InstHandler(sInst, sTable, nId);
-		return mInst.length;
-	}
+	void writeHeader(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
+		string sShape = format!" index=\"%s\""(sIndex);
+		if(bVector)
+			pkt.writef!(
+				"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\"%s %s %s units=\"%s\">\n"
+			)(nComps, sUse, sSemantic, sShape, sSystem, sDirs, sUnits);
+		else
+			pkt.writef!"    <scalar use=\"%s\" semantic=\"%s\"%s units=\"%s\">\n"(
+				sUse, sSemantic, sShape, sUnits
+			);
 
-	size_t add(Property prop){
-		pProps ~= [prop];
-		return pProps.length;
-	}
-
-	bool hasInst(string sInst){
-		return ((sInst in mInst) !is null);
-	}
-	
-	bool hasDim(string sDim){
-		foreach(ref dim; pDims){
-			if(dim.sName == sDim) 
-				return true;
+		if(pProps.length){
+			pkt.write("      <properties>\n        ".representation);
+			pkt.write(pProps.map!(p => p.toXmlStr!SF()).join("\n        ").representation);
+			pkt.write("\n      </properties>\n".representation);
 		}
-		return false;
+
+		// All milestone-1 vars are datasrc='col' -> a <packet> source element.
+		// (Sequence/inline-value sources would go here for seq/vals vars.)
+		pkt.writef!"      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\" fill=\"%s\"/>\n"(
+			nComps, enc.nBytes, enc.sEnc, enc.sFill
+		);
+
+		pkt.write((bVector ? "    </vector>\n" : "    </scalar>\n").representation);
 	}
 
-	string toString(){
-		auto rng = mInst.byValue().map!(I => format!"%s from %s as %d"(
-			I.sName, I.sTable, I.nPktId
-		));
-		string sTitle = format!"%s: %s"(sName, rng.join(";  "));
+	// Write this variable's value(s) for one row, in component order.  SQL NULL
+	// becomes the typed fill so the byte width always matches the header.
+	void writePacket(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row, long ttRow){
+		if(bArrayCol){
+			// One source column whose per-row array carries all components.
+			auto v = row[pColIdx[0]];
+			if(v.isNull){
+				// Whole array absent -> every component filled.  This is a missing
+				// measurement (like a NULL scalar), NOT a malformed array, so it is
+				// filled silently; only wrong-LENGTH arrays warn below.
+				foreach(_; 0 .. nComps) _writeFill(pkt);
+				return;
+			}
+			auto arr = v.asArray;
+			if(arr.length != nComps)
+				warnf("%s array column '%s' has %d values, expected %d at tt2k=%d "~
+				      "(%s)", sWarnId, pSrcCols[0], arr.length, nComps, ttRow,
+				      arr.length < nComps ? "filling the rest"
+				                          : "ignoring the extras");
+			foreach(p; 0 .. nComps){
+				int k = pElemOrder[p];
+				if(k < arr.length && !arr[k].isNull) _writeValue(pkt, arr[k]);
+				else _writeFill(pkt);
+			}
+			return;
+		}
 
-		string sProps = pProps.map!(p => format!"%s"(p)).join("\n       ");
-		
-		return sProps.length ? format!"%s\n       %s"(sTitle, sProps) : sTitle;
+		// Scalar, or multi-column vector: one DB value per component column.
+		foreach(idx; pColIdx){
+			auto v = row[idx];
+			if(v.isNull) _writeFill(pkt);
+			else _writeValue(pkt, v);
+		}
+	}
+
+	private void _writeValue(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, in Value v){
+		final switch(enc.kind){
+		case PgKind.F4: pkt.write(v.as!float);  break;
+		case PgKind.F8: pkt.write(v.as!double); break;
+		case PgKind.I2: pkt.write(v.as!short);  break;
+		case PgKind.I4: pkt.write(v.as!int);    break;
+		case PgKind.I8: pkt.write(v.as!long);   break;
+		case PgKind.TXT:
+		case PgKind.UNKNOWN:
+			throw new ProdException(StreamExc.Server,
+				"utf8/string columns are not supported in milestone 1");
+		}
+	}
+
+	private void _writeFill(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
+		final switch(enc.kind){
+		case PgKind.F4: pkt.write(float.nan);  break;
+		case PgKind.F8: pkt.write(double.nan); break;
+		case PgKind.I2: pkt.write(short.min);  break;
+		case PgKind.I4: pkt.write(int.min);    break;
+		case PgKind.I8: pkt.write(long.min);   break;
+		case PgKind.TXT:
+		case PgKind.UNKNOWN:
+			throw new ProdException(StreamExc.Server,
+				"utf8/string columns are not supported in milestone 1");
+		}
+	}
+
+	/* --- das2 (v2.2): data vectors split into named <y> planes; all values
+	 + are real4/real8 (das2 has no integer type); NULL -> NaN. --------------- */
+
+	string das2Type() const {
+		return enc.kind == PgKind.F4 ? "little_endian_real4" : "little_endian_real8";
+	}
+
+	void writeHeaderV22(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, string sParam){
+		string sType = das2Type();
+		string sBase = (sUse == "center") ? sParam : sParam ~ "_" ~ sUse;
+		if(bVector){
+			foreach(c; 0 .. nComps){
+				string sName = (c < pCnames.length) ? sBase ~ "_" ~ pCnames[c]
+				                                    : format!"%s_%d"(sBase, c);
+				pkt.writef!"  <y name=\"%s\" type=\"%s\" units=\"%s\" ></y>\n"(
+					sName, sType, sUnits);
+			}
+		}
+		else
+			pkt.writef!"  <y name=\"%s\" type=\"%s\" units=\"%s\" ></y>\n"(
+				sBase, sType, sUnits);
+	}
+
+	void writePacketV22(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row){
+		if(bArrayCol){
+			auto v = row[pColIdx[0]];
+			if(v.isNull){ foreach(_; 0 .. nComps) _das2Fill(pkt); return; }
+			auto arr = v.asArray;
+			foreach(p; 0 .. nComps){
+				int k = pElemOrder[p];
+				if(k < arr.length && !arr[k].isNull) _das2Val(pkt, arr[k]);
+				else _das2Fill(pkt);
+			}
+			return;
+		}
+		foreach(idx; pColIdx){
+			auto v = row[idx];
+			if(v.isNull) _das2Fill(pkt);
+			else _das2Val(pkt, v);
+		}
+	}
+
+	private void _das2Val(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, in Value v){
+		final switch(enc.kind){
+		case PgKind.F4: pkt.write(v.as!float);             break;
+		case PgKind.F8: pkt.write(v.as!double);            break;
+		case PgKind.I2: pkt.write(cast(double)v.as!short); break;
+		case PgKind.I4: pkt.write(cast(double)v.as!int);   break;
+		case PgKind.I8: pkt.write(cast(double)v.as!long);  break;
+		case PgKind.TXT:
+		case PgKind.UNKNOWN:
+			throw new ProdException(StreamExc.Server,
+				"das2 has no representation for this column type");
+		}
+	}
+
+	private void _das2Fill(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
+		if(enc.kind == PgKind.F4) pkt.write(float.nan);
+		else pkt.write(double.nan);
 	}
 }
 
 
-/++ Convert a user request for tabel-data into usable DB queries and 
- + das streams.
+/* ************************************************************************* */
+/* One physical dimension (pdim): a <coord> or <data> element holding its
+ + variables.  coord/axis only decide rendering, never composition. */
+
+struct DimEmitter {
+	string   sParam;     // name=
+	string   sPhysDim;   // physDim=
+	bool     bCoord;
+	string   sAxis;      // axis= (coords only)
+	string   sFrame;     // frame name if any var carries one ("" otherwise)
+	Property[] pProps;   // dimension-level properties
+	VarEmitter[] pVars;  // in emit order == packet byte order
+
+	void writeHeader(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
+		string sFrmAttr = sFrame.length ? format!"frame=\"%s\" "(sFrame) : "";
+		if(bCoord)
+			pkt.writef!"  <coord axis=\"%s\" name=\"%s\" physDim=\"%s\" %s>\n"(
+				sAxis, sParam, sPhysDim, sFrmAttr
+			);
+		else
+			pkt.writef!"  <data name=\"%s\" physDim=\"%s\" %s>\n"(
+				sParam, sPhysDim, sFrmAttr
+			);
+
+		if(pProps.length == 1)
+			pkt.writef!"    <properties>%s</properties>\n"(pProps[0].toXmlStr!SF());
+		else if(pProps.length > 1){
+			pkt.write("    <properties>\n      ".representation);
+			pkt.write(pProps.map!(p => p.toXmlStr!SF()).join("\n      ").representation);
+			pkt.write("\n    </properties>\n".representation);
+		}
+
+		foreach(ref var; pVars)
+			var.writeHeader!SF(pkt);
+
+		pkt.write((bCoord ? "  </coord>\n" : "  </data>\n").representation);
+	}
+}
+
+
+/* ************************************************************************* */
+/* One dataset (one backing table / one stream packet id).  Builds its |Hx|
+ + header once and assembles a |Pd| packet per row. */
+
+struct DsEmitter {
+	string   sName;       // <dataset name=>
+	short    l2id;        // |Hx| / |Pd| packet id
+	string   sTable;      // schema-qualified backing table
+	string   sPlot;       // cartesian2d, ...
+	int      nRank = 1;   // external index count (milestone 1: always 1)
+	Property[] pProps;    // dataset-level properties
+	DimEmitter[] pCoords; // coordinate dims, in plot-axis order
+	DimEmitter[] pData;   // data dims, in seq order
+
+	string   sTimeCol;    // column used for ORDER BY / range filter
+	string   sTimeUnits;  // das units of the time column (e.g. "TT2000")
+	string   sTimePdim;   // physDim of the time coord (das2 <x> plane name)
+	string[] pQueryCols;  // SELECT column list (name order)
+	int      iTimeCol;    // index of sTimeCol within pQueryCols
+	TimeCoord timeCoord;  // bound formatting + cross-table comparison key
+
+	ubyte[] buildHeader(StreamFmt SF)(){
+		PktBuf!(USE_HEAP, SF) pkt;
+		pkt.tag(TagType.Hx, l2id);
+
+	static if(SF == StreamFmt.v30){
+		pkt.writef!"\n<dataset name=\"%s\" plot=\"%s\" rank=\"%d\" index=\"*\">\n"(
+			sName, sPlot, nRank
+		);
+
+		if(pProps.length){
+			pkt.write("  <properties>\n".representation);
+			foreach(ref prop; pProps)
+				pkt.writef!"    %s\n"(prop.toXmlStr!SF());
+			pkt.write("  </properties>\n".representation);
+		}
+
+		foreach(ref dim; pCoords) dim.writeHeader!SF(pkt);
+		foreach(ref dim; pData)   dim.writeHeader!SF(pkt);
+
+		pkt.write("</dataset>\n".representation);
+	}
+	else {  // das2.2: a flat <packet> of planes -- <x> (time, us2000) then <y>s.
+		pkt.write("\n<packet>\n".representation);
+		pkt.writef!"  <x name=\"%s\" type=\"little_endian_real8\" units=\"us2000\" ></x>\n"(
+			sTimePdim
+		);
+		// Data vars only -- coords other than the time x are rejected for das2
+		// (see _checkDas2Compat).  A data vector splits into named <y> planes.
+		foreach(ref dim; pData)
+			foreach(ref var; dim.pVars)
+				var.writeHeaderV22!SF(pkt, dim.sParam);
+		pkt.write("</packet>\n".representation);
+	}
+		return pkt.bytes().dup;
+	}
+
+	ubyte[] buildPacket(StreamFmt SF)(Row row){
+		PktBuf!(USE_HEAP, SF) pkt;
+		pkt.tag(TagType.Pd, l2id);
+	static if(SF == StreamFmt.v30){
+		// Row time (for per-row array-length warnings); the time col is binary int8.
+		long ttRow = row[iTimeCol].isNull ? long.min : row[iTimeCol].as!long;
+		// Byte order MUST match header element order: coords then data.
+		foreach(ref dim; pCoords) foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, ttRow);
+		foreach(ref dim; pData)   foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, ttRow);
+	}
+	else {  // das2.2: x (time as us2000 double) then the y-plane values.
+		pkt.write(UNIT_US2000.convert(timeCoord.dtOf(row)));
+		foreach(ref dim; pData)
+			foreach(ref var; dim.pVars)
+				var.writePacketV22!SF(pkt, row);
+	}
+		return pkt.bytes().dup;
+	}
+}
+
+
+/* ************************************************************************* */
+/* A single backing table read as a paginated, bounded, half-open range of
+ + rows.  This is the L2 analog of Lv0DbReader but typed-column and single
+ + table -- the k-way merge that interleaves datasets lives in DbStreamer.
  +
- + The most common use of this class follows.
- + 
- + Examples:
- + --------------------------
- + auto streamer = DbStreamer(conn, sColl, pDs, pParams);
- + auto qi = streamer.timeQueryInfo();
- + auto pReader = RtDbReader(qi, conn, dtBeg, dtEnd, bWait, bRealtime)
+ + Pagination: the first page is `time >= $beg AND time < $end ORDER BY time
+ + LIMIT page`; continuation is `time > $lastSeen AND time < $end`.  The page
+ + size is a CEILING; we emit whatever a query returns.  The strict ">"
+ + continuation skips rows that share the exact time of a page's final row when
+ + a tie straddles a page boundary; harmless for the per-table-unique time
+ + columns in scope, noted for the future.
  +
- + streamer.stream(pReader).flushBinWriter;
- + --------------------------
- +
- + Args:
- +   pConn   = A postgresql connection object
- +   sColl   = The name of the collection 
- +   pDs     = Only select the given datasets in a collection
- +   pParams = Only select the given params in the collection (regardless of table)
- +   dtBeg   = The 
- +/
-struct DbStreamer(pR) {
+ + All time handling (bound formatting, continuation, the cross-table key) is
+ + delegated to TimeCoord, so this struct is unit-agnostic. */
+
+struct TableReader {
+	Connection _conn;
+	size_t  iEmitter;     // which DsEmitter assembles this table's packets
+	string  _sCols;       // SELECT column list
+	string  _sTable;      // schema-qualified backing table
+	string  _sTcol;       // time column name (ORDER BY / WHERE)
+	TimeCoord _tc;        // time-column bound formatting + comparison key
+	KeyVariant _keyVar;   // stream-wide comparison-key variant
+	int     _nPage;       // page LIMIT; a short page means the table is drained
+
+	string  _sBegBound;   // lower bound for the first page (inclusive)
+	string  _sEndBound;   // upper bound (exclusive)
+	string  _sLastBound;  // continuation lower bound (exclusive)
+	bool    _bFirst = true;
+
+	Rebindable!(immutable Answer) _ans;  // current page; keeps its Rows alive
+	size_t  _nRows;
+	size_t  _iRow;
+	bool    _exhausted;   // table drained for this range
+
+	this(Connection conn, size_t iEmit, string sCols, string sTable, string sTcol,
+	     TimeCoord tc, KeyVariant keyVar, DasTime dtBeg, DasTime dtEnd, int nPage)
+	{
+		_conn = conn;
+		iEmitter = iEmit;
+		_sCols = sCols; _sTable = sTable; _sTcol = sTcol;
+		_tc = tc; _keyVar = keyVar; _nPage = nPage;
+		_sBegBound = tc.boundOf(dtBeg);
+		_sEndBound = tc.boundOf(dtEnd);
+		_exhausted = (dtEnd <= dtBeg);
+	}
+
+	private string _sql(string op) const {
+		string cast_ = _tc.sqlCast();
+		return format!(
+			"select %s from %s where %s %s $1%s and %s < $2%s order by %s limit %d"
+		)(_sCols, _sTable, _sTcol, op, cast_, _sTcol, cast_, _sTcol, _nPage);
+	}
+
+	private void _refill(){
+		QueryParams p;
+		p.query(_sql(_bFirst ? ">=" : ">"), _bFirst ? _sBegBound : _sLastBound,
+		        _sEndBound);
+		_ans = _conn.execParams(p);
+		_bFirst = false;
+		_nRows = _ans.length;
+		_iRow = 0;
+		// A short page means we reached the end of the table for this range, so
+		// no further re-query is needed (avoids a trailing empty round-trip).
+		if(_nRows < _nPage) _exhausted = true;
+		if(_nRows == 0) return;
+		_sLastBound = _tc.boundOfRow(_ans[_nRows - 1]);
+	}
+
+	// True if a head row is available, refilling across page boundaries.
+	bool hasHead(){
+		while(_iRow >= _nRows){
+			if(_exhausted) return false;
+			_refill();
+			if(_nRows == 0) return false;
+		}
+		return true;
+	}
+
+	TimeKey headKey(){ return _tc.keyOf(_ans[_iRow], _keyVar); }
+	Row  head(){ return _ans[_iRow]; }
+	void popHead(){ ++_iRow; }
+}
+
+
+/* ************************************************************************* */
+/* The orchestrator + stream framer.  Output range yielding ubyte[]: the first
+ + element is |Sx| plus every |Hx|; each subsequent element is one |Pd| packet,
+ + emitted in global time order across all datasets (batch k-way merge). */
+
+enum int DEFAULT_PAGE = 1000;
+
+struct DbStreamer(StreamFmt SF) {
 private:
-	TimeQueryInfo[] _pQueries;
-	Property[] _strmProps;
-	DsHandler[string] _mDs;
-	string[] _pOrder;  // The order in which handlers should be run
-	pR _pRowMaker;
-	bool _empty;
-	ubyte[] _outBuf;
+	Connection   _conn;
+	Property[]   _strmProps;
+	Frame[]      _frames;
+	DsEmitter[]  _emitters;
+	TableReader[] _readers;
+	ubyte[]      _outBuf;
+	bool         _headerSent;
 
 public:
 
 	this(
-		ref Connection pConn, string sColl, string sInst = "", string[] pDs = [], 
-		string[] pParam = []
+		Connection conn, string sColl, string sInst, string[] pDs, string[] pParam,
+		DasTime dtBeg, DasTime dtEnd, float rPad, bool bWait, bool bRealTime
 	){
-		QueryParams p;
+		_conn = conn;
 
-		// Save off the schema
-		p.query("select dbschema from tset_t where collection = $1", sColl);
-		auto mTbl = pConn.execParams(p);
-		if(mTbl.length == 0)
-			throw new DBContentException(format!"Table collection '%s' not found"(sColl));
-		
-		// Start collecting collection level properties for the header
-		p.query(
-			"select pname,ptype,pval,punits from tset_prop_t where collection = $1"~
-			" order by pname", sColl
-		);
+		if(bWait || bRealTime)
+			throw new ProdException(StreamExc.Server,
+				"real-time (-w/-r) streaming is not yet implemented (milestone 1 is "~
+				"batch only); see docs/l2db_reader/40_implementation_plan.md");
 
-		_strmProps = pConn.execParams(p).rangify().map!(r => _toProp(r)).array;
-		
-		// For each instance and dataset combination we have to output a dataset
+		string sSchema = _readSchema(sColl);
+		_strmProps = _readStreamProps(sColl);
 
-		// Now we dive into the datasets
-		string sDsList = pDs.length ? format!"'%s'"(pDs.join("', '")) : "" ;
-		string sSel = "select dataset,instance,l2id,datable from tset_ds_inst_t ";
-		string sOrd = "order by dataset, instance";
-		if(sDsList.length){
-			if(sInst.length)
-				p.query(
-					sSel~format!"where collection = $1 and instance = $2 and dataset in (%s) "(sDsList) ~ 
-					sOrd, sColl, sInst
-				);
+		// (dataset, instance) -> backing table + l2id, in stream order.
+		auto pDsInst = _readDsInstances(sColl, sInst, pDs);
+
+		// Properties keyed for assembly into the emitters.
+		auto mDsProps  = _readDsProps(sColl, pDs);
+		auto mDimProps = _readDimProps(sColl, pDs);
+		auto mVarProps = _readVarProps(sColl, pDs);
+
+		// The big variable+dimension+frame query builds the dims and vars.
+		_buildEmitters(sColl, sSchema, pDs, pParam, pDsInst,
+		               mDsProps, mDimProps, mVarProps);
+
+		// Drop datasets this reader can't stream, rather than failing the whole
+		// heterogeneous stream on one of them.  Two distinct cases:
+		//   * no variables at all -- a dataset declared in tset_ds_inst_t but not
+		//     yet given any tset_ds_var_t rows (e.g. a stub backing table).
+		//   * variables but no datetime coordinate -- legal das3, but this
+		//     reader's batch merge and real-time feed are both keyed on a time
+		//     axis, so a non-time-series dataset is out of scope for now.
+		DsEmitter[] pKept;
+		foreach(ref ds; _emitters){
+			if(!_hasAnyVar(ds))
+				warnf("Skipping dataset '%s' (l2id %d): no variables registered "~
+				      "in tset_ds_var_t", ds.sName, ds.l2id);
+			else if(!_hasTimeCoord(ds))
+				warnf("Skipping dataset '%s' (l2id %d): no datetime coordinate. "~
+				      "Non-time-series datasets are valid das3 but not yet "~
+				      "supported by this reader (its merge and -w feed assume a "~
+				      "time axis)", ds.sName, ds.l2id);
 			else
-				p.query(
-					sSel ~ format!"where collection = $1 and dataset in (%s) "(sDsList) ~ sOrd, sColl
+				pKept ~= ds;
+		}
+		_emitters = pKept;
+
+		// Resolve encodings from the backing-table column types, finalize each
+		// dataset's SELECT/packing order, and build its time-coordinate
+		// descriptor.  A dataset this reader can't encode (e.g. an unsupported
+		// column type) is skipped with a warning rather than failing the whole
+		// heterogeneous stream -- same robustness principle as the
+		// unconfigured-dataset skip above.
+		double dPad = rPad < 0 ? -rPad : rPad;
+		DasTime dtB = dtBeg + (-dPad);   // pad the range so line data renders
+		DasTime dtE = dtEnd + dPad;      // cleanly to the plot edges
+		DsEmitter[] pReady;
+		foreach(ref ds; _emitters){
+			try{
+				auto mColType = _readColTypes(ds.sTable);
+				_resolveEncodings(ds, mColType);
+				_finalizeQueryCols(ds);
+				auto pci = ds.sTimeCol in mColType;  // present: finalize just used it
+				ds.timeCoord = TimeCoord(
+					Units(ds.sTimeUnits), timeStoreOf(pci.udtName), ds.iTimeCol,
+					ds.sTimeUnits == "TT2000"
 				);
-		}
-		else{
-			if(sInst.length)
-				p.query(sSel ~ "where collection = $1 and instance = $2 ", sColl, sInst);
-			else
-				p.query(sSel ~ "where collection = $1 ", sColl);			
-		}
-
-		// Save the Datasets off so that we go in order
-		foreach(row; pConn.execParams(p).rangify()){
-			string sDs = _s(row[0]);
-			if(_pOrder.canFind(sDs)){
-				_mDs[sDs].add(_s(row["instance"]), _s(row["datable"]), row["l2id"].as!short );
+				static if(SF == StreamFmt.v22) _checkDas2Compat(ds);
 			}
-			else{
-				_pOrder ~= [sDs];
-				_mDs[sDs] =  DsHandler(sDs, _s(row["instance"]), _s(row["datable"]), row["l2id"].as!short );
+			catch(Exception ex){
+				warnf("Skipping dataset '%s' (l2id %d): %s",
+				      ds.sName, ds.l2id, ex.msg);
+				continue;
 			}
+			pReady ~= ds;
 		}
-		
-		// Get the dataset parameters in one query
-		if(sDsList.length)
-			p.query(
-				"select dataset, pname, ptype, pval, punits from tset_ds_prop_t" ~
-				format!" where collection = $1 and dataset in (%s) order by dataset,pname"(sDsList),
-				sColl
+		_emitters = pReady;
+
+		// One comparison-key variant for the whole stream: raw native compare
+		// when every table shares one integer/float epoch (the all-tt2k case,
+		// exact and conversion-free), DasTime when units actually differ.
+		TimeCoord[] pCoords;
+		foreach(ref ds; _emitters) pCoords ~= ds.timeCoord;
+		KeyVariant keyVar = chooseVariant(pCoords);
+
+		// One TableReader per dataset for the batch merge.
+		foreach(i, ref ds; _emitters)
+			_readers ~= TableReader(
+				_conn, i, ds.pQueryCols.join(","), ds.sTable, ds.sTimeCol,
+				ds.timeCoord, keyVar, dtB, dtE, DEFAULT_PAGE
 			);
-		else
-			p.query(
-				"select dataset, pname, ptype, pval, punits from tset_ds_prop_t" ~
-				" where collection = $1 order by dataset,pname" , sColl
-			);
-		foreach(row; pConn.execParams(p).rangify())
-			_mDs[_s(row[0])].add(_toProp(row));
 
-		if(loglevel() <= DASLOG_DEBUG){
-			foreach(ref prop; _strmProps)
-				debugf(format!"%s"(prop));
-			foreach(ref hndlr; _mDs.byValue())
-				debugf(hndlr.toString());
-		}
-
-
-		// The big variable query, creats ancillary items such as frames on demand.
-		sSel = "select 
-	dataset
-	,coord,pdim,param,axis,defout
-	,use,datasrc,semantic,vardata,units,shape,
-	comps,cnames,frame,compsys,dirs,refbody,bodyfixed,summary
-from
-	tset_ds_var_t left join tset_ds_dim_t using (collection,dataset,param)
-	left join cal_frame_t using (frame)
-where 
-	collection = $1";
-		
-		string sWhere = "";
-		if(sDsList.length)
-			sWhere = format!" and dataset in (%s)"(sDsList);
-		
-		if(pParam.length)
-			sWhere ~= format!" and param in ('%s')"(pParam.join("', '"));
-		
-		sOrd = "\norder by dataset,seq,use";
-
-		p.query(sSel ~ sWhere ~ sOrd, sColl);
-		
-		foreach(row; pConn.execParams(p).rangify()){
-			string sDs = _s(row[0]);
-
-			writeln(row);
-		}
+		// Prime the range: first element is the stream header + all dataset
+		// headers, emitted up front before any data.
+		_outBuf = _buildStreamHead();
+		_headerSent = true;
 	}
 
-	TimeQueryInfo timeQueryInfo(){
-		return TimeQueryInfo();
-	}
-
-	// Assumes class (aka reference) semantics for the row maker
-	ref DbStreamer stream(pR)(pR pRowMaker){
-		_pRowMaker = pRowMaker;
-		return this;
-	}
+	/* --- range interface ------------------------------------------------- */
 
 	@property ubyte[] front(){ return _outBuf[]; }
 
-	@property bool empty(){return _outBuf[].length == 0; }
+	@property bool empty(){ return _outBuf.length == 0; }
 
 	void popFront(){
-		//TODO: write me
+		// Batch strict k-way merge: emit the globally-earliest head row.  A
+		// drained-but-not-exhausted reader refills inside hasHead() before its
+		// key is considered, so the min is always correct.
+		size_t  iMin = size_t.max;
+		TimeKey kMin;  // unused until iMin is set
+		foreach(i, ref rdr; _readers){
+			if(!rdr.hasHead()) continue;
+			TimeKey k = rdr.headKey();
+			if(iMin == size_t.max || keyLess(k, kMin)){ kMin = k; iMin = i; }
+		}
 
+		if(iMin == size_t.max){ _outBuf = []; return; }  // all readers drained
+
+		Row row = _readers[iMin].head();
+		_outBuf = _emitters[_readers[iMin].iEmitter].buildPacket!SF(row);
+		_readers[iMin].popHead();
 	}
 
 private:
 
+	/* --- metadata reads -------------------------------------------------- */
+
+	string _readSchema(string sColl){
+		QueryParams p;
+		p.query("select dbschema from tset_t where collection = $1", sColl);
+		auto a = _conn.execParams(p);
+		if(a.length == 0)
+			throw new DBContentException(format!"Collection '%s' not found"(sColl));
+		return _s(a[0][0]);
+	}
+
+	Property[] _readStreamProps(string sColl){
+		QueryParams p;
+		p.query(
+			"select pname,ptype,pval,punits from tset_prop_t where collection = $1"~
+			" order by pname", sColl
+		);
+		return _conn.execParams(p).rangify().map!(r => _toProp(r)).array;
+	}
+
+	struct DsInst { string dataset; string instance; short l2id; string table; }
+
+	DsInst[] _readDsInstances(string sColl, string sInst, string[] pDs){
+		QueryParams p;
+		string sSel = "select dataset,instance,l2id,datable from tset_ds_inst_t ";
+		string sOrd = " order by dataset, instance";
+		string sFilt = "where collection = $1";
+		if(pDs.length) sFilt ~= format!" and dataset in ('%s')"(pDs.join("','"));
+		if(sInst.length){
+			sFilt ~= " and instance = $2";
+			p.query(sSel ~ sFilt ~ sOrd, sColl, sInst);
+		}
+		else
+			p.query(sSel ~ sFilt ~ sOrd, sColl);
+
+		DsInst[] pRet;
+		foreach(row; _conn.execParams(p).rangify())
+			pRet ~= DsInst(_s(row[0]), _s(row["instance"]),
+			               row["l2id"].as!short, _s(row["datable"]));
+		if(pRet.length == 0)
+			throw new DBContentException(format!(
+				"No datasets found for collection '%s'"
+			)(sColl));
+		return pRet;
+	}
+
+	Property[][string] _readDsProps(string sColl, string[] pDs){
+		QueryParams p;
+		string sFilt = pDs.length ? format!" and dataset in ('%s')"(pDs.join("','")) : "";
+		p.query(
+			"select dataset,pname,ptype,pval,punits from tset_ds_prop_t"~
+			" where collection = $1"~ sFilt ~" order by dataset,pname", sColl
+		);
+		Property[][string] m;
+		foreach(row; _conn.execParams(p).rangify())
+			m[_s(row["dataset"])] ~= _toProp(row);
+		return m;
+	}
+
+	// Keyed "dataset\x1fparam".
+	Property[][string] _readDimProps(string sColl, string[] pDs){
+		QueryParams p;
+		string sFilt = pDs.length ? format!" and dataset in ('%s')"(pDs.join("','")) : "";
+		p.query(
+			"select dataset,param,pname,ptype,pval,punits from tset_ds_dim_prop_t"~
+			" where collection = $1"~ sFilt ~" order by dataset,param,pname", sColl
+		);
+		Property[][string] m;
+		foreach(row; _conn.execParams(p).rangify())
+			m[_s(row["dataset"])~"\x1f"~_s(row["param"])] ~= _toProp(row);
+		return m;
+	}
+
+	// Keyed "dataset\x1fparam\x1fuse".
+	Property[][string] _readVarProps(string sColl, string[] pDs){
+		QueryParams p;
+		string sFilt = pDs.length ? format!" and dataset in ('%s')"(pDs.join("','")) : "";
+		p.query(
+			"select dataset,param,use,pname,ptype,pval,punits from tset_ds_var_prop_t"~
+			" where collection = $1"~ sFilt ~" order by dataset,param,use,pname", sColl
+		);
+		Property[][string] m;
+		foreach(row; _conn.execParams(p).rangify())
+			m[_s(row["dataset"])~"\x1f"~_s(row["param"])~"\x1f"~_s(row["use"])] ~= _toProp(row);
+		return m;
+	}
+
+	ColInfo[string] _readColTypes(string sQualTable){
+		// sQualTable is "schema.table"; split for information_schema.
+		auto parts = sQualTable.split(".");
+		string sSchema = parts.length > 1 ? parts[0] : "public";
+		string sTable  = parts.length > 1 ? parts[1] : parts[0];
+		QueryParams p;
+		p.query(
+			"select column_name, data_type, udt_name from information_schema.columns"~
+			" where table_schema = $1 and table_name = $2", sSchema, sTable
+		);
+		ColInfo[string] m;
+		foreach(row; _conn.execParams(p).rangify())
+			m[_s(row["column_name"])] = ColInfo(_s(row["data_type"]), _s(row["udt_name"]));
+		return m;
+	}
+
+	/* --- emitter construction -------------------------------------------- */
+
+	void _buildEmitters(
+		string sColl, string sSchema, string[] pDs, string[] pParam,
+		DsInst[] pDsInst,
+		Property[][string] mDsProps, Property[][string] mDimProps,
+		Property[][string] mVarProps
+	){
+		// One DsEmitter per (dataset, instance).  Milestone 1 supports a single
+		// instance per dataset (multi-instance is blocked on the l2id-uniqueness
+		// schema fix; see bug_l2id_stream_uniqueness.md).
+		size_t[string] mEmitIdx;  // dataset -> emitter index (single instance)
+		foreach(di; pDsInst){
+			if(di.dataset in mEmitIdx)
+				throw new ProdException(StreamExc.Server, format!(
+					"Dataset '%s' has multiple instances; multi-instance streams "~
+					"are not yet supported (l2id uniqueness, see bug doc)"
+				)(di.dataset));
+			DsEmitter ds;
+			ds.sName  = di.dataset;
+			ds.l2id   = di.l2id;
+			ds.sTable = format!"%s.%s"(sSchema, di.table);
+			ds.pProps = mDsProps.get(di.dataset, []);
+			mEmitIdx[di.dataset] = _emitters.length;
+			_emitters ~= ds;
+		}
+
+		// The big variable query: each row is one (dataset, param, use) variable
+		// joined to its dimension and (if any) coordinate frame.
+		QueryParams p;
+		string sSel =
+"select dataset, coord, pdim, param, axis, seq, use, datasrc, semantic,"~
+" vardata, units, comps, shape, cnames::text[] as cnames, frame, compsys, dirs,"~
+" refbody, bodyfixed, summary from tset_ds_var_t"~
+" left join tset_ds_dim_t using (collection,dataset,param)"~
+" left join cal_frame_t using (frame) where collection = $1";
+		if(pDs.length)    sSel ~= format!" and dataset in ('%s')"(pDs.join("','"));
+		if(pParam.length) sSel ~= format!" and param in ('%s')"(pParam.join("','"));
+		sSel ~= " order by dataset, coord desc, seq, use";
+		p.query(sSel, sColl);
+
+		bool[string] mFrameSeen;
+		// Track the current dim per dataset so consecutive var rows accrete.
+		foreach(row; _conn.execParams(p).rangify()){
+			string sDs = _s(row["dataset"]);
+			if(!(sDs in mEmitIdx)) continue;  // dataset has no instance row
+			DsEmitter* pDsE = &_emitters[mEmitIdx[sDs]];
+
+			string sParam = _s(row["param"]);
+			bool   bCoord = !row["coord"].isNull && row["coord"].as!bool;
+
+			// Find or create the dim within this dataset's coord/data bucket.
+			DimEmitter* pDim = _findOrAddDim(pDsE, sParam, bCoord);
+			if(pDim.sParam.length == 0){
+				pDim.sParam   = sParam;
+				pDim.sPhysDim = _s(row["pdim"]);
+				pDim.bCoord   = bCoord;
+				if(!row["axis"].isNull) pDim.sAxis = _s(row["axis"]);
+				pDim.pProps   = mDimProps.get(sDs~"\x1f"~sParam, []);
+			}
+
+			VarEmitter var;
+			var.sUse      = _s(row["use"]);
+			var.sSemantic = _s(row["semantic"]);
+			var.sUnits    = row["units"].isNull ? "" : _s(row["units"]);
+			var.pProps    = mVarProps.get(sDs~"\x1f"~sParam~"\x1f"~var.sUse, []);
+
+			// Vector vs scalar.  A vector carries its components internally; it is
+			// NOT an extra dataset index.  Component source columns are read in
+			// `dirs` (sysorder) order.
+			short nComps = row["comps"].isNull ? 1 : row["comps"].as!short;
+			var.pShape = row["shape"].isNull ? [] : row["shape"].as!(int[]);
+			string[] pCols = row["vardata"].as!(string[]);  // source column names
+			if(nComps > 1){
+				var.bVector = true;
+				var.nComps  = nComps;
+				string sCompSys = row["compsys"].isNull ? "cartesian" : _s(row["compsys"]);
+				int[] pDirs = row["dirs"].isNull ? [] : row["dirs"].as!(int[]);
+				if(pDirs.length == 0) foreach(k; 0 .. nComps) pDirs ~= cast(int)k;
+				var.sSystem = format!"system=\"%s\""(sCompSys);
+				var.sDirs   = format!"sysorder=\"%s\""(pDirs.map!(d => to!string(d)).join(";"));
+				// Carry a frame up to the dimension element (das3 puts frame= on
+				// <coord>/<data>, not on the <vector>).
+				if(!row["frame"].isNull && _s(row["frame"]).length){
+					string sFrame = _s(row["frame"]);
+					pDim.sFrame = sFrame;
+					if(!(sFrame in mFrameSeen)){
+						mFrameSeen[sFrame] = true;
+						_frames ~= _makeFrame(sFrame, row);
+					}
+				}
+				// compLabel from cnames, packed in dirs order.
+				if(!row["cnames"].isNull){
+					string[] pCnames = row["cnames"].as!(string[]);
+					if(pCnames.length){
+						var.pCnames = pCnames;  // das2 names split planes by component
+						var.pProps = Property("compLabel", "sa", pCnames.join(" "), "")
+						             ~ var.pProps;
+					}
+				}
+
+				// Two legal source shapes for a multi-component vector (Dude's
+				// rule, the inversion of L1 iUseMap broadcast):
+				//   N columns == M components -> one scalar column per component
+				//   1 column,   M components  -> one array column, M per row
+				// Either way, source slot k feeds output direction dirs[k].
+				if(pCols.length == nComps){
+					string[] pOrdered;
+					pOrdered.length = nComps;
+					foreach(k, dir; pDirs)
+						if(k < pCols.length && dir < nComps) pOrdered[dir] = pCols[k];
+					pCols = pOrdered;
+				}
+				else if(pCols.length == 1){
+					var.bArrayCol = true;
+					var.sWarnId   = format!"%s/%s"(sDs, sParam);
+					var.pElemOrder.length = nComps;
+					foreach(k, dir; pDirs)
+						if(k < nComps && dir < nComps) var.pElemOrder[dir] = cast(int)k;
+				}
+				else
+					throw new ProdException(StreamExc.Server, format!(
+						"Vector %s/%s has %d source columns for %d components; "~
+						"expected one column per component or a single array column"
+					)(sDs, sParam, pCols.length, nComps));
+			}
+
+			// enc and pColIdx are resolved later, once the backing table's
+			// column types are known.
+			var.pSrcCols = pCols;
+			pDim.pVars ~= var;
+		}
+
+		// Order each dataset's coordinate dims by plot-axis order and compute the
+		// plot scheme.
+		foreach(ref ds; _emitters){
+			ds.pCoords.sort!((a, b) =>
+				aCoOrder.countUntil(a.sAxis) < aCoOrder.countUntil(b.sAxis));
+			string[] pAxes;
+			foreach(ref c; ds.pCoords) if(c.sAxis.length) pAxes ~= c.sAxis;
+			ds.sPlot = _plotScheme(pAxes);
+		}
+	}
+
+	DimEmitter* _findOrAddDim(DsEmitter* pDsE, string sParam, bool bCoord){
+		auto pBucket = bCoord ? &pDsE.pCoords : &pDsE.pData;
+		foreach(ref dim; *pBucket)
+			if(dim.sParam == sParam) return &dim;
+		(*pBucket) ~= DimEmitter();
+		return &(*pBucket)[$ - 1];
+	}
+
+	Frame _makeFrame(string sFrame, Row row){
+		string sBody = row["refbody"].isNull ? "" : _s(row["refbody"]);
+		bool   bFixed = !row["bodyfixed"].isNull && row["bodyfixed"].as!bool;
+		Property[] pProps;
+		if(!row["summary"].isNull && _s(row["summary"]).length)
+			pProps ~= Property("summary", _s(row["summary"]));
+		return Frame(sFrame, sBody, bFixed, pProps);
+	}
+
+	/* --- encoding / query column resolution ------------------------------ */
+
+	void _resolveEncodings(ref DsEmitter ds, ColInfo[string] mColType){
+		void doDim(ref DimEmitter dim){
+			foreach(ref var; dim.pVars){
+				enforce(var.pSrcCols.length > 0, format!(
+					"Variable %s/%s has no source columns"
+				)(dim.sParam, var.sUse));
+				// Milestone-1 safeguards (mirror L1; see docs .../60_vectors_and
+				// _waveforms.md).  A non-trivial inner shape axis == a waveform
+				// (rank-2); >3 components == not a geometric vector.  Both deferred
+				// -- reject cleanly here (caught -> dataset skipped) rather than
+				// mangle a waveform into a giant <vector>.
+				if(var.pShape.length > 1 && var.pShape[1] != 0)
+					throw new DBContentException(format!(
+						"Variable %s/%s is a waveform (shape inner axis %d); "~
+						"rank-2/waveform output is not yet supported"
+					)(dim.sParam, var.sUse, var.pShape[1]));
+				if(var.bVector && var.nComps > 3)
+					throw new DBContentException(format!(
+						"Variable %s/%s has %d components; vectors are capped at 3"
+					)(dim.sParam, var.sUse, var.nComps));
+				auto pci = var.pSrcCols[0] in mColType;
+				if(pci is null)
+					throw new DBContentException(format!(
+						"Column '%s' not found in table %s"
+					)(var.pSrcCols[0], ds.sTable));
+				// An array-sourced var must back an array column, and vice versa.
+				bool bArrayType = (pci.dataType == "ARRAY");
+				if(bArrayType != var.bArrayCol)
+					throw new DBContentException(format!(
+						"Variable %s/%s: column '%s' is %s but the metadata implies "~
+						"%s"
+					)(dim.sParam, var.sUse, var.pSrcCols[0],
+					  bArrayType ? "an array" : "a scalar",
+					  var.bArrayCol ? "an array (1 col, >1 component)"
+					                : "a scalar/per-component column"));
+				var.enc = colEnc(*pci);
+			}
+		}
+		foreach(ref dim; ds.pCoords) doDim(dim);
+		foreach(ref dim; ds.pData)   doDim(dim);
+	}
+
+	// True if the dataset has any registered variable (coord or data).
+	static bool _hasAnyVar(ref DsEmitter ds){
+		foreach(ref dim; ds.pCoords) if(dim.pVars.length) return true;
+		foreach(ref dim; ds.pData)   if(dim.pVars.length) return true;
+		return false;
+	}
+
+	// True if the dataset has a datetime coordinate to time-order on.  This
+	// reader's batch merge and real-time feed are both keyed on a time axis; a
+	// truly general reader would order on whichever X coordinate the dataset
+	// declares, with BEGIN/END expressed in that coordinate's type.
+	static bool _hasTimeCoord(ref DsEmitter ds){
+		foreach(ref dim; ds.pCoords)
+			foreach(ref var; dim.pVars)
+				if(var.sSemantic == "datetime" && var.pSrcCols.length) return true;
+		return false;
+	}
+
+	// Reject datasets das2.2 cannot represent (caught -> dataset skipped, the
+	// rest of the stream proceeds).  das2 has no vector coordinates, no strings,
+	// and only the time x coordinate at rank 1; data vectors are fine (they
+	// split into named <y> planes).  Waveforms/rank-2 are already rejected by
+	// the shape safeguard in _resolveEncodings.
+	static void _checkDas2Compat(ref DsEmitter ds){
+		foreach(ref dim; ds.pCoords)
+			foreach(ref var; dim.pVars){
+				if(var.bVector)
+					throw new DBContentException(format!(
+						"Coordinate %s is a vector; das2 has no vector-coordinate "~
+						"representation (use the das3 output)"
+					)(dim.sParam));
+				if(dim.sAxis.length && dim.sAxis != "x" && dim.sAxis != "y")
+					throw new DBContentException(format!(
+						"Coordinate axis '%s' has no das2 representation"
+					)(dim.sAxis));
+			}
+		foreach(ref dim; ds.pData)
+			foreach(ref var; dim.pVars)
+				if(var.enc.kind == PgKind.TXT)
+					throw new DBContentException(format!(
+						"Variable %s/%s is a string; das2 has no string planes"
+					)(dim.sParam, var.sUse));
+	}
+
+	void _finalizeQueryCols(ref DsEmitter ds){
+		// Time column = the datetime-semantic coordinate variable's column.
+		foreach(ref dim; ds.pCoords)
+			foreach(ref var; dim.pVars)
+				if(var.sSemantic == "datetime" && var.pSrcCols.length){
+					ds.sTimeCol   = var.pSrcCols[0];
+					ds.sTimeUnits = var.sUnits;
+					ds.sTimePdim  = dim.sPhysDim;
+				}
+
+		// Build the unique SELECT column list (time column first), then resolve
+		// each var's component columns to row indices.
+		string[] pCols = [ds.sTimeCol];
+		int[string] mIdx;
+		mIdx[ds.sTimeCol] = 0;
+		void addCols(ref DimEmitter dim){
+			foreach(ref var; dim.pVars){
+				int[] pIdx;
+				foreach(sCol; var.pSrcCols){
+					if(!(sCol in mIdx)){
+						mIdx[sCol] = cast(int)pCols.length;
+						pCols ~= sCol;
+					}
+					pIdx ~= mIdx[sCol];
+				}
+				var.pColIdx = pIdx;
+			}
+		}
+		foreach(ref dim; ds.pCoords) addCols(dim);
+		foreach(ref dim; ds.pData)   addCols(dim);
+
+		ds.pQueryCols = pCols;
+		ds.iTimeCol = 0;
+	}
+
+	/* --- header framing -------------------------------------------------- */
+
+	ubyte[] _buildStreamHead(){
+		Appender!(ubyte[]) buf;
+		writeStreamHeader!SF(buf, _strmProps, _frames);
+		foreach(ref ds; _emitters)
+			buf.put(ds.buildHeader!SF());
+		return buf[];
+	}
 }
-
-
-
-
