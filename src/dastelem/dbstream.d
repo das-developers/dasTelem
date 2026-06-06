@@ -22,8 +22,12 @@
 
 module dastelem.dbstream;
 
+import core.time:     dur, Duration, MonoTime;
+import core.thread:   Thread;
+
 import std.algorithm: canFind, countUntil, filter, map, sort;
 import std.array:     appender, array, join, Appender;
+import std.socket:    Socket, SocketSet;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
@@ -93,7 +97,7 @@ struct ColEnc {
 // information_schema.columns surface for one column.  udt_name carries the
 // concrete storage type (float4/int8/...) and, for an array column, the element
 // type prefixed with '_' (e.g. real[] -> data_type 'ARRAY', udt_name '_float4').
-struct ColInfo { string dataType; string udtName; }
+struct ColInfo { string dataType; string udtName; int charMaxLen = -1; }
 
 // Resolve the per-element encoding from a column's udt_name.  Array columns map
 // to their *element* encoding (the array-ness is tracked on the VarEmitter);
@@ -177,7 +181,7 @@ struct VarEmitter {
 
 	// Write this variable's value(s) for one row, in component order.  SQL NULL
 	// becomes the typed fill so the byte width always matches the header.
-	void writePacket(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row, long ttRow){
+	void writePacket(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row, string sTimeTag){
 		if(bArrayCol){
 			// One source column whose per-row array carries all components.
 			auto v = row[pColIdx[0]];
@@ -190,8 +194,8 @@ struct VarEmitter {
 			}
 			auto arr = v.asArray;
 			if(arr.length != nComps)
-				warnf("%s array column '%s' has %d values, expected %d at tt2k=%d "~
-				      "(%s)", sWarnId, pSrcCols[0], arr.length, nComps, ttRow,
+				warnf("%s array column '%s' has %d values, expected %d at time=%s "~
+				      "(%s)", sWarnId, pSrcCols[0], arr.length, nComps, sTimeTag,
 				      arr.length < nComps ? "filling the rest"
 				                          : "ignoring the extras");
 			foreach(p; 0 .. nComps){
@@ -217,11 +221,22 @@ struct VarEmitter {
 		case PgKind.I2: pkt.write(v.as!short);  break;
 		case PgKind.I4: pkt.write(v.as!int);    break;
 		case PgKind.I8: pkt.write(v.as!long);   break;
-		case PgKind.TXT:
+		case PgKind.TXT: _writeStr(pkt, v.as!string); break;  // fixed-width utf8
 		case PgKind.UNKNOWN:
 			throw new ProdException(StreamExc.Server,
-				"utf8/string columns are not supported in milestone 1");
+				"column type is not supported by the L2 reader");
 		}
+	}
+
+	// Write a string as a fixed enc.nBytes-wide utf8 field, space-padded or
+	// truncated -- the das fixed-width text/time field convention.
+	private void _writeStr(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, string s){
+		char[] buf;
+		buf.length = enc.nBytes;
+		buf[] = ' ';
+		size_t n = s.length < cast(size_t)enc.nBytes ? s.length : cast(size_t)enc.nBytes;
+		buf[0 .. n] = s[0 .. n];
+		pkt.write(buf.representation);
 	}
 
 	private void _writeFill(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
@@ -231,10 +246,10 @@ struct VarEmitter {
 		case PgKind.I2: pkt.write(short.min);  break;
 		case PgKind.I4: pkt.write(int.min);    break;
 		case PgKind.I8: pkt.write(long.min);   break;
-		case PgKind.TXT:
+		case PgKind.TXT: _writeStr(pkt, "");   break;  // all spaces
 		case PgKind.UNKNOWN:
 			throw new ProdException(StreamExc.Server,
-				"utf8/string columns are not supported in milestone 1");
+				"column type is not supported by the L2 reader");
 		}
 	}
 
@@ -355,11 +370,13 @@ struct DsEmitter {
 	DimEmitter[] pCoords; // coordinate dims, in plot-axis order
 	DimEmitter[] pData;   // data dims, in seq order
 
-	string   sTimeCol;    // column used for ORDER BY / range filter
+	string   sTimeCol;    // column (or SQL value expr) for SELECT/ORDER/range
 	string   sTimeUnits;  // das units of the time column (e.g. "TT2000")
 	string   sTimePdim;   // physDim of the time coord (das2 <x> plane name)
 	string[] pQueryCols;  // SELECT column list (name order)
 	int      iTimeCol;    // index of sTimeCol within pQueryCols
+	TimeStore eTimeStore; // comparison/value store, resolved from the column type
+	bool     bTimeIsTt2k; // the exact-integer tt2k path
 	TimeCoord timeCoord;  // bound formatting + cross-table comparison key
 
 	ubyte[] buildHeader(StreamFmt SF)(){
@@ -402,14 +419,21 @@ struct DsEmitter {
 		PktBuf!(USE_HEAP, SF) pkt;
 		pkt.tag(TagType.Pd, l2id);
 	static if(SF == StreamFmt.v30){
-		// Row time (for per-row array-length warnings); the time col is binary int8.
-		long ttRow = row[iTimeCol].isNull ? long.min : row[iTimeCol].as!long;
+		// Row time, only for the per-row array-length warning message.  Formatted
+		// via the time coord so it works for any time-column type (tt2k int8,
+		// us2000/MJ1958 float8, UTC string), not just int8.
+		string sTimeTag = row[iTimeCol].isNull ? "(null)" : timeCoord.boundOfRow(row);
 		// Byte order MUST match header element order: coords then data.
-		foreach(ref dim; pCoords) foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, ttRow);
-		foreach(ref dim; pData)   foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, ttRow);
+		foreach(ref dim; pCoords) foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, sTimeTag);
+		foreach(ref dim; pData)   foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, sTimeTag);
 	}
 	else {  // das2.2: x (time as us2000 double) then the y-plane values.
-		pkt.write(UNIT_US2000.convert(timeCoord.dtOf(row)));
+		// If the column is already us2000 (a PG timestamp, converted in SQL, or a
+		// us2000 float8), emit it raw -- no DasTime round-trip.  Otherwise convert.
+		if(eTimeStore == TimeStore.f8epoch && sTimeUnits == "us2000")
+			pkt.write(row[iTimeCol].as!double);
+		else
+			pkt.write(UNIT_US2000.convert(timeCoord.dtOf(row)));
 		foreach(ref dim; pData)
 			foreach(ref var; dim.pVars)
 				var.writePacketV22!SF(pkt, row);
@@ -501,6 +525,33 @@ struct TableReader {
 	TimeKey headKey(){ return _tc.keyOf(_ans[_iRow], _keyVar); }
 	Row  head(){ return _ans[_iRow]; }
 	void popHead(){ ++_iRow; }
+
+	/* --- live (-w) support ------------------------------------------------
+	 + Real-time uses pollLive() instead of the hasHead()/_refill() path.  It
+	 + re-queries rows past the high-water (>= beg until the first row is seen,
+	 + then > last-seen) up to one page, and -- unlike _refill -- NEVER marks the
+	 + table exhausted: a short or empty page just means "nothing more right
+	 + now", and more rows may arrive on a later NOTIFY.  Iterate the returned
+	 + page with hasCurrent()/head()/popHead(); pageFull() distinguishes a
+	 + drained tail (short page) from a possible continuation (full page). */
+
+	bool _bSeen;   // at least one row read -> _sLastBound (high-water) is valid
+
+	bool pollLive(){
+		QueryParams p;
+		if(_bSeen) p.query(_sql(">"),  _sLastBound, _sEndBound);
+		else       p.query(_sql(">="), _sBegBound,  _sEndBound);
+		_ans = _conn.execParams(p);
+		_nRows = _ans.length;
+		_iRow = 0;
+		if(_nRows == 0) return false;
+		_bSeen = true;
+		_sLastBound = _tc.boundOfRow(_ans[_nRows - 1]);
+		return true;
+	}
+
+	bool hasCurrent() const { return _iRow < _nRows; }
+	bool pageFull()   const { return _nRows == _nPage; }
 }
 
 
@@ -510,6 +561,10 @@ struct TableReader {
  + emitted in global time order across all datasets (batch k-way merge). */
 
 enum int DEFAULT_PAGE = 1000;
+
+// One queued real-time packet plus the data time (UNIT_US2000) used to pace it
+// out under -r.  us is 0 and unused unless -r is active.
+private struct RtPkt { ubyte[] bytes; double us; }
 
 struct DbStreamer(StreamFmt SF) {
 private:
@@ -521,6 +576,26 @@ private:
 	ubyte[]      _outBuf;
 	bool         _headerSent;
 
+	// Real-time state.  _bWait (-w) is live re-query; _bRealTime (-r) is
+	// natural-cadence pacing -- orthogonal, mirroring the L1 reader.  _rtQueue
+	// holds packets assembled but not yet handed out (live path); the socket/set
+	// are cached so we dup the connection fd once, not per wait.
+	bool         _bWait;
+	bool         _bRealTime;
+	bool         _caughtUp;
+	RtPkt[]      _rtQueue;
+	Socket       _rtSocket;
+	SocketSet    _rtSet;
+
+	// -r pacing: anchor wall-clock to the first emitted packet's data time, then
+	// sleep each later packet out at its natural cadence (1x).  Mirrors L1's
+	// Lv0DbReader; a faster-than-real --rate multiplier is future work for both
+	// readers.
+	bool         _hasT0;
+	double       _usFirst;     // UNIT_US2000 of the first emitted packet's time
+	MonoTime     _mtFirst;     // wall clock at the first emitted packet
+	immutable Duration _durMinSleep = dur!"msecs"(100);
+
 public:
 
 	this(
@@ -529,10 +604,11 @@ public:
 	){
 		_conn = conn;
 
-		if(bWait || bRealTime)
-			throw new ProdException(StreamExc.Server,
-				"real-time (-w/-r) streaming is not yet implemented (milestone 1 is "~
-				"batch only); see docs/l2db_reader/40_implementation_plan.md");
+		// -w (live re-query) and -r (natural-cadence pacing) are orthogonal,
+		// mirroring the L1 reader: -r alone paces a finite batch replay and stops;
+		// -w alone tails live as fast as data arrives; -r -w tails live, paced.
+		_bWait     = bWait;
+		_bRealTime = bRealTime;
 
 		string sSchema = _readSchema(sColl);
 		_strmProps = _readStreamProps(sColl);
@@ -549,58 +625,48 @@ public:
 		_buildEmitters(sColl, sSchema, pDs, pParam, pDsInst,
 		               mDsProps, mDimProps, mVarProps);
 
-		// Drop datasets this reader can't stream, rather than failing the whole
-		// heterogeneous stream on one of them.  Two distinct cases:
-		//   * no variables at all -- a dataset declared in tset_ds_inst_t but not
-		//     yet given any tset_ds_var_t rows (e.g. a stub backing table).
-		//   * variables but no datetime coordinate -- legal das3, but this
-		//     reader's batch merge and real-time feed are both keyed on a time
-		//     axis, so a non-time-series dataset is out of scope for now.
-		DsEmitter[] pKept;
+		// HARD STOP on structural errors (Dude, ground-processing policy): a
+		// dataset the reader cannot emit is a metadata/configuration fault, and on
+		// a ground system a silently-short stream is worse than a loud failure --
+		// the missing data "just doesn't show up", whereas a thrown exception
+		// becomes a client-visible |Ex| (a server error that gets attention).  So
+		// anything wrong at STARTUP (no vars, no time coord, unsupported column
+		// type, das2-incompatible dataset) throws here and aborts the whole pull;
+		// use -D to scope to the datasets you want, or fix the tset_* metadata.
+		// (Per-ROW data faults -- NULLs, wrong-length arrays -- still fill+warn and
+		// keep streaming; see VarEmitter.writePacket.  Startup = structural = stop;
+		// row-time = data = continue.)
 		foreach(ref ds; _emitters){
 			if(!_hasAnyVar(ds))
-				warnf("Skipping dataset '%s' (l2id %d): no variables registered "~
-				      "in tset_ds_var_t", ds.sName, ds.l2id);
-			else if(!_hasTimeCoord(ds))
-				warnf("Skipping dataset '%s' (l2id %d): no datetime coordinate. "~
-				      "Non-time-series datasets are valid das3 but not yet "~
-				      "supported by this reader (its merge and -w feed assume a "~
-				      "time axis)", ds.sName, ds.l2id);
-			else
-				pKept ~= ds;
+				throw new DBContentException(format!(
+					"Dataset '%s' (l2id %d) has no variables registered in "~
+					"tset_ds_var_t"
+				)(ds.sName, ds.l2id));
+			if(!_hasTimeCoord(ds))
+				throw new DBContentException(format!(
+					"Dataset '%s' (l2id %d) has no datetime coordinate; this reader "~
+					"requires a time axis"
+				)(ds.sName, ds.l2id));
 		}
-		_emitters = pKept;
 
 		// Resolve encodings from the backing-table column types, finalize each
 		// dataset's SELECT/packing order, and build its time-coordinate
-		// descriptor.  A dataset this reader can't encode (e.g. an unsupported
-		// column type) is skipped with a warning rather than failing the whole
-		// heterogeneous stream -- same robustness principle as the
-		// unconfigured-dataset skip above.
+		// descriptor.  Any failure here (unsupported column type, etc.) is
+		// structural -> it propagates out and aborts the pull.
 		double dPad = rPad < 0 ? -rPad : rPad;
 		DasTime dtB = dtBeg + (-dPad);   // pad the range so line data renders
 		DasTime dtE = dtEnd + dPad;      // cleanly to the plot edges
-		DsEmitter[] pReady;
 		foreach(ref ds; _emitters){
-			try{
-				auto mColType = _readColTypes(ds.sTable);
-				_resolveEncodings(ds, mColType);
-				_finalizeQueryCols(ds);
-				auto pci = ds.sTimeCol in mColType;  // present: finalize just used it
-				ds.timeCoord = TimeCoord(
-					Units(ds.sTimeUnits), timeStoreOf(pci.udtName), ds.iTimeCol,
-					ds.sTimeUnits == "TT2000"
-				);
-				static if(SF == StreamFmt.v22) _checkDas2Compat(ds);
-			}
-			catch(Exception ex){
-				warnf("Skipping dataset '%s' (l2id %d): %s",
-				      ds.sName, ds.l2id, ex.msg);
-				continue;
-			}
-			pReady ~= ds;
+			auto mColType = _readColTypes(ds.sTable);
+			_resolveEncodings(ds, mColType);
+			_finalizeQueryCols(ds);
+			// Store/units/isTt2k were resolved on the emitter by _resolveTimeCol
+			// (sTimeCol may now be a SQL expression, so don't re-look-it-up).
+			ds.timeCoord = TimeCoord(
+				Units(ds.sTimeUnits), ds.eTimeStore, ds.iTimeCol, ds.bTimeIsTt2k
+			);
+			static if(SF == StreamFmt.v22) _checkDas2Compat(ds);
 		}
-		_emitters = pReady;
 
 		// One comparison-key variant for the whole stream: raw native compare
 		// when every table shares one integer/float epoch (the all-tt2k case,
@@ -609,12 +675,20 @@ public:
 		foreach(ref ds; _emitters) pCoords ~= ds.timeCoord;
 		KeyVariant keyVar = chooseVariant(pCoords);
 
-		// One TableReader per dataset for the batch merge.
+		// One TableReader per dataset (batch merge and live feed alike).
 		foreach(i, ref ds; _emitters)
 			_readers ~= TableReader(
 				_conn, i, ds.pQueryCols.join(","), ds.sTable, ds.sTimeCol,
 				ds.timeCoord, keyVar, dtB, dtE, DEFAULT_PAGE
 			);
+
+		// Real-time: LISTEN on every table BEFORE any data query (the catch-up
+		// drain runs on the first popFront), so NOTIFYs fired during catch-up are
+		// not lost.  The channel matches trig_notify: the schema-qualified,
+		// quoted table name (ds.sTable is already "schema.table").
+		if(_bWait)
+			foreach(ref ds; _emitters)
+				_conn.exec(format!`listen "%s";`(ds.sTable));
 
 		// Prime the range: first element is the stream header + all dataset
 		// headers, emitted up front before any data.
@@ -629,6 +703,8 @@ public:
 	@property bool empty(){ return _outBuf.length == 0; }
 
 	void popFront(){
+		if(_bWait){ _popFrontRealtime(); return; }
+
 		// Batch strict k-way merge: emit the globally-earliest head row.  A
 		// drained-but-not-exhausted reader refills inside hasHead() before its
 		// key is considered, so the min is always correct.
@@ -642,12 +718,93 @@ public:
 
 		if(iMin == size_t.max){ _outBuf = []; return; }  // all readers drained
 
+		auto pEmit = &_emitters[_readers[iMin].iEmitter];
 		Row row = _readers[iMin].head();
-		_outBuf = _emitters[_readers[iMin].iEmitter].buildPacket!SF(row);
+		if(_bRealTime) _paceUs(UNIT_US2000.convert(pEmit.timeCoord.dtOf(row)));
+		_outBuf = pEmit.buildPacket!SF(row);
 		_readers[iMin].popHead();
 	}
 
 private:
+
+	/* --- real-time (-w) feed --------------------------------------------- */
+
+	/* Arrival-order discipline (vs the batch strict merge): emit a table's new
+	 + rows the instant its NOTIFY fires; cross-dataset out-of-order is fine
+	 + (different plots).  Never block the fast table on the slow one.  Sequence:
+	 +   1. (ctor) |Sx| + all |Hx| up front, then LISTEN on every table.
+	 +   2. (first popFront) catch-up: drain each table to its current end.
+	 +   3. (then) block on the connection socket; on a NOTIFY, re-query every
+	 +      table past its high-water and emit.  NOTIFY is only a doorbell -- the
+	 +      `> hw` re-query is the truth, so we are immune to per-statement firing
+	 +      (one signal per multi-row insert) and to Postgres notify coalescing. */
+
+	void _popFrontRealtime(){
+		// Refill if nothing is ready: first the catch-up drain (history up to each
+		// table's current end), then block for live rows -- each appends to the
+		// queue.  Under -w the stream never ends on its own (END defaults to
+		// 'forever'); it runs until the client/process stops.
+		if(_rtQueue.length == 0 && !_caughtUp){ _drainCatchup(); _caughtUp = true; }
+		while(_rtQueue.length == 0)
+			_waitAndPoll();
+
+		// Hand out one packet, paced to its natural cadence under -r.
+		RtPkt pkt = _rtQueue[0];
+		_rtQueue = _rtQueue[1 .. $];
+		if(_bRealTime) _paceUs(pkt.us);
+		_outBuf = pkt.bytes;
+	}
+
+	// Queue every page a reader returns until it yields a short page (== reached
+	// the current end of the table).  Each packet carries its data time so -r
+	// can pace it at hand-out (sleeping here would stall the drain instead).
+	void _drainReader(ref TableReader rdr){
+		auto pEmit = &_emitters[rdr.iEmitter];
+		for(;;){
+			bool got = rdr.pollLive();
+			while(rdr.hasCurrent()){
+				Row row = rdr.head();
+				double us = _bRealTime ? UNIT_US2000.convert(pEmit.timeCoord.dtOf(row)) : 0;
+				_rtQueue ~= RtPkt(pEmit.buildPacket!SF(row), us);
+				rdr.popHead();
+			}
+			if(!got || !rdr.pageFull()) break;
+		}
+	}
+
+	// Sleep so the current packet emits at its natural cadence relative to the
+	// first one (-r).  1x only; a --rate multiplier is future work.  The 100ms
+	// floor avoids churning on sub-cadence gaps (mirrors L1's _durMinSleep).
+	void _paceUs(double us){
+		if(!_hasT0){ _usFirst = us; _mtFirst = MonoTime.currTime(); _hasT0 = true; return; }
+		Duration durExpect = dur!"usecs"(cast(long)(us - _usFirst));
+		Duration durSleep  = durExpect - (MonoTime.currTime() - _mtFirst);
+		if(durSleep > _durMinSleep) Thread.sleep(durSleep);
+	}
+
+	void _drainCatchup(){
+		foreach(ref rdr; _readers) _drainReader(rdr);
+	}
+
+	// Block until a NOTIFY arrives, then re-poll all tables.  Polling every
+	// reader (not just the signaled one) keeps us correct under coalesced or
+	// missed notifies -- the re-query, not the signal, is the source of truth.
+	void _waitAndPoll(){
+		if(_rtSocket is null){ _rtSocket = _conn.socket(); _rtSet = new SocketSet; }
+
+		for(;;){
+			// getNextNotify() consumes input internally; drain all queued ones.
+			bool rang = false;
+			while(_conn.getNextNotify() !is null) rang = true;
+			if(rang) break;
+			// Nothing pending: wait for the socket to become readable.
+			_rtSet.reset();
+			_rtSet.add(_rtSocket);
+			_rtSocket.select(_rtSet, null, null, dur!"seconds"(60));
+		}
+
+		foreach(ref rdr; _readers) _drainReader(rdr);
+	}
 
 	/* --- metadata reads -------------------------------------------------- */
 
@@ -743,12 +900,17 @@ private:
 		string sTable  = parts.length > 1 ? parts[1] : parts[0];
 		QueryParams p;
 		p.query(
-			"select column_name, data_type, udt_name from information_schema.columns"~
+			"select column_name, data_type, udt_name, character_maximum_length"~
+			" from information_schema.columns"~
 			" where table_schema = $1 and table_name = $2", sSchema, sTable
 		);
 		ColInfo[string] m;
-		foreach(row; _conn.execParams(p).rangify())
-			m[_s(row["column_name"])] = ColInfo(_s(row["data_type"]), _s(row["udt_name"]));
+		foreach(row; _conn.execParams(p).rangify()){
+			int nLen = row["character_maximum_length"].isNull
+				? -1 : row["character_maximum_length"].as!int;   // binary int4
+			m[_s(row["column_name"])] =
+				ColInfo(_s(row["data_type"]), _s(row["udt_name"]), nLen);
+		}
 		return m;
 	}
 
@@ -950,11 +1112,67 @@ private:
 					  bArrayType ? "an array" : "a scalar",
 					  var.bArrayCol ? "an array (1 col, >1 component)"
 					                : "a scalar/per-component column"));
-				var.enc = colEnc(*pci);
+				// The datetime coordinate is resolved specially: it carries the
+				// stream's time epoch and comparison store, and some storage types
+				// (timestamp, UTC string) map to the wire differently than a plain
+				// numeric data column.
+				if(dim.bCoord && var.sSemantic == "datetime")
+					_resolveTimeCol(ds, var, *pci);
+				else
+					var.enc = colEnc(*pci);
 			}
 		}
 		foreach(ref dim; ds.pCoords) doDim(dim);
 		foreach(ref dim; ds.pData)   doDim(dim);
+	}
+
+	// Resolve the datetime coordinate: wire encoding, cross-table comparison
+	// store, and -- where storage and wire diverge -- a SQL value expression.
+	//   int8       emit raw ns, store i8epoch (tt2k: the exact-integer path)
+	//   float8     emit raw double (us2000, MJ1958, ...), store f8epoch
+	//   timestamp  PG stores int64 us since 2000 == us2000; convert in SQL to a
+	//              us2000 double and treat as float8 -- no D-side conversion,
+	//              lossless for [1715,2285] (us fits a double's 2^53)
+	//   varchar(N) emit the stored UTC string padded to N bytes, store utcText
+	//   text       rejected: unbounded, no fixed field width (use varchar(N))
+	void _resolveTimeCol(ref DsEmitter ds, ref VarEmitter var, ColInfo ci){
+		switch(ci.udtName){
+		case "int8":
+			var.enc = ColEnc(PgKind.I8, "LEint", 8, to!string(long.min));
+			ds.eTimeStore  = TimeStore.i8epoch;
+			ds.bTimeIsTt2k = (var.sUnits == "TT2000");
+			break;
+		case "float8":
+			var.enc = ColEnc(PgKind.F8, "LEreal", 8, "NaN");
+			ds.eTimeStore = TimeStore.f8epoch;
+			break;
+		case "timestamp":
+		case "timestamptz":
+			var.enc = ColEnc(PgKind.F8, "LEreal", 8, "NaN");
+			var.pSrcCols[0] = format!(
+				"(extract(epoch from (%s - timestamp '2000-01-01'))*1e6)"
+			)(var.pSrcCols[0]);
+			var.sUnits    = "us2000";   // wire as us2000 regardless of nominal units
+			ds.eTimeStore = TimeStore.f8epoch;
+			break;
+		case "varchar":
+		case "bpchar":
+			if(ci.charMaxLen <= 0)
+				throw new DBContentException(
+					"Time column has no declared length; use varchar(N) so the "~
+					"stream's time field has a fixed byte width");
+			var.enc = ColEnc(PgKind.TXT, "utf8", ci.charMaxLen, "");
+			ds.eTimeStore = TimeStore.utcText;
+			break;
+		case "text":
+			throw new DBContentException(
+				"Time column is 'text' (unbounded width); use varchar(N) so the "~
+				"stream's time field has a fixed byte width");
+		default:
+			throw new DBContentException(format!(
+				"Time column type '%s' (udt %s) is not supported"
+			)(ci.dataType, ci.udtName));
+		}
 	}
 
 	// True if the dataset has any registered variable (coord or data).

@@ -513,8 +513,11 @@ struct Lv0DbReader
 
 			string sTbl = 	getL0Table(_cConn, _aSrc[i].pktId, _aSrc[i].model);
 			if(sTbl.length > 0){
-				infof(format!"listen %s;"(sTbl));
-				_cConn.exec(format!"listen %s;"(sTbl));
+				// trig_notify emits `notify "<schema>.<table>"`; L0 bulk tables
+				// live in public, so listen on the schema-qualified channel.
+				string sChan = format!`"public.%s"`(sTbl);
+				infof(format!"listen %s;"(sChan));
+				_cConn.exec(format!"listen %s;"(sChan));
 			}
 		}
 	}

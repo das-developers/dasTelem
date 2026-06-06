@@ -10,4 +10,4 @@ test/root
 test/*.so
 dastelem-test-library
 scripts/tt2k_utc
-
+tmp/*

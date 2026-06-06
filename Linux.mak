@@ -51,27 +51,33 @@ INST_SCRIPTS=$(patsubst %, $(INST_NAT_BIN)/%, $(PY_SCRIPTS))
 $(INST_NAT_BIN)/%:$(BD)/%
 	install -D -m 775 $< $@
 
-$(INST_NAT_BIN)/%:scripts/%
+$(INST_NAT_BIN)/%:apps/%
 	install -D -m 775 $< $@
 
 #env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard $<
-$(BD)/%:scripts/%.d $(LIB_SRC_FILES)
+$(BD)/%:apps/%.d $(LIB_SRC_FILES)
 	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
 
 #env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard -c das2 $<
-$(BD)/%2:scripts/%.d $(LIB_SRC_FILES)
+$(BD)/%2:apps/%.d $(LIB_SRC_FILES)
 	env DAS2_LIB=$(DAS2_LIB) dub build --single -c das2 $<
 	mv $(subst .d,2,$<) $@
+
+# Single-file test programs live in test/ (e.g. the real-time feeder).  apps/
+# has no match for these, so make falls through to this rule for $(BD)/<name>.
+$(BD)/%:test/%.d $(LIB_SRC_FILES)
+	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
+	-mv $(subst .d,,$< ) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
 
 # ########################################################################## #
 # Explicit Rules
 
-.PHONY: test vars install test clean build set_local
+.PHONY: test vars install test clean build set_local test_setup test_remove test_rt
 
 build: $(BD) $(BUILD_BINS)
 
@@ -91,6 +97,23 @@ init_db: $(SQL_FILES)
 # Test basic operations, but don't change anything in the database
 test:
 	env DAS2_LIB=$(DAS2_LIB) dub test
+
+# Privileged (DB superuser): one-time create of the 'unittest' schema, its
+# tables, tset_* metadata, NOTIFY triggers, and the tlm_reader data-plane
+# grants.  Run by someone who knows the admin password; the schema then stays
+# up across many test runs until test_remove.
+test_setup:
+	$(PSQL) -1 -f test/test_setup.sql
+
+# Privileged (DB superuser): drop the 'unittest' schema and its public metadata.
+test_remove:
+	$(PSQL) -1 -f test/test_remove.sql
+
+# Data-plane reader test.  Runs as whatever DASTELEM points at -- tlm_reader,
+# which test_setup grants write inside unittest.  Requires test_setup first.
+test_rt: $(BD)/dastlm_l2db_reader $(BD)/TestRealtime
+	BD='$(BD)' READER='$(BD)/dastlm_l2db_reader' FEEDER='$(BD)/TestRealtime' \
+		bash test/l2db_reader_realtime.sh
 
 # Old test targets, inspiration for generating a new set
 #@echo "Dry-Run Test"

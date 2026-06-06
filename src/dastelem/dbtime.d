@@ -112,7 +112,18 @@ struct TimeCoord {
 	string boundOf(const ref DasTime dt) const {
 		final switch(store){
 		case TimeStore.i8epoch:
-			if(isTt2k) return to!string(dt.toTt2k());            // exact
+			if(isTt2k){
+				// tt2k is int64 ns since 2000 and only spans ~year 1707..2292; a
+				// bound past that (e.g. 'forever' = year 3000) would silently wrap
+				// the int64.  Saturate on a comfortably-in-range year gate: an
+				// upper bound past range means +inf (include everything), a lower
+				// bound means -inf.  (We gate on the year rather than the converted
+				// value because the conversion itself overflows.)  In range we
+				// still emit the exact integer toTt2k(), never a double.
+				if(dt.year >= 2250) return to!string(long.max);
+				if(dt.year <= 1750) return to!string(long.min);
+				return to!string(dt.toTt2k());                   // exact
+			}
 			return to!string(cast(long) unit.convert(dt));       // UNTESTED arm
 		case TimeStore.f8epoch:
 			return to!string(unit.convert(dt));                  // UNTESTED arm
@@ -227,4 +238,12 @@ unittest {  // tt2k bound formatting is exact and matches DasTime.toTt2k
 	auto tt = TimeCoord(Units("TT2000"), TimeStore.i8epoch, 0, true);
 	auto dt = DasTime(2025, 11, 20, 1, 19, 0.0);
 	assert(tt.boundOf(dt) == to!string(dt.toTt2k()));
+
+	// Out-of-range bounds saturate instead of overflowing the int64.  'forever'
+	// (year 3000) is past the tt2k ceiling (~2292), so an end bound there must
+	// become long.max (include everything), not a wrapped negative.
+	auto dtForever = DasTime("forever");
+	assert(tt.boundOf(dtForever) == to!string(long.max));
+	auto dtAncient = DasTime(1000, 1, 1, 0, 0, 0.0);
+	assert(tt.boundOf(dtAncient) == to!string(long.min));
 }

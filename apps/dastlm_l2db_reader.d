@@ -139,7 +139,7 @@ int main(string[] pArgs){
 		dastlm_l1db_reader - Stream Level 1 and Quicklook data\v
 		\v
 		AUTHOR\v
-		Chris Piker <chris-piker@uiowa.edu>",
+		Chris Piker <chris-piker@uiowa.edu>, Claude Opus 4.8",
 
 		// getopt args
 		"level|l",
@@ -172,12 +172,13 @@ int main(string[] pArgs){
 
 		"wait|w",
 		"After the initial data are sent, keep the connection open and stream new
-		rows as they are inserted (via LISTEN/NOTIFY) instead of exiting.  Not yet
-		implemented; reserved.", &bWait,
+		rows as they are inserted (via LISTEN/NOTIFY) instead of exiting.", &bWait,
 
 		"realtime|r",
-		"Like --wait, but pace re-queried rows to their natural cadence for live
-		display.  Implies --wait.  Not yet implemented; reserved.", &bRealTime
+		"Pace output to the data's natural cadence (1x real time) instead of
+		emitting as fast as possible -- useful for replaying old data to a client
+		at a live rate.  Independent of --wait: alone it paces a finite replay and
+		exits; with --wait it paces a live tail.", &bRealTime
 
 	)) return 13;
 
@@ -241,8 +242,21 @@ int main(string[] pArgs){
 	     coordinates.
 	*/
 
-	// --realtime implies --wait
-	if(bRealTime) bWait = true;
+	// -w (live re-query) and -r (natural-cadence pacing) are independent, like
+	// the L1 reader: -r alone paces a finite replay and exits; -w alone tails
+	// live; together they pace a live tail.  (NOT "-r implies -w".)
+
+	// ====================================================================== //
+	// FAIL LOUD ON STRUCTURAL ERRORS.  This is ground-data processing: a       //
+	// metadata/configuration fault (a dataset with no vars, no time axis, or an //
+	// unsupported time-column type) must HARD STOP, not skip-and-continue.  A   //
+	// silently-short stream looks like success and the missing data "just isn't //
+	// on the screen"; a thrown error becomes a client-visible |Ex| server error //
+	// that gets immediate attention.  So any structural problem the streamer    //
+	// hits at startup propagates here and is written as an exception (below).    //
+	// Per-row DATA faults (NULLs, wrong-length arrays) are different -- those    //
+	// fill+warn and keep streaming.  Rule: startup=structural=stop; row=data=go. //
+	// ====================================================================== //
 
 	// The streamer reads the tset_* metadata, builds the |Sx| + |Hx| headers
 	// and one TableReader per dataset, then yields ubyte[] chunks: the header
@@ -258,7 +272,10 @@ int main(string[] pArgs){
 		if(uPktsOut == 0)
 			writeStreamHeader!DASVER();
 
-		return writeException!DASVER(StreamExc.Server, ex.toString() /* ex.msg */);
+		writeException!DASVER(StreamExc.Server, ex.toString() /* ex.msg */);
+		// A server-side |Ex| is a real failure -> non-zero exit so the calling
+		// server/shell/cron sees it.  (NoData below is a normal empty result -> 0.)
+		return 1;
 	}
 
 

@@ -1,0 +1,265 @@
+-- test_setup.sql -- privileged, one-time setup of the dasTelem Level-2 reader
+-- unit-test fixtures.  Run by someone who knows the DB admin (superuser)
+-- password:
+--
+--     make test_setup            # -> psql -U <admin> ... -f test/test_setup.sql
+--
+-- What it does (and ONLY this -- no test DATA is inserted here):
+--   * creates the 'unittest' schema and the backing tables,
+--   * registers their tset_* metadata in public,
+--   * installs the after-insert NOTIFY triggers the reader's real-time (-w)
+--     path listens on,
+--   * grants tlm_reader full data-plane access (select/insert/update/delete)
+--     inside 'unittest' only.  tlm_reader is read-only everywhere else; here it
+--     may modify rows so the feeder and ad-hoc tests can run as that one role.
+--
+-- All actual test data is loaded at run time as tlm_reader (see
+-- test/TestRealtime.d and test/l2db_reader_realtime.sh).  Teardown is
+-- test/test_remove.sql (also superuser).
+--
+-- Idempotent: safe to re-run while iterating on metadata -- it tears down any
+-- prior unittest registration first.
+
+-- ------------------------------------------------------------------------- --
+-- Tear down any prior registration so this file is re-runnable.  Metadata
+-- rows live in public and are scoped here by the schema they point at, so a
+-- single dbschema='unittest' predicate catches whatever was registered.
+-- ------------------------------------------------------------------------- --
+
+delete from tset_ds_var_prop_t where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_ds_var_t      where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_ds_dim_prop_t where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_ds_dim_t      where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_ds_prop_t     where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_ds_inst_t     where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_ds_t          where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_inst_prop_t   where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_inst_t        where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_prop_t        where collection in (select collection from tset_t where dbschema = 'unittest');
+delete from tset_t             where dbschema = 'unittest';
+
+drop schema if exists unittest cascade;
+create schema unittest;
+
+-- ========================================================================= --
+-- Real-time test collection (UT_L2_RT)                                       --
+--                                                                           --
+-- Two datasets exercise the heterogeneous arrival-order merge: RealTime1 is  --
+-- the fast table (fed at 5 Hz) and RealTime2 the slow one (1 Hz).  The point --
+-- of the -w design is that the fast table updates at its own cadence and is   --
+-- never throttled to the slow table's rate; two tables make that testable.   --
+--                                                                           --
+-- x_coord is the time axis, stored as TT2000 nanoseconds (int8) so we stay   --
+-- on the already-exercised integer time-key path.  The feeder lets the DB    --
+-- compute it (to_tt2k(...)) so the writer needs no TT2000 logic of its own.  --
+-- ========================================================================= --
+
+create table unittest.rt1_t(
+	x_coord bigint not null primary key,   -- TT2000 ns of the sample
+	y_data  real                           -- one scalar channel
+);
+
+create table unittest.rt2_t(
+	x_coord bigint not null primary key,   -- TT2000 ns of the sample
+	y_data  real,                          -- two scalar channels
+	z_data  real
+);
+
+-- Collection + its single instance.  tset_ds_inst_t has an FK to tset_inst_t,
+-- so the instance row must exist even though the test set is a singleton.
+insert into tset_t(collection, dbschema, _comment) values
+	('UT_L2_RT', 'unittest', 'Real-time (-w) reader unit test; heterogeneous fast+slow datasets')
+;
+
+insert into tset_prop_t(collection, pname, ptype, pval) values
+	('UT_L2_RT', 'title', 's', 'L2 Reader Real-Time Unit Test')
+;
+
+insert into tset_inst_t(collection, instance, _comment) values
+	('UT_L2_RT', '_', 'Singleton instance for the unit test')
+;
+
+insert into tset_ds_t(collection, dataset, _comment) values
+	('UT_L2_RT', 'RealTime1', 'Fast (5 Hz) single-channel dataset fed by TestRealtime.d'),
+	('UT_L2_RT', 'RealTime2', 'Slow (1 Hz) two-channel dataset fed by TestRealtime.d')
+;
+
+insert into tset_ds_inst_t(collection, dataset, instance, datable, l2id) values
+	('UT_L2_RT', 'RealTime1', '_', 'rt1_t', 10),
+	('UT_L2_RT', 'RealTime2', '_', 'rt2_t', 11)
+;
+
+insert into tset_ds_prop_t(collection, dataset, pname, ptype, pval) values
+	('UT_L2_RT', 'RealTime1', 'title',   's', 'Real-Time Test Stream 1 (fast)'),
+	('UT_L2_RT', 'RealTime1', 'summary', 's', 'Single-channel sine fed at 5 Hz'),
+	('UT_L2_RT', 'RealTime2', 'title',   's', 'Real-Time Test Stream 2 (slow)'),
+	('UT_L2_RT', 'RealTime2', 'summary', 's', 'Two-channel sine/cosine fed at 1 Hz')
+;
+
+-- Dimensions.  axis != null makes the trigger mark the dim a coordinate (and
+-- forces seq 0); the data dims pass axis=null and get auto-sequenced.
+insert into tset_ds_dim_t(collection, dataset, pdim, param, coord, axis) values
+	-- RealTime1: time coord + one data channel
+	('UT_L2_RT', 'RealTime1', 'time',   'time',   true,  'x'  ),
+	('UT_L2_RT', 'RealTime1', 'signal', 'signal', false, null ),
+	-- RealTime2: time coord + two data channels
+	('UT_L2_RT', 'RealTime2', 'time',   'time',   true,  'x'  ),
+	('UT_L2_RT', 'RealTime2', 'sine',   'sine',   false, null ),
+	('UT_L2_RT', 'RealTime2', 'cosine', 'cosine', false, null )
+;
+
+insert into tset_ds_dim_prop_t(collection, dataset, param, pname, ptype, pval) values
+	('UT_L2_RT', 'RealTime1', 'time',   'title', 's', 'Sample Time'),
+	('UT_L2_RT', 'RealTime1', 'signal', 'title', 's', 'Test Signal'),
+	('UT_L2_RT', 'RealTime2', 'time',   'title', 's', 'Sample Time'),
+	('UT_L2_RT', 'RealTime2', 'sine',   'title', 's', 'Sine Channel'),
+	('UT_L2_RT', 'RealTime2', 'cosine', 'title', 's', 'Cosine Channel')
+;
+
+-- Variables bound to columns.  The time var is the datetime coordinate the
+-- reader sorts and (under -w) re-queries on; its 'use' is center because there
+-- is no reference/offset composition here (cf. KhT, which carries an offset).
+insert into tset_ds_var_t
+	(collection, dataset, param, use, comps, cnames, semantic, units, frame, compsys, dirs, datasrc, vardata)
+values
+	-- RealTime1
+	('UT_L2_RT', 'RealTime1', 'time',   'center', 1, null, 'datetime', 'TT2000', null, null, null, 'col', '{"x_coord"}'),
+	('UT_L2_RT', 'RealTime1', 'signal', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"y_data"}'),
+	-- RealTime2
+	('UT_L2_RT', 'RealTime2', 'time',   'center', 1, null, 'datetime', 'TT2000', null, null, null, 'col', '{"x_coord"}'),
+	('UT_L2_RT', 'RealTime2', 'sine',   'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"y_data"}'),
+	('UT_L2_RT', 'RealTime2', 'cosine', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"z_data"}')
+;
+
+-- Opt these tables in as "live tables": a per-statement AFTER INSERT NOTIFY so
+-- the reader's real-time (-w) path wakes on new rows instead of polling.
+call notifyInsert('unittest', 'rt1_t');
+call notifyInsert('unittest', 'rt2_t');
+
+-- ========================================================================= --
+-- Time-handling collection (UT_L2_TIME)                                      --
+--                                                                           --
+-- One dataset per time-column flavor, to exercise the dbtime arms beyond the  --
+-- all-tt2k case.  Merging datasets of DIFFERENT epochs forces the reader's     --
+-- cross-epoch comparison key onto its DasTime variant (chooseVariant ->        --
+-- asDasTime).                                                                  --
+--                                                                           --
+--   TimeTt2k    int8        tt2k ns since 2000   -> wire TT2000 int8           --
+--   TimeMj1958  float8      Modified Julian 1958 -> wire mj1958 double         --
+--   TimeTs      timestamp   us since 2000 == us2000 -> wire us2000 double      --
+--   TimeUtc     varchar(N)  ISO-8601 UTC string  -> wire utf8, N-byte field    --
+--   TimeText    text        UTC string, UNBOUNDED -> rejected (skip + warn)    --
+--                                                                           --
+-- The first four emit; TimeText is the regression fixture for "text time       --
+-- columns are rejected" -- the reader has no fixed field width for an unbounded --
+-- column, so it skips with a warning (use varchar(N)) rather than guessing.     --
+-- ========================================================================= --
+
+insert into tset_t(collection, dbschema, _comment) values
+	('UT_L2_TIME', 'unittest', 'Time-column flavors: tt2k, MJ1958, UTC string, PG timestamp')
+;
+
+insert into tset_prop_t(collection, pname, ptype, pval) values
+	('UT_L2_TIME', 'title', 's', 'L2 Reader Time-Handling Unit Test')
+;
+
+insert into tset_inst_t(collection, instance, _comment) values
+	('UT_L2_TIME', '_', 'Singleton instance for the unit test')
+;
+
+create table unittest.tt_tt2k_t(
+	t_tt2k bigint           not null primary key,   -- TT2000 ns since 2000
+	val    real
+);
+
+create table unittest.tt_mj_t(
+	t_mj   double precision not null primary key,   -- Modified Julian 1958 (days)
+	val    real
+);
+
+create table unittest.tt_utc_t(
+	t_utc  varchar(24)      not null primary key,    -- ISO-8601 UTC string (bounded)
+	val    real
+);
+
+create table unittest.tt_ts_t(
+	t_ts   timestamp        not null primary key,    -- timestamp without time zone (UTC)
+	val    real
+);
+
+create table unittest.tt_text_t(
+	t_text text             not null primary key,    -- UNBOUNDED string -> rejected
+	val    real
+);
+
+insert into tset_ds_t(collection, dataset, _comment) values
+	('UT_L2_TIME', 'TimeTt2k',   'tt2k int8 time column (i8epoch baseline)'),
+	('UT_L2_TIME', 'TimeMj1958', 'MJ1958 float8 time column (f8epoch)'),
+	('UT_L2_TIME', 'TimeUtc',    'ISO-8601 UTC varchar(N) time column (utcText)'),
+	('UT_L2_TIME', 'TimeTs',     'PG timestamp time column (-> us2000)'),
+	('UT_L2_TIME', 'TimeText',   'UNBOUNDED text time column (rejected)')
+;
+
+insert into tset_ds_inst_t(collection, dataset, instance, datable, l2id) values
+	('UT_L2_TIME', 'TimeTt2k',   '_', 'tt_tt2k_t', 20),
+	('UT_L2_TIME', 'TimeMj1958', '_', 'tt_mj_t',   21),
+	('UT_L2_TIME', 'TimeUtc',    '_', 'tt_utc_t',  22),
+	('UT_L2_TIME', 'TimeTs',     '_', 'tt_ts_t',   23),
+	('UT_L2_TIME', 'TimeText',   '_', 'tt_text_t', 24)
+;
+
+insert into tset_ds_prop_t(collection, dataset, pname, ptype, pval) values
+	('UT_L2_TIME', 'TimeTt2k',   'title', 's', 'Time as TT2000'),
+	('UT_L2_TIME', 'TimeMj1958', 'title', 's', 'Time as MJ1958'),
+	('UT_L2_TIME', 'TimeUtc',    'title', 's', 'Time as UTC varchar string'),
+	('UT_L2_TIME', 'TimeTs',     'title', 's', 'Time as PG timestamp'),
+	('UT_L2_TIME', 'TimeText',   'title', 's', 'Time as unbounded text (rejected)')
+;
+
+insert into tset_ds_dim_t(collection, dataset, pdim, param, coord, axis) values
+	('UT_L2_TIME', 'TimeTt2k',   'time',  'time',  true,  'x'  ),
+	('UT_L2_TIME', 'TimeTt2k',   'value', 'value', false, null ),
+	('UT_L2_TIME', 'TimeMj1958', 'time',  'time',  true,  'x'  ),
+	('UT_L2_TIME', 'TimeMj1958', 'value', 'value', false, null ),
+	('UT_L2_TIME', 'TimeUtc',    'time',  'time',  true,  'x'  ),
+	('UT_L2_TIME', 'TimeUtc',    'value', 'value', false, null ),
+	('UT_L2_TIME', 'TimeTs',     'time',  'time',  true,  'x'  ),
+	('UT_L2_TIME', 'TimeTs',     'value', 'value', false, null ),
+	('UT_L2_TIME', 'TimeText',   'time',  'time',  true,  'x'  ),
+	('UT_L2_TIME', 'TimeText',   'value', 'value', false, null )
+;
+
+-- Time vars differ only in units + backing column type; the data var is a plain
+-- scalar in every dataset.
+insert into tset_ds_var_t
+	(collection, dataset, param, use, comps, cnames, semantic, units, frame, compsys, dirs, datasrc, vardata)
+values
+	('UT_L2_TIME', 'TimeTt2k',   'time',  'center', 1, null, 'datetime', 'TT2000', null, null, null, 'col', '{"t_tt2k"}'),
+	('UT_L2_TIME', 'TimeTt2k',   'value', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"val"}'),
+	('UT_L2_TIME', 'TimeMj1958', 'time',  'center', 1, null, 'datetime', 'mj1958', null, null, null, 'col', '{"t_mj"}'),
+	('UT_L2_TIME', 'TimeMj1958', 'value', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"val"}'),
+	('UT_L2_TIME', 'TimeUtc',    'time',  'center', 1, null, 'datetime', 'UTC',    null, null, null, 'col', '{"t_utc"}'),
+	('UT_L2_TIME', 'TimeUtc',    'value', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"val"}'),
+	('UT_L2_TIME', 'TimeTs',     'time',  'center', 1, null, 'datetime', 'UTC',    null, null, null, 'col', '{"t_ts"}'),
+	('UT_L2_TIME', 'TimeTs',     'value', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"val"}'),
+	('UT_L2_TIME', 'TimeText',   'time',  'center', 1, null, 'datetime', 'UTC',    null, null, null, 'col', '{"t_text"}'),
+	('UT_L2_TIME', 'TimeText',   'value', 'center', 1, null, 'real',     'V',      null, null, null, 'col', '{"val"}')
+;
+
+call notifyInsert('unittest', 'tt_tt2k_t');
+call notifyInsert('unittest', 'tt_mj_t');
+call notifyInsert('unittest', 'tt_utc_t');
+call notifyInsert('unittest', 'tt_ts_t');
+call notifyInsert('unittest', 'tt_text_t');
+
+-- ========================================================================= --
+-- Grants: tlm_reader (via the tlm_read group it inherits) gets full row-level --
+-- access inside 'unittest' so the feeder and ad-hoc tests can run as the same  --
+-- read role that already owns the DASTELEM connection string.  trig_notify is  --
+-- revoked from public in common.sql; grant it so a tlm_reader insert can fire  --
+-- the owner's notify trigger.                                                  --
+-- ========================================================================= --
+
+grant usage on schema unittest to tlm_read;
+grant select, insert, update, delete on all tables in schema unittest to tlm_read;
+grant execute on function trig_notify() to tlm_read;

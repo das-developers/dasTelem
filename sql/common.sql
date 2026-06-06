@@ -275,21 +275,22 @@ grant execute on function roles(name) to tlm_read;
 create or replace function trig_notify() returns trigger 
 as $do$
 begin
-	execute format('notify %s;', TG_TABLE_NAME);
+	execute format('notify %I;', TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME);
 	-- the return value of AFTER triggers is ignored, just use null
 	return null;  
 end;
 $do$ language plpgsql;
 
+drop procedure if exists notifyInsert(text);  -- upgraded version below
 
-create or replace procedure notifyInsert(sTable text)
+create or replace procedure notifyInsert(sSchema text, sTable text)
 language plpgsql
 as $do$
 begin
 	execute format(
-		'create trigger notify_%s after insert on %I '
+		'create trigger %I after insert on %I.%I '
 		'for each statement execute function trig_notify();', 
-		sTable, sTable
+		'notify_' || sSchema || '_' || sTable, sSchema, sTable
 	);
 end;
 $do$;

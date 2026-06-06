@@ -352,6 +352,9 @@ begin
 			'for each row execute function trig_l0_mtime();',
 			sTable, sTable
 		);
+
+		-- make all new telemetery tables "live tables" by default
+		call notifyInsert('public', sTable);
 		
 	end if;
 
