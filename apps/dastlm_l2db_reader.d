@@ -67,6 +67,7 @@ int main(string[] pArgs){
 	bool bRealTime = false;
 	bool bWait     = false;
 	bool bListInfo = false;
+	bool bTerse    = false;
 	string sSets;
 	string sParams;
 	string sDatasets;
@@ -93,21 +94,21 @@ int main(string[] pArgs){
 		using the listing (-L) option.\v
 		\v
 		The optional second parameter is the INSTANCE of the collection, which 
-		can also be found using the listing (-L) option.  If a collection only
-		has one instance, this parameter may be omitted.  The purpose of a 
+		can also be found using the listing (-L) option. If a collection only
+		has one instance, this parameter may be omitted. The purpose of a 
 		collection instance is not pre-defined, but each instance often
 		corresponds to a specific satellite in a multi-satellite formation.\v
 		\v
 		The third and fourth (or second and third) parameters are the BEGIN time
-		and the END time for the data query.  ISO-8601 style strings are prefered,
+		and the END time for the data query. ISO-8601 style strings are prefered,
 		but other time formats may work depending on the capabilities of the
 		linked das2C library.\v
 		\v
-		Filtering:  By default all tables in a collection are queried sequentially.
-		To select data from fewer tables use `-D`.  Also, all parameters for all
-		tables are output by default. To restrict output parameters use `-P`. Only
-		data parameters may be filtered.  Coordinates (such as time) are always
-		output.",
+		Filtering:  By default all tables in a collection are queried sequentially
+		which is usually not what you want. To select data from fewer tables use `-D`.
+		Also, all parameters for all tables are output by default. To restrict
+		output parameters use `-P`. Only data parameters may be filtered. Coordinates
+		(such as time) are always output.",
 
 		// Footer
 		"ENVIRONMENT\v
@@ -135,6 +136,27 @@ int main(string[] pArgs){
 		\v
 		\f"~PROG~" BUS SV2 -P meb_cur,meb_temp 2025-08-05 2025-08-20\v
 		\v
+		* List the schemas, then a schema's collections, then a collection's datasets
+		-- each extra path component drills one level deeper:\v
+		\v
+		\f"~PROG~" -L\v
+		\f"~PROG~" -L sci\v
+		\f"~PROG~" -L sci:SolarWind\v
+		\v
+		* Show full detail for one dataset:\v
+		\v
+		\f"~PROG~" -L sci:SolarWind:Mag\v
+		\v
+		* List the datasets in SolarWind regardless of which schema holds it (an empty
+		component is a wildcard):\v
+		\v
+		\f"~PROG~" -L :SolarWind\v
+		\v
+		* Drive a shell loop over the dataset names in a collection (-t = terse, bare
+		space separated names):\v
+		\v
+		\ffor ds in $("~PROG~" -L -t sci:SolarWind); do echo \"$ds\"; done\v
+		\v
 		SEE ALSO\v
 		dastlm_l1db_reader - Stream Level 1 and Quicklook data\v
 		\v
@@ -156,10 +178,23 @@ int main(string[] pArgs){
 		&rPad,
 
 		"list|L",
-		"Don't actually output any data, just print collections, instances, datasets,
-		and parameters from the telemetery database to stderr. BEGIN and END aren't
-		used when listing datasets.  Note: If the COLLECTION parameter is present, 
-		then the output will be restricted to just a single collection.",  &bListInfo,
+		"Don't output data; instead print what is defined in the telemetry database.
+		BEGIN and END are ignored when listing.  Give an optional filter path in the
+		COLLECTION argument position as a colon separated SCHEMA:COLLECTION:DATASET.
+		Two things vary independently: the NUMBER of path components sets how deep the
+		listing goes (no path lists schemas, one lists a schema's collections, two
+		lists a collection's datasets, three prints a dataset's full detail), and the
+		CONTENT of each component filters that level -- an empty component matches
+		everything there (empty is the wildcard because no real name is ever empty,
+		and it needs no shell escaping).  A trailing colon adds an empty component, so
+		it descends one extra level.  See EXAMPLES.",
+		&bListInfo,
+
+		"terse|t",
+		"Only meaningful with -L.  Print just the bare item names at the selected level
+		(schemas, collections, or datasets) as a single space separated line, with no
+		titles or grouping, for a shell `for` loop.  See EXAMPLES.",
+		&bTerse,
 
 		"datasets|D",
 		"Instead of streaming all datasets in the collection, only output datasets
@@ -215,9 +250,11 @@ int main(string[] pArgs){
 	scope(exit) destroy(conn);
 	
 	// The -L opiton takes us down a whole different path, we're not even a das
-	// reader at that point
+	// reader at that point.  In list mode the COLLECTION positional is reused as
+	// a colon separated SCHEMA:COLLECTION:DATASET filter path; BEGIN/END (and -D)
+	// are not consulted.
 	if(bListInfo)
-		return listInfo(conn, sColl, pDs);
+		return listInfo(conn, parseListPath(sColl), bTerse);
 
 	/* To read the DB the following are needed:
 	 
@@ -408,7 +445,10 @@ struct CollInfo{
 
 	void print(string sName){
 
-		writeln(format!"\n%s - %s"(sName, sTitle));
+		if(sSchema.length > 0)
+			writeln(format!"\n[%s] %s - %s"(sSchema, sName, sTitle));
+		else
+			writeln(format!"\n%s - %s"(sName, sTitle));
 		if(sSummary.length > 0) writeln(format!"    %s"(sSummary));
 
 		foreach(sDs, ref DsInfo ds; mDs)
@@ -416,51 +456,218 @@ struct CollInfo{
 	}
 }
 
-int listInfo(ref Connection pConn, string sOnlyCat, string[] pDs)
+/* The optional -L filter, parsed from the colon separated path.  Two orthogonal
+   axes ride in one string: `level` (how deep to list) comes from the COUNT of
+   colon components; the s* values (how to filter each level) come from their
+   CONTENT, where an empty value is the match-all wildcard. */
+struct ListFilter{
+	int    level;      // 0=schemas 1=collections 2=datasets 3=full dataset detail
+	string sSchema;    // empty = match every schema
+	string sColl;      // empty = match every collection
+	string sDataset;   // empty = match every dataset
+}
+
+/* Parse the -L positional filter path "SCHEMA:COLLECTION:DATASET".  The number
+   of colon-separated components sets `level` (0 for no path, up to 3); a
+   trailing colon yields a trailing empty component and so bumps the level by one
+   while wildcarding that deepest level.  An empty (or omitted) component is the
+   match-all wildcard: the sentinel is empty precisely because a real name can
+   never be the empty string, so there is no collision with a name like "all"
+   and no wildcard metacharacter for the shell to expand.  More than three
+   components is an error. */
+ListFilter parseListPath(string sPath){
+	ListFilter f;
+	sPath = sPath.strip();
+	if(sPath.length == 0)
+		return f;   // level 0: list the schemas
+
+	string[] parts = sPath.split(":");
+	if(parts.length > 3){
+		errorf("Too many ':' components in list path '%s'; expected at most "~
+		       "SCHEMA:COLLECTION:DATASET", sPath);
+		exit(3);
+	}
+	f.level = cast(int)parts.length;
+	if(parts.length > 0) f.sSchema  = parts[0].strip();
+	if(parts.length > 1) f.sColl    = parts[1].strip();
+	if(parts.length > 2) f.sDataset = parts[2].strip();
+	return f;
+}
+
+/* Dispatch the listing to the right depth.  `level` (from the path's component
+   count) decides how deep we go; terse mode collapses any level to bare item
+   names.  Filtering (the s* values) is applied uniformly at every depth via the
+   `$N = '' OR col = $N` wildcard idiom -- an empty component matches all. */
+int listInfo(ref Connection pConn, ListFilter filter, bool bTerse)
+{
+	switch(filter.level){
+	case 0:  return listSchemas(pConn, filter, bTerse);
+	case 1:  return listCollections(pConn, filter, bTerse);
+	case 2:  return listDatasets(pConn, filter, bTerse);
+	default: // level 3: full per-dataset detail, or just the names if terse
+		if(bTerse) return listDatasets(pConn, filter, bTerse);
+		return listDatasetDetail(pConn, filter);
+	}
+}
+
+/* Level 0: the schemas that have any L2 collections, with a collection count. */
+int listSchemas(ref Connection pConn, ListFilter filter, bool bTerse)
+{
+	QueryParams p;
+	p.query("select dbschema, count(*) as ncoll from tset_t
+  group by dbschema order by dbschema;");
+
+	string[] aTerse;
+	bool bAny = false;
+	foreach(row; pConn.execParams(p).rangify()){
+		bAny = true;
+		string sSchema = _s(row["dbschema"]);
+		// ncoll is count(*) -> int8 in BINARY format (execParams); .as!long works
+		// directly, but _s/.as!string would trip the dpq2 text-format footgun.
+		if(bTerse) aTerse ~= sSchema;
+		else       writeln(format!"%s (%s collections)"(sSchema, row["ncoll"].as!long));
+	}
+	if(!bAny){
+		errorf("No level 2 data schemas defined");
+		return 3;
+	}
+	// Terse: one space-separated line (no per-item newlines -- vertical space is
+	// precious and these names are space-free identifiers, so a shell `for` loop
+	// word-splits the line cleanly).
+	if(bTerse) writeln(aTerse.join(" "));
+	return 0;
+}
+
+/* Level 1: collections in the matched schema(s), name [schema] - title. */
+int listCollections(ref Connection pConn, ListFilter filter, bool bTerse)
+{
+	QueryParams p;
+	// title via the join ON clause (not WHERE) so a titleless collection is not
+	// silently demoted out of a LEFT JOIN -- see listDatasetDetail for the why.
+	p.query("select tset_t.collection as collection, dbschema, pval
+  from tset_t left join tset_prop_t
+    on (tset_t.collection = tset_prop_t.collection and pname = 'title')
+  where ($1 = '' or dbschema = $1)
+    and ($2 = '' or tset_t.collection = $2)
+  order by dbschema, collection;", filter.sSchema, filter.sColl);
+
+	string[] aTerse;
+	bool bAny = false;
+	foreach(row; pConn.execParams(p).rangify()){
+		bAny = true;
+		string sColl = _s(row["collection"]);
+		if(bTerse){ aTerse ~= sColl; continue; }
+		string sTitle = row["pval"].isNull ? "" : _s(row["pval"]);
+		// Schema before name: containers read big-to-small, left-to-right.
+		writeln(format!"[%s] %s - %s"(_s(row["dbschema"]), sColl, sTitle));
+	}
+	if(!bAny){
+		errorf("No level 2 data collections match the given filter");
+		return 3;
+	}
+	if(bTerse) writeln(aTerse.join(" "));
+	return 0;
+}
+
+/* Level 2: datasets under the matched collection(s).  Decorated output groups
+   datasets beneath a collection header; terse output is the bare dataset names.
+   tset_ds_t is LEFT joined so a collection with no datasets still prints its
+   header (decorated) rather than vanishing. */
+int listDatasets(ref Connection pConn, ListFilter filter, bool bTerse)
+{
+	QueryParams p;
+	p.query("select tset_t.collection as collection, tset_t.dbschema as dbschema,
+       tset_ds_t.dataset as dataset, tset_ds_prop_t.pval as pval
+  from tset_t
+    left join tset_ds_t on (tset_t.collection = tset_ds_t.collection)
+    left join tset_ds_prop_t on (tset_ds_t.collection = tset_ds_prop_t.collection
+       and tset_ds_t.dataset = tset_ds_prop_t.dataset and tset_ds_prop_t.pname = 'title')
+  where ($1 = '' or tset_t.dbschema = $1)
+    and ($2 = '' or tset_t.collection = $2)
+    and ($3 = '' or tset_ds_t.dataset = $3)
+  order by tset_t.dbschema, tset_t.collection, tset_ds_t.dataset;",
+	        filter.sSchema, filter.sColl, filter.sDataset);
+
+	string[] aTerse;
+	bool bAny = false;
+	string sCurKey = "\xff";   // a key no (schema,collection) can equal
+	foreach(row; pConn.execParams(p).rangify()){
+		bAny = true;
+		string sColl = _s(row["collection"]);
+		string sSchema = _s(row["dbschema"]);
+
+		if(!bTerse){
+			string sKey = sSchema ~ "\0" ~ sColl;
+			if(sKey != sCurKey){
+				// Schema before name: containers read big-to-small.
+				writeln(format!"\n[%s] %s"(sSchema, sColl));
+				sCurKey = sKey;
+			}
+		}
+
+		// LEFT JOIN: a collection with no datasets yields a NULL dataset row.
+		if(row["dataset"].isNull)
+			continue;
+		string sDs = _s(row["dataset"]);
+		if(bTerse){ aTerse ~= sDs; continue; }
+		string sTitle = row["pval"].isNull ? "" : _s(row["pval"]);
+		writeln(format!"   %s - %s"(sDs, sTitle));
+	}
+	if(!bAny){
+		errorf("No level 2 data collections match the given filter");
+		return 3;
+	}
+	// A matched collection may legitimately have no datasets, leaving aTerse
+	// empty -- emit nothing then (a clean zero-iteration `for` loop) rather than
+	// a stray blank line.
+	if(bTerse && aTerse.length > 0) writeln(aTerse.join(" "));
+	return 0;
+}
+
+/* Level 3: full per-dataset detail (dims, vars, columns) for every dataset that
+   matches the filter.  This is the original verbose listing. */
+int listDatasetDetail(ref Connection pConn, ListFilter filter)
 {
 	CollInfo[string] mColls;
-	if(sOnlyCat.length > 0) mColls[sOnlyCat] = CollInfo();
 
 	// Get plot data axis, bi-directional map
-	// TODO: Make the printout find the next axis given all the 
+	// TODO: Make the printout find the next axis given all the
 	//       coords in a dataset
 	// string[int] mOrder;
 
-	string sQuery;
 	QueryParams p;
-	if(mColls.length == 1){
-		// Get just this one collection's properties
-		p.query("select collection, dbschema, pval 
-from tset_t left join tset_prop_t using(collection) 
-where pname = 'title' and collection = $1", sOnlyCat);
 
-		immutable Answer mTbl = pConn.execParams(p);
-		if(mTbl.length == 0){
-			errorf("Level 2 data collection '%s' does not exist", sOnlyCat);
-			return 3;
-		}
+	// Collections matching the schema + collection path components.  The
+	// `$N = '' OR col = $N` idiom lets an empty filter component match every row
+	// without building dynamic SQL -- an empty string is never a valid name, so
+	// it is a safe wildcard sentinel.
+	//
+	// The pname='title' predicate lives in the JOIN's ON clause, NOT the WHERE:
+	// a WHERE pname='title' after a LEFT JOIN silently demotes it to an inner
+	// join and drops any collection that has no title property at all (the data
+	// vanishes from the listing -- the very silent-short-output failure we guard
+	// against elsewhere).  In the ON clause the outer join survives and a
+	// titleless collection comes through with a NULL pval.
+	p.query("select tset_t.collection as collection, dbschema, pval
+  from tset_t left join tset_prop_t
+    on (tset_t.collection = tset_prop_t.collection and pname = 'title')
+  where ($1 = '' or dbschema = $1)
+    and ($2 = '' or tset_t.collection = $2)
+  order by dbschema, collection;", filter.sSchema, filter.sColl);
 
-		mColls[sOnlyCat].sSchema = _s(mTbl[0]["dbschema"]);
-
-		// The WHERE clause already filters to pname='title', so a surviving
-		// row's pval IS the title.  Guard on pval (the left join can yield a
-		// NULL pval if the collection has no title property at all).
-		if(! mTbl[0]["pval"].isNull)
-			mColls[sOnlyCat].sTitle = _s(mTbl[0]["pval"]);
+	foreach(row; pConn.execParams(p).rangify()){
+		string sColl = _s(row["collection"]);
+		auto coll = CollInfo();
+		coll.sSchema = _s(row["dbschema"]);
+		// WHERE pinned pname='title', so a non-null pval IS the title (the left
+		// join yields a NULL pval for a collection with no title property).
+		if(! row["pval"].isNull)
+			coll.sTitle = _s(row["pval"]);
+		mColls[sColl] = coll;
 	}
-	else{
-		// Get a list of collections if none provided
-		p.query("select collection, pval 
-  from tset_t left join tset_prop_t using(collection) 
-  where pname = 'title' order by collection;");
-
-		foreach(row; pConn.execParams(p).rangify()){
-			mColls[ row["collection"].as!string ] = CollInfo(row["pval"].as!string);
-		}
-		if(mColls.length == 0){
-			errorf("No level 2 data collections defined!");
-			return 3;
-		}
+	if(mColls.length == 0){
+		errorf("No level 2 data collections match the given filter");
+		return 3;
 	}
 
 	// make the instance info
@@ -484,13 +691,17 @@ where pname = 'title' and collection = $1", sOnlyCat);
 		}
 	}
 
-	// Make the dataset level info
+	// Make the dataset level info.  Every per-dataset query below carries the
+	// same dataset-component filter ($2) so the dim/var/table loops only ever
+	// reference datasets that survived into coll.mDs (a missing-key AA access
+	// would otherwise throw).
 	foreach(sColl, ref CollInfo coll; mColls){
-		
+
 		// The basic dataset info
-		p.query("select dataset,pname,pval 
+		p.query("select dataset,pname,pval
   from tset_ds_t left join tset_ds_prop_t using(collection,dataset)
-  where collection = $1 order by dataset, pname;", sColl);
+  where collection = $1 and ($2 = '' or dataset = $2)
+  order by dataset, pname;", sColl, filter.sDataset);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
@@ -510,9 +721,10 @@ where pname = 'title' and collection = $1", sOnlyCat);
 		}
 
 		// Now link in the tables
-		p.query("select dataset,instance,datable 
+		p.query("select dataset,instance,datable
   from tset_ds_t left join tset_ds_inst_t using (collection,dataset)
-  where collection = $1 order by dataset, instance;", sColl);
+  where collection = $1 and ($2 = '' or dataset = $2)
+  order by dataset, instance;", sColl, filter.sDataset);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
@@ -526,9 +738,10 @@ where pname = 'title' and collection = $1", sOnlyCat);
 	// Make the dimension level
 	foreach(sColl, ref CollInfo coll; mColls){
 
-		p.query("select dataset,param,pdim,axis,pname,pval 
+		p.query("select dataset,param,pdim,axis,pname,pval
 from tset_ds_dim_t left join tset_ds_dim_prop_t using (collection,dataset,param)
-where collection = $1 order by dataset, param, pname;", sColl);
+where collection = $1 and ($2 = '' or dataset = $2)
+order by dataset, param, pname;", sColl, filter.sDataset);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
@@ -551,9 +764,9 @@ where collection = $1 order by dataset, param, pname;", sColl);
 	//       so that we can put data in string[] instead of char[32][].
 	foreach(sColl, ref CollInfo coll; mColls){
 		p.query("select
-dataset,param,use,comps,cnames::text[],vardata as col, units, shape, frame, compsys, dirs 
-from tset_ds_var_t where collection = $1 and datasrc = 'col' 
-order by dataset,param,use;", sColl);
+dataset,param,use,comps,cnames::text[],vardata as col, units, shape, frame, compsys, dirs
+from tset_ds_var_t where collection = $1 and ($2 = '' or dataset = $2)
+  and datasrc = 'col' order by dataset,param,use;", sColl, filter.sDataset);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
