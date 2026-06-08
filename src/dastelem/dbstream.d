@@ -58,6 +58,33 @@ private Property _toProp(Row row){
 	);
 }
 
+/* Merge property lists; later entries override earlier ones by name.  Used to
+ + layer dim -> var -> per-component overrides onto one das2 plane (das2 has no
+ + grouping, so a plane carries the union, and duplicate attribute names are
+ + illegal XML -> last write wins). */
+private Property[] _mergeProps(Property[] pBase, Property[] pOver){
+	Property[] pRet = pBase.dup;
+	foreach(p; pOver){
+		bool bFound = false;
+		foreach(ref r; pRet) if(r.name == p.name){ r = p; bFound = true; break; }
+		if(!bFound) pRet ~= p;
+	}
+	return pRet;
+}
+
+/* Render a das2.2 <properties .../> attribute block for a plane.  Names are
+ + axis-prefixed (label -> yLabel) by Property.toXmlStr!v22(sAxis).  Mirrors
+ + codec.d legacyProps but Property[]-based.  Empty list -> "". */
+private string _legacyPropsV22(Property[] pProps, string sAxis, string sIndent){
+	if(pProps.length == 0) return "";
+	auto items = pProps.map!(p => p.toXmlStr!(StreamFmt.v22)(sAxis)).array;
+	if(pProps.length < 3)
+		return format!"%s<properties %s/>\n"(sIndent, items.join("  "));
+	return format!"%s<properties\n%s  %s\n%s/>\n"(
+		sIndent, sIndent, items.join(format!"\n%s  "(sIndent)), sIndent
+	);
+}
+
 /* Recommended plot scheme from the set of coordinate axis letters.  Mirrors
  + config.d _recPlotScheme so L2 datasets get the same hint L1 datasets do. */
 private string _plotScheme(string[] pAxes){
@@ -260,20 +287,31 @@ struct VarEmitter {
 		return enc.kind == PgKind.F4 ? "little_endian_real4" : "little_endian_real8";
 	}
 
-	void writeHeaderV22(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, string sParam){
+	void writeHeaderV22(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, string sParam,
+	                                  Property[] pDimProps){
 		string sType = das2Type();
 		string sBase = (sUse == "center") ? sParam : sParam ~ "_" ~ sUse;
+		// compLabel is the das3 vector-component label set; das2 splits into named
+		// planes instead, so drop it here and label each plane by its component.
+		Property[] pVarProps = pProps.filter!(p => p.name != "compLabel").array;
 		if(bVector){
 			foreach(c; 0 .. nComps){
-				string sName = (c < pCnames.length) ? sBase ~ "_" ~ pCnames[c]
-				                                    : format!"%s_%d"(sBase, c);
-				pkt.writef!"  <y name=\"%s\" type=\"%s\" units=\"%s\" ></y>\n"(
-					sName, sType, sUnits);
+				string sCname = (c < pCnames.length) ? pCnames[c] : format!"%d"(c);
+				Property[] pPlane = _mergeProps(_mergeProps(pDimProps, pVarProps),
+				                                [Property("label", sCname)]);
+				pkt.writef!"  <y name=\"%s_%s\" type=\"%s\" units=\"%s\" >\n"(
+					sBase, sCname, sType, sUnits);
+				pkt.write(_legacyPropsV22(pPlane, "y", "    ").representation);
+				pkt.write("  </y>\n".representation);
 			}
 		}
-		else
-			pkt.writef!"  <y name=\"%s\" type=\"%s\" units=\"%s\" ></y>\n"(
+		else{
+			Property[] pPlane = _mergeProps(pDimProps, pVarProps);
+			pkt.writef!"  <y name=\"%s\" type=\"%s\" units=\"%s\" >\n"(
 				sBase, sType, sUnits);
+			pkt.write(_legacyPropsV22(pPlane, "y", "    ").representation);
+			pkt.write("  </y>\n".representation);
+		}
 	}
 
 	void writePacketV22(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row){
@@ -379,6 +417,20 @@ struct DsEmitter {
 	bool     bTimeIsTt2k; // the exact-integer tt2k path
 	TimeCoord timeCoord;  // bound formatting + cross-table comparison key
 
+	// Properties for the das2 <x> plane: the datetime coordinate dim's props plus
+	// its datetime variable's props (var overrides dim by name).  The offset var
+	// (e.g. a composed time offset) is folded into x and contributes no props.
+	private Property[] _xPlaneProps(){
+		foreach(ref dim; pCoords)
+			foreach(ref var; dim.pVars)
+				if(var.sSemantic == "datetime")
+					return _mergeProps(
+						dim.pProps,
+						var.pProps.filter!(p => p.name != "compLabel").array
+					);
+		return [];
+	}
+
 	ubyte[] buildHeader(StreamFmt SF)(){
 		PktBuf!(USE_HEAP, SF) pkt;
 		pkt.tag(TagType.Hx, l2id);
@@ -402,14 +454,18 @@ struct DsEmitter {
 	}
 	else {  // das2.2: a flat <packet> of planes -- <x> (time, us2000) then <y>s.
 		pkt.write("\n<packet>\n".representation);
-		pkt.writef!"  <x name=\"%s\" type=\"little_endian_real8\" units=\"us2000\" ></x>\n"(
+		// <x>: the time coordinate, carrying the time dim + datetime-var props
+		// pushed down to the x plane (axis-prefixed -> xLabel etc.).
+		pkt.writef!"  <x name=\"%s\" type=\"little_endian_real8\" units=\"us2000\" >\n"(
 			sTimePdim
 		);
+		pkt.write(_legacyPropsV22(_xPlaneProps(), "x", "    ").representation);
+		pkt.write("  </x>\n".representation);
 		// Data vars only -- coords other than the time x are rejected for das2
 		// (see _checkDas2Compat).  A data vector splits into named <y> planes.
 		foreach(ref dim; pData)
 			foreach(ref var; dim.pVars)
-				var.writeHeaderV22!SF(pkt, dim.sParam);
+				var.writeHeaderV22!SF(pkt, dim.sParam, dim.pProps);
 		pkt.write("</packet>\n".representation);
 	}
 		return pkt.bytes().dup;
@@ -1258,6 +1314,15 @@ private:
 
 	ubyte[] _buildStreamHead(){
 		Appender!(ubyte[]) buf;
+	static if(SF == StreamFmt.v22){
+		// das2 has no <dataset> container for properties, so a single dataset's
+		// props ride in the stream header (dataset wins name collisions with the
+		// collection).  Multi-dataset das2 streams have nowhere to put them -> drop.
+		Property[] pStrm = (_emitters.length == 1)
+			? _strmProps ~ _emitters[0].pProps : _strmProps;
+		writeStreamHeader!SF(buf, pStrm, _frames);
+	}
+	else
 		writeStreamHeader!SF(buf, _strmProps, _frames);
 		foreach(ref ds; _emitters)
 			buf.put(ds.buildHeader!SF());
