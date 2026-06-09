@@ -129,10 +129,18 @@ create table ds_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (instrument, dataset) references ds_t (instrument, dataset) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(instrument,dataset,pname)
 );
@@ -147,7 +155,7 @@ create table ds_dim_t (
 	instrument varchar(5) not null,
 	dataset varchar(16) not null,
 	param varchar(32),            -- trigger makes not null  
-	axis varchar(4) default null,   -- If a coordinate, put perferred plot axis here
+	axis varchar(4),   -- If a coordinate, put perferred plot axis here
 
 	pdim varchar(32),             -- trigger makes not null
 	coord bool not null,          -- Set automatically by trigger
@@ -211,10 +219,18 @@ create table ds_dim_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (instrument, dataset, param) references ds_dim_t (instrument, dataset, param) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(instrument,dataset,param,pname)
 );
@@ -229,7 +245,7 @@ create table ds_var_t (
 	param varchar(32) not null,
 	use varchar(16) not null default 'center' check(use in ('reference','center','offset','width')),
 	comps smallint not null default 1 check(comps > 0),
-	cnames varchar(32)[] default null,
+	cnames varchar(32)[],
 	
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','col','pkt')),
 	semantic varchar(8) not null
@@ -237,7 +253,7 @@ create table ds_var_t (
 
 	-- For sequence and val types, with no reference to a packet at all
 	-- the data are just contained here
-	vardata text[] default null,  -- can be use same as seqdata in ds_var_chan_t
+	vardata text[],  -- can be use same as seqdata in ds_var_chan_t
 
 	units varchar(32) not null default '',
 	-- Define the shape of a variable per packet.  Thus if only one 
@@ -301,10 +317,18 @@ create table ds_var_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (instrument, dataset, param, use) references ds_var_t (instrument, dataset, param, use) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(instrument,dataset,param,use,pname)
 );

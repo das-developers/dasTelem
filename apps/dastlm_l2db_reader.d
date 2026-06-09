@@ -24,9 +24,9 @@
 
 import core.stdc.stdlib: exit;
 
-import std.algorithm: map;
+import std.algorithm: map, sort, any;
 import std.ascii:     isAlphaNum;
-import std.array:     array;
+import std.array:     array, replicate;
 import std.conv:      to;
 import std.process:   environment;
 import std.range:     tee;
@@ -106,9 +106,9 @@ int main(string[] pArgs){
 		\v
 		Filtering:  By default all tables in a collection are queried sequentially
 		which is usually not what you want. To select data from fewer tables use `-D`.
-		Also, all parameters for all tables are output by default. To restrict
-		output parameters use `-P`. Only data parameters may be filtered. Coordinates
-		(such as time) are always output.",
+		Also, all parameters (coordinates and data) are output by default; restrict
+		the output set with `-P`.  A das3 stream may drop any parameter including
+		coordinates; a das2 stream always needs the time coordinate for its <x> axis.",
 
 		// Footer
 		"ENVIRONMENT\v
@@ -201,9 +201,13 @@ int main(string[] pArgs){
 		in the given comma separated list.", &sDatasets,
 
 		"params|P",
-		"Select the parameters (variables) that should be output using a comma separated
-		list. The parameters available in each dataset vary greatly.  To get a list of
-		parameters in a dataset use -L.", &sParams,
+		"Select which parameters to OUTPUT as a comma separated list -- both
+		coordinates and data may be named.  Without -P, every parameter is output.
+		The time column is always read for ordering, but a das3 stream may drop the
+		time coordinate (or any coordinate) from its output, since coordinates there
+		are just annotations.  A das2 stream cannot: it must carry the time
+		coordinate as its <x> axis, so excluding it from das2 is an error.  List the
+		parameter names in a dataset with -L.", &sParams,
 
 		"wait|w",
 		"After the initial data are sent, keep the connection open and stream new
@@ -350,6 +354,22 @@ ref string tok_or_exit(ref string s){
 /* Shorten "thing.as!(string) to just _s(thing)" */
 string _s(in Value v){  return v.as!(string); }
 
+/* Write a labeled value.  A stringArray (sSep set) whose items run long is broken
+   one-per-line, aligned under the label; everything else prints inline.  sPrefix
+   is the full label column, e.g. "   From:   ", and continuation lines indent to
+   its width. */
+void writeListVal(string sIndent, string sPrefix, string sValue, string sSep){
+	string[] items = sSep.length ? sValue.split(sSep) : [sValue];
+	if(items.length > 1 && items.any!(s => s.length > 30)){
+		writeln(sIndent ~ sPrefix ~ items[0]);
+		string sCont = sIndent ~ replicate(" ", sPrefix.length);
+		foreach(it; items[1 .. $])
+			writeln(sCont ~ it);
+	}
+	else
+		writeln(sIndent ~ sPrefix ~ sValue);
+}
+
 struct VarInfo{
 	short nComps;
 	int[] pShape;
@@ -378,6 +398,7 @@ struct DimInfo{
 	string sPhysDim;
 	string sTitle;
 	string sAxis;
+	int    iSeq;
 	VarInfo[string] mVars;
 	this(string _pdim){ sPhysDim = _pdim; }
 
@@ -400,6 +421,7 @@ struct DsInfo{
 	string sTitle;
 	string sSummary;
 	string sSource;
+	string sSourceSep;      // separator if source is a stringArray, else ""
 	string[string] mTables; // Table by instance
 	DimInfo[string] mDims;
 
@@ -409,7 +431,7 @@ struct DsInfo{
 		if(sSummary.length > 1)
 			writeln(format!"%s   %s"(sIndent, sSummary));
 		if(sSource.length > 1)
-			writeln(format!"%s   From:   %s"(sIndent, sSource));
+			writeListVal(sIndent, "   From:   ", sSource, sSourceSep);
 
 		// If this is a single instance table set only print the lone
 		// table
@@ -423,8 +445,18 @@ struct DsInfo{
 			writeln(format!"%s   Tables: %s"(sIndent, mTables.byValue().join( ", ")));
 		}
 
-		foreach(sDim, ref DimInfo dim; mDims)
-			dim.print(sDim, sIndent ~ "   ");
+		// The mDims AA is unordered; print coords first, then data, each by seq,
+		// mirroring the das3 stream's element order.
+		auto aDims = mDims.keys;
+		aDims.sort!((a, b){
+			bool ca = mDims[a].sAxis.length > 0;
+			bool cb = mDims[b].sAxis.length > 0;
+			if(ca != cb)                       return ca;
+			if(mDims[a].iSeq != mDims[b].iSeq) return mDims[a].iSeq < mDims[b].iSeq;
+			return a < b;
+		});
+		foreach(sDim; aDims)
+			mDims[sDim].print(sDim, sIndent ~ "   ");
 	}
 }
 
@@ -698,7 +730,7 @@ int listDatasetDetail(ref Connection pConn, ListFilter filter)
 	foreach(sColl, ref CollInfo coll; mColls){
 
 		// The basic dataset info
-		p.query("select dataset,pname,pval
+		p.query("select dataset,pname,pval,psep
   from tset_ds_t left join tset_ds_prop_t using(collection,dataset)
   where collection = $1 and ($2 = '' or dataset = $2)
   order by dataset, pname;", sColl, filter.sDataset);
@@ -715,7 +747,10 @@ int listDatasetDetail(ref Connection pConn, ListFilter filter)
 			string sPropVal  = _s(row["pval"]);
 			switch(_s(row["pname"])){
 			case "title":  coll.mDs[sDs].sTitle = sPropVal; break;
-			case "source": coll.mDs[sDs].sSource = sPropVal; break;
+			case "source":
+				coll.mDs[sDs].sSource = sPropVal;
+				coll.mDs[sDs].sSourceSep = row["psep"].isNull ? "" : _s(row["psep"]);
+				break;
 			default: break;
 			}
 		}
@@ -738,7 +773,7 @@ int listDatasetDetail(ref Connection pConn, ListFilter filter)
 	// Make the dimension level
 	foreach(sColl, ref CollInfo coll; mColls){
 
-		p.query("select dataset,param,pdim,axis,pname,pval
+		p.query("select dataset,param,pdim,axis,seq,pname,pval
 from tset_ds_dim_t left join tset_ds_dim_prop_t using (collection,dataset,param)
 where collection = $1 and ($2 = '' or dataset = $2)
 order by dataset, param, pname;", sColl, filter.sDataset);
@@ -750,6 +785,7 @@ order by dataset, param, pname;", sColl, filter.sDataset);
 				coll.mDs[sDs].mDims[sDim] = DimInfo(_s(row["pdim"]) );
 
 			DimInfo* pDim = &(coll.mDs[sDs].mDims[sDim]);
+			pDim.iSeq = row["seq"].isNull ? 0 : row["seq"].as!int;
 			// pdim/axis come from tset_ds_dim_t (always present); pname/pval
 			// come from the left-joined prop table and are NULL for a
 			// property-less dimension.

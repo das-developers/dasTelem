@@ -32,10 +32,18 @@ create table inst_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (instrument) references inst_t (instrument) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(instrument, pname)
 );
@@ -70,9 +78,17 @@ create table inst_model_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key(instrument, model) references inst_model_t(instrument, model),
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+
 	unique(instrument, model, pname)
 );
 
@@ -106,7 +122,15 @@ create table asm_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+
 	unique(assembly, pname)
 );
 

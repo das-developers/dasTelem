@@ -440,7 +440,7 @@ insert into tt2k_seg_t (posix_0, tt2k_0, utc_0) values
 
 create table version_t (
 	item varchar(32) not null,
-	applies varchar(32) default null,
+	applies varchar(32),
 	version varchar(16) not null,
 	revdate timestamp without time zone not null,
 
@@ -455,7 +455,7 @@ configurations';
 
 -- Update the schema version each time it changes so folks have an idea what is loaded
 insert into version_t (item,applies,version,revdate)
-	values ('dasTelem',null,'0.6.1','2025-12-01');
+	values ('dasTelem',null,'0.7.0','2026-06-08');
 
 
 create table mis_prop_t (
@@ -463,7 +463,15 @@ create table mis_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+
 	unique(pname)
 );
 

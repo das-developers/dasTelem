@@ -38,7 +38,7 @@ create table cal_compsys_t (
 	compsys varchar(32) not null primary key,
 	dirs varchar(4)[3]  not null,
 	needref boolean default false,    -- True for coordinate systems that reference a body surface
-	refsurf varchar(32) default null, -- Can be false, thus apps know they need a reference body surface
+	refsurf varchar(32), -- Can be false, thus apps know they need a reference body surface
 	                                  -- This allows for 'virtual' coordinate systems that aren't complete
 	summary text        not null      -- but at least signal the need for an external processing step
 );
@@ -68,7 +68,15 @@ create table cal_frame_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',	
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique (frame, pname)
 );
@@ -89,12 +97,20 @@ create table cal_dim_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (instrument, dataset, param) references ds_dim_t (instrument, dataset, param) 
 		on delete no action on update cascade,
 
 	foreign key (instrument, model) references inst_model_t (instrument, model),
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(instrument, model, dataset, param, pname)
 );
@@ -120,7 +136,7 @@ create table cal_var_t (
 
 	-- If following is not null, a theoretical isVector() function should return true
 	compsys   varchar(32) default null references cal_compsys_t (compsys),
-	dirs  int[] default null,
+	dirs  int[],
 
 	caltype varchar(16) not null check(caltype in (
 		'poly','mat_poly','map','linerp','map_t','linerp_t','polyset_t'
@@ -239,12 +255,20 @@ create table cal_var_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (instrument, dataset, param, use) references ds_var_t (instrument, dataset, param, use) 
 		on delete no action on update cascade,
 
 	foreign key (instrument, model) references inst_model_t (instrument, model),
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(instrument, model, dataset, param, use, pname)
 );

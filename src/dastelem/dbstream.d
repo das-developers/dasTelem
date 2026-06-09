@@ -54,7 +54,8 @@ private string _s(in Value v){ return v.as!(string); }
 private Property _toProp(Row row){
 	return Property(
 		row["pname"].as!string, row["ptype"].as!string,
-		row["pval"].as!string, row["punits"].as!string
+		row["pval"].as!string, row["punits"].as!string,
+		row["psep"].isNull ? "" : row["psep"].as!string
 	);
 }
 
@@ -363,16 +364,32 @@ struct DimEmitter {
 	string   sPhysDim;   // physDim=
 	bool     bCoord;
 	string   sAxis;      // axis= (coords only)
+	int      iSeq;       // tset_ds_dim_t.seq -- orders coords sharing an axis
+	bool     bAnnotation;// secondary coord on its axis: emit annotation=, not axis=
+	bool     bEmit = true;// -P output selection; a datetime coord may be loaded for
+	                     // time-ordering yet not emitted (das3 can drop coords)
 	string   sFrame;     // frame name if any var carries one ("" otherwise)
 	Property[] pProps;   // dimension-level properties
 	VarEmitter[] pVars;  // in emit order == packet byte order
 
+	// True if this dim carries the datetime variable -- the stream's time/<x>
+	// axis.  Used to pick the das2 <x> plane and to break equal-seq coord ties.
+	bool hasDatetime() const {
+		foreach(ref var; pVars) if(var.sSemantic == "datetime") return true;
+		return false;
+	}
+
 	void writeHeader(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
 		string sFrmAttr = sFrame.length ? format!"frame=\"%s\" "(sFrame) : "";
-		if(bCoord)
-			pkt.writef!"  <coord axis=\"%s\" name=\"%s\" physDim=\"%s\" %s>\n"(
-				sAxis, sParam, sPhysDim, sFrmAttr
+		if(bCoord){
+			// One coordinate per plot axis carries axis=; further coordinates on
+			// the same axis are annotations (extra tick labels), per the das3
+			// schema (das-basic-stream-v3.0.xsd: annotation, type PlotDirection).
+			string sAxAttr = bAnnotation ? "annotation" : "axis";
+			pkt.writef!"  <coord %s=\"%s\" name=\"%s\" physDim=\"%s\" %s>\n"(
+				sAxAttr, sAxis, sParam, sPhysDim, sFrmAttr
 			);
+		}
 		else
 			pkt.writef!"  <data name=\"%s\" physDim=\"%s\" %s>\n"(
 				sParam, sPhysDim, sFrmAttr
@@ -447,8 +464,8 @@ struct DsEmitter {
 			pkt.write("  </properties>\n".representation);
 		}
 
-		foreach(ref dim; pCoords) dim.writeHeader!SF(pkt);
-		foreach(ref dim; pData)   dim.writeHeader!SF(pkt);
+		foreach(ref dim; pCoords) if(dim.bEmit) dim.writeHeader!SF(pkt);
+		foreach(ref dim; pData)   if(dim.bEmit) dim.writeHeader!SF(pkt);
 
 		pkt.write("</dataset>\n".representation);
 	}
@@ -461,11 +478,19 @@ struct DsEmitter {
 		);
 		pkt.write(_legacyPropsV22(_xPlaneProps(), "x", "    ").representation);
 		pkt.write("  </x>\n".representation);
-		// Data vars only -- coords other than the time x are rejected for das2
-		// (see _checkDas2Compat).  A data vector splits into named <y> planes.
+		// das2 has a single independent axis (the <x> above, the datetime coord).
+		// Every other coordinate -- e.g. a position X -- has no das2 <x> slot, so
+		// it demotes to <y> planes exactly like data (a vector splits into named
+		// component planes).  Emit those secondary coords first, then the data;
+		// the packet byte order below matches this exactly.
+		foreach(ref dim; pCoords)
+			if(!dim.hasDatetime && dim.bEmit)
+				foreach(ref var; dim.pVars)
+					var.writeHeaderV22!SF(pkt, dim.sParam, dim.pProps);
 		foreach(ref dim; pData)
-			foreach(ref var; dim.pVars)
-				var.writeHeaderV22!SF(pkt, dim.sParam, dim.pProps);
+			if(dim.bEmit)
+				foreach(ref var; dim.pVars)
+					var.writeHeaderV22!SF(pkt, dim.sParam, dim.pProps);
 		pkt.write("</packet>\n".representation);
 	}
 		return pkt.bytes().dup;
@@ -479,9 +504,9 @@ struct DsEmitter {
 		// via the time coord so it works for any time-column type (tt2k int8,
 		// us2000/MJ1958 float8, UTC string), not just int8.
 		string sTimeTag = row[iTimeCol].isNull ? "(null)" : timeCoord.boundOfRow(row);
-		// Byte order MUST match header element order: coords then data.
-		foreach(ref dim; pCoords) foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, sTimeTag);
-		foreach(ref dim; pData)   foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, sTimeTag);
+		// Byte order MUST match header element order: emitted coords then data.
+		foreach(ref dim; pCoords) if(dim.bEmit) foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, sTimeTag);
+		foreach(ref dim; pData)   if(dim.bEmit) foreach(ref var; dim.pVars) var.writePacket!SF(pkt, row, sTimeTag);
 	}
 	else {  // das2.2: x (time as us2000 double) then the y-plane values.
 		// If the column is already us2000 (a PG timestamp, converted in SQL, or a
@@ -490,9 +515,15 @@ struct DsEmitter {
 			pkt.write(row[iTimeCol].as!double);
 		else
 			pkt.write(UNIT_US2000.convert(timeCoord.dtOf(row)));
+		// Secondary coords demoted to <y> -- same order as the header above.
+		foreach(ref dim; pCoords)
+			if(!dim.hasDatetime && dim.bEmit)
+				foreach(ref var; dim.pVars)
+					var.writePacketV22!SF(pkt, row);
 		foreach(ref dim; pData)
-			foreach(ref var; dim.pVars)
-				var.writePacketV22!SF(pkt, row);
+			if(dim.bEmit)
+				foreach(ref var; dim.pVars)
+					var.writePacketV22!SF(pkt, row);
 	}
 		return pkt.bytes().dup;
 	}
@@ -722,6 +753,7 @@ public:
 				Units(ds.sTimeUnits), ds.eTimeStore, ds.iTimeCol, ds.bTimeIsTt2k
 			);
 			static if(SF == StreamFmt.v22) _checkDas2Compat(ds);
+			else                           _checkDas3Compat(ds);
 		}
 
 		// One comparison-key variant for the whole stream: raw native compare
@@ -876,7 +908,7 @@ private:
 	Property[] _readStreamProps(string sColl){
 		QueryParams p;
 		p.query(
-			"select pname,ptype,pval,punits from tset_prop_t where collection = $1"~
+			"select pname,ptype,pval,punits,psep from tset_prop_t where collection = $1"~
 			" order by pname", sColl
 		);
 		return _conn.execParams(p).rangify().map!(r => _toProp(r)).array;
@@ -912,7 +944,7 @@ private:
 		QueryParams p;
 		string sFilt = pDs.length ? format!" and dataset in ('%s')"(pDs.join("','")) : "";
 		p.query(
-			"select dataset,pname,ptype,pval,punits from tset_ds_prop_t"~
+			"select dataset,pname,ptype,pval,punits,psep from tset_ds_prop_t"~
 			" where collection = $1"~ sFilt ~" order by dataset,pname", sColl
 		);
 		Property[][string] m;
@@ -926,7 +958,7 @@ private:
 		QueryParams p;
 		string sFilt = pDs.length ? format!" and dataset in ('%s')"(pDs.join("','")) : "";
 		p.query(
-			"select dataset,param,pname,ptype,pval,punits from tset_ds_dim_prop_t"~
+			"select dataset,param,pname,ptype,pval,punits,psep from tset_ds_dim_prop_t"~
 			" where collection = $1"~ sFilt ~" order by dataset,param,pname", sColl
 		);
 		Property[][string] m;
@@ -940,7 +972,7 @@ private:
 		QueryParams p;
 		string sFilt = pDs.length ? format!" and dataset in ('%s')"(pDs.join("','")) : "";
 		p.query(
-			"select dataset,param,use,pname,ptype,pval,punits from tset_ds_var_prop_t"~
+			"select dataset,param,use,pname,ptype,pval,punits,psep from tset_ds_var_prop_t"~
 			" where collection = $1"~ sFilt ~" order by dataset,param,use,pname", sColl
 		);
 		Property[][string] m;
@@ -1007,7 +1039,12 @@ private:
 " left join tset_ds_dim_t using (collection,dataset,param)"~
 " left join cal_frame_t using (frame) where collection = $1";
 		if(pDs.length)    sSel ~= format!" and dataset in ('%s')"(pDs.join("','"));
-		if(pParam.length) sSel ~= format!" and param in ('%s')"(pParam.join("','"));
+		// -P selects which params to OUTPUT, but the datetime coord is always loaded
+		// -- this reader orders/queries on the time column, so it must be present
+		// even when -P drops it from the output (bEmit below gates emission).
+		if(pParam.length) sSel ~= format!(
+			" and (param in ('%s') or semantic = 'datetime')"
+		)(pParam.join("','"));
 		sSel ~= " order by dataset, coord desc, seq, use";
 		p.query(sSel, sColl);
 
@@ -1028,6 +1065,11 @@ private:
 				pDim.sPhysDim = _s(row["pdim"]);
 				pDim.bCoord   = bCoord;
 				if(!row["axis"].isNull) pDim.sAxis = _s(row["axis"]);
+				pDim.iSeq     = row["seq"].isNull ? 0 : row["seq"].as!int;
+				// Emit iff no -P filter, or this param is in it.  A datetime coord
+				// loaded only to satisfy time-ordering (not named in -P) gets
+				// bEmit=false and is queried but not written to the stream.
+				pDim.bEmit    = (pParam.length == 0) || pParam.canFind(sParam);
 				pDim.pProps   = mDimProps.get(sDs~"\x1f"~sParam, []);
 			}
 
@@ -1106,10 +1148,29 @@ private:
 		// Order each dataset's coordinate dims by plot-axis order and compute the
 		// plot scheme.
 		foreach(ref ds; _emitters){
-			ds.pCoords.sort!((a, b) =>
-				aCoOrder.countUntil(a.sAxis) < aCoOrder.countUntil(b.sAxis));
+			// Order coords by plot axis (x,y,z,...), then within one axis by seq.
+			// The datetime coord wins an equal-seq tie, so a time series whose seq
+			// data has not been disambiguated still puts time on the primary X
+			// (this reader is time-based: the <x>/independent axis is always time).
+			ds.pCoords.sort!((a, b){
+				auto ia = aCoOrder.countUntil(a.sAxis);
+				auto ib = aCoOrder.countUntil(b.sAxis);
+				if(ia != ib)                       return ia < ib;
+				if(a.iSeq != b.iSeq)               return a.iSeq < b.iSeq;
+				if(a.hasDatetime != b.hasDatetime) return a.hasDatetime;
+				return a.sParam < b.sParam;
+			});
+			// The first coord on each axis is primary (axis=); the rest become
+			// annotations (annotation=).  Build the plot scheme from the primary
+			// axes only, so a doubled axis letter (e.g. time AND a position both
+			// on X) does not confuse it.
 			string[] pAxes;
-			foreach(ref c; ds.pCoords) if(c.sAxis.length) pAxes ~= c.sAxis;
+			bool[string] mAxisSeen;
+			foreach(ref c; ds.pCoords){
+				if(!c.sAxis.length) continue;
+				if(c.sAxis in mAxisSeen) c.bAnnotation = true;
+				else { mAxisSeen[c.sAxis] = true; pAxes ~= c.sAxis; }
+			}
 			ds.sPlot = _plotScheme(pAxes);
 		}
 	}
@@ -1254,18 +1315,48 @@ private:
 	// and only the time x coordinate at rank 1; data vectors are fine (they
 	// split into named <y> planes).  Waveforms/rank-2 are already rejected by
 	// the shape safeguard in _resolveEncodings.
+	// das3 allows dropping coords from output -- EXCEPT the schema requires at
+	// least one: das-basic-stream-v3.0.xsd has <coord> minOccurs="1" (data is
+	// minOccurs="0").  A coord-less dataset fails das_verify, so refuse to emit it.
+	static void _checkDas3Compat(ref DsEmitter ds){
+		bool bHasCoord = false;
+		foreach(ref dim; ds.pCoords) if(dim.bEmit) bHasCoord = true;
+		if(!bHasCoord)
+			throw new DBContentException(format!(
+				"Dataset '%s': a das3 dataset needs at least one coordinate "~
+				"(schema requires coord minOccurs=1), but -P left none; keep at "~
+				"least one coordinate such as time"
+			)(ds.sName));
+	}
+
 	static void _checkDas2Compat(ref DsEmitter ds){
+		// das2's <x> is mandatory.  das3 may drop the time coord from output (it is
+		// just an annotation there), but das2 has no stream without its X axis.
+		bool bTimeEmitted = false;
+		foreach(ref dim; ds.pCoords)
+			if(dim.hasDatetime && dim.bEmit) bTimeEmitted = true;
+		if(!bTimeEmitted)
+			throw new DBContentException(format!(
+				"Dataset '%s': das2 needs the time coordinate as its <x> axis, but "~
+				"-P excluded it; keep the time parameter or use the das3 output"
+			)(ds.sName));
+
+		// das2 has one independent axis: the datetime coord is <x>; every other
+		// coord demotes to <y> data planes (a vector splits into component planes).
+		// So only the <x> (datetime) coord is held to the coordinate rules; the
+		// rest are checked as data.  Strings have no das2 plane at all.
 		foreach(ref dim; ds.pCoords)
 			foreach(ref var; dim.pVars){
-				if(var.bVector)
+				if(dim.hasDatetime){
+					if(var.bVector)
+						throw new DBContentException(format!(
+							"Time coordinate %s is a vector; das2 needs a scalar X"
+						)(dim.sParam));
+				}
+				else if(var.enc.kind == PgKind.TXT)
 					throw new DBContentException(format!(
-						"Coordinate %s is a vector; das2 has no vector-coordinate "~
-						"representation (use the das3 output)"
-					)(dim.sParam));
-				if(dim.sAxis.length && dim.sAxis != "x" && dim.sAxis != "y")
-					throw new DBContentException(format!(
-						"Coordinate axis '%s' has no das2 representation"
-					)(dim.sAxis));
+						"Coordinate %s/%s is a string; das2 has no string planes"
+					)(dim.sParam, var.sUse));
 			}
 		foreach(ref dim; ds.pData)
 			foreach(ref var; dim.pVars)

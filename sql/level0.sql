@@ -157,9 +157,17 @@ create table pkt_type_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key(l0id) references pkt_type_t(l0id),
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+
 	unique(l0id, pname)
 );
 
@@ -180,7 +188,7 @@ metadata such as generation rates by mode';
 -- create table l0msc_sim_x242_t (
 --   tt2k bigint not null primary key,
 --   slew bigint not null default 0,
---   segno smallint default null,
+--   segno smallint,
 --   mtime timestamp without time zone default( now() at time zone(''utc'')),
 --   crc int not null,
 --   source text check(char_length(source) < 48) not null,
@@ -334,7 +342,7 @@ begin
 'create table %I ('
 '  tt2k bigint not null primary key,'
 '  slew bigint not null default 0,'
-'  segno smallint default null,'
+'  segno smallint,'
 '  mtime timestamp without time zone default( now() at time zone(''utc'')),'
 '  crc int not null,'
 '  source text check(char_length(source) < 48) not null,'

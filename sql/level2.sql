@@ -7,6 +7,7 @@
 -- History:
 --   2025-06-08 to 2025-06-11 cwp - Initial
 --   2025-08-31 cwp - Rename as table datasets
+--   2026-08-09 cwp,co4.8 - Add separator support for array properties
 
 -- Table Datasets. These store actual calibrated values as standard SQL 
 -- table data.  This is useful for Ancillary items such as Solar Wind 
@@ -43,10 +44,18 @@ create table tset_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (collection) references tset_t (collection) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(collection, pname)
 );
@@ -74,6 +83,7 @@ create table tset_inst_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (collection) references tset_t (collection) 
@@ -82,6 +92,13 @@ create table tset_inst_prop_t (
 	foreign key (collection, instance) references tset_inst_t (collection, instance)
 		on update cascade,
 
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	
 	unique(collection, instance, pname)
 );
 
@@ -147,10 +164,18 @@ create table tset_ds_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (collection, dataset) references tset_ds_t (collection, dataset) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(collection,dataset,pname)
 );
@@ -161,7 +186,7 @@ create table tset_ds_dim_t (
 	collection varchar(32) not null,
 	dataset varchar(32) not null,
 	param varchar(32),            -- trigger makes not null  
-	axis varchar(4) default null,   -- If a coordinate, put perferred plot axis here
+	axis varchar(4),   -- If a coordinate, put perferred plot axis here
 
 	pdim varchar(32),             -- trigger makes not null
 	coord bool not null,          -- Set automatically by trigger
@@ -176,20 +201,16 @@ as $do$
 declare
 	nMaxSeq int;
 begin
-	if NEW.axis is not null then
-		NEW.coord = true;
-		NEW.seq = 0;
-	else
-		NEW.coord = false;
+	if NEW.axis is not null then NEW.coord = true; else NEW.coord = false; end if;
 
-		select max(seq) into nMaxSeq from tset_ds_dim_t where not coord and
-			collection = NEW.collection and dataset = NEW.dataset;
-		if (not found) or (nMaxSeq is null) then
-			NEW.seq = 1;
-		else
-			NEW.seq = nMaxSeq + 1;
-		end if;
-
+	-- Assign a per-dataset sequence only when the caller left it blank (NULL) or
+	-- asked for auto (< 0); Coords and data share one 0,1,2,... ordering 
+	-- (insertion order). Used to select default version of any particular
+	-- axis (lowest wins) and for display ordering.
+	if NEW.seq is null or NEW.seq < 0 then
+		select max(seq) into nMaxSeq from tset_ds_dim_t
+			where collection = NEW.collection and dataset = NEW.dataset;
+		NEW.seq = coalesce(nMaxSeq + 1, 0);
 	end if;
 	
 	if (NEW.param is null) and (NEW.pdim is not null) then
@@ -219,10 +240,18 @@ create table tset_ds_dim_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (collection, dataset, param) references tset_ds_dim_t (collection, dataset, param) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(collection, dataset, param, pname)
 );
@@ -244,7 +273,7 @@ create table tset_ds_var_t (
 	param varchar(32) not null,
 	use varchar(16) not null default 'center',
 	comps smallint not null default 1 check(comps > 0),
-	cnames varchar(32)[] default null,
+	cnames varchar(32)[],
 	datasrc varchar(16) not null check (datasrc in ('seq','vals','col')),
 	semantic varchar(8) not null
 		check (semantic in ('blob','bool','integer','real','string','datetime')),
@@ -252,7 +281,7 @@ create table tset_ds_var_t (
 	-- For sequence and val types, with no reference to a packet at all
 	-- the data are just contained here.  For 'col' types the column must
 	-- exist in the containing dataset's table field.
-	vardata text[] default null,  -- can be use same as seqdata in ds_var_chan_t
+	vardata text[],  -- can be use same as seqdata in ds_var_chan_t
 
 	units varchar(32) not null default '',
 	-- Define the shape of a variable per packet.  Thus if only one 
@@ -274,7 +303,7 @@ create table tset_ds_var_t (
 
 	-- If following is not null, a theoretical isVector() function should return true
 	compsys   varchar(32) default null references cal_compsys_t (compsys),
-	dirs  int[] default null,
+	dirs  int[],
 
 	foreign key (collection, dataset, param, use) references 
 		tset_ds_var_t (collection, dataset, param, use) on delete no action 
@@ -295,10 +324,18 @@ create table tset_ds_var_prop_t (
 	ptype varchar(3) not null default 's'
 		check( ptype in ('b','ba','dt','dtr','dta','i','ir','ia', 'r','rr','ra','s','sa')),
 	pval text not null,
+	psep char(1),
 	punits text not null default '',
 
 	foreign key (collection, dataset, param, use) references tset_ds_var_t (collection, dataset, param, use) 
 		on delete no action on update cascade,
+
+	check (
+		(psep is null and ptype in ('b','dt','dtr','i','ir','r','rr','s'))
+		or
+		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
+	),
+	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
 
 	unique(collection,dataset,param,use,pname)
 );
