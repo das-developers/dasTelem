@@ -238,9 +238,11 @@
  * --------------------------------------------------
  * Two checks run before any merge writes target rows:
  *
- * 1. VERSION CHECK -- primary contract enforcement.  Both sides have
- *    a version_t row for item='dasTelem'.  Mismatch -> exit 4 unless
- *    --force.
+ * 1. VERSION CHECK -- direction, not strict equality.  Both sides have
+ *    a version_t row for item='dasTelem'.  Equal or target-ahead-of-
+ *    source (upgrade direction) is allowed; target-behind-source (a
+ *    downgrade -- the tool does not transform rows) or versions that
+ *    can't be ordered numerically -> exit 4 unless --force.
  *
  * 2. SCHEMA-EQUALITY CHECK -- belt-and-suspenders.  Queries
  *    information_schema.columns on both sides for every in-scope
@@ -990,8 +992,9 @@ SUBCOMMANDS
 
    merge TEMP_DB TARG_DB
       Copy rows from a temporary database into a target database. If
-      there is a dasTelem schema version mismatch, merging terminates
-      early. It's safe to restart a merge operation that was disrupted.
+      the target's dasTelem version is behind the source (a downgrade),
+      merging terminates early. It's safe to restart a merge operation
+      that was disrupted.
 
    scope
       A help command. It prints the tables handled by merge operations.
@@ -1076,6 +1079,20 @@ grant select on merge_tbl_t          to tlm_read;
 `;
 
 private void ensureMergeTables(Connection target){
+	// Only self-heal when the tracking tables are actually absent.  On a
+	// DB that already has them (the steady state) the CREATE IF NOT EXISTS
+	// statements emit NOTICE spam and the GRANTs emit "no privileges were
+	// granted" WARNINGs -- the tables were made by postgres at init_db
+	// time, but the merge runs as tlm_curator, who isn't the owner and so
+	// can't re-grant.  Those GRANTs only ever take effect on the cold-start
+	// path below (where tlm_curator creates and thus owns the tables), so
+	// skipping them when present loses nothing and stops the noise from
+	// burying the real gate output.
+	auto r = target.exec(
+		"SELECT to_regclass('public.merge_t')     IS NOT NULL "~
+		"   AND to_regclass('public.merge_tbl_t') IS NOT NULL"
+	);
+	if(r.length && r[0][0].as!string == "t") return;
 	target.exec(ENSURE_MERGE_TABLES_SQL);
 }
 
@@ -1094,7 +1111,41 @@ private string readSrcDbFromManifest(Connection temp){
 private struct VersionCheckResult {
 	string sSrcVersion;
 	string sTargetVersion;
-	bool   bAgree;
+	bool   bAgree;    // versions are byte-for-byte equal
+	bool   bParsed;   // both versions parsed as dotted-numeric tuples
+	int    nCmp;      // sign of (target <=> source) when bParsed:
+	                  //   <0 target behind source, 0 equal, >0 target ahead
+}
+
+// Order two dotted-numeric version strings (e.g. "0.7.0").  bParsed is
+// false if either side carries a non-numeric component (some future
+// pre-release suffix we don't model) -- callers treat unparseable-and-
+// unequal as a refusal rather than guessing direction.  Trailing
+// components default to zero, so "0.7" and "0.7.0" compare equal.
+private struct VersionOrder { int nCmp; bool bParsed; }
+private VersionOrder cmpVersion(string sLeft, string sRight){
+	VersionOrder vo;
+	bool bOk = true;
+	int[] parse(string s){
+		int[] a;
+		foreach(part; s.split(".")){
+			try a ~= part.to!int;
+			catch(Exception){ bOk = false; break; }
+		}
+		return a;
+	}
+	auto l = parse(sLeft);
+	auto r = parse(sRight);
+	if(!bOk){ vo.bParsed = false; return vo; }
+	vo.bParsed = true;
+	size_t n = l.length > r.length ? l.length : r.length;
+	foreach(i; 0 .. n){
+		int lv = i < l.length ? l[i] : 0;
+		int rv = i < r.length ? r[i] : 0;
+		if(lv != rv){ vo.nCmp = lv < rv ? -1 : 1; return vo; }
+	}
+	vo.nCmp = 0;
+	return vo;
 }
 
 private struct ClassifiedTables {
@@ -1118,9 +1169,10 @@ private struct MergeResult {
 	long rows_skipped;
 }
 
-// SAFETY GATE 1.  Compare version_t.version for item='dasTelem' on both
-// sides.  Returns the two versions and whether they agree; caller decides
-// whether to refuse the merge based on --force.
+// SAFETY GATE 1.  Read version_t.version for item='dasTelem' on both
+// sides and order them.  Equal or target-ahead is the upgrade direction
+// (allowed); target-behind is a downgrade (refused).  Caller decides
+// the policy from bAgree / bParsed / nCmp and --force.
 private VersionCheckResult checkVersions(Connection temp, Connection target){
 	VersionCheckResult r;
 
@@ -1145,6 +1197,9 @@ private VersionCheckResult checkVersions(Connection temp, Connection target){
 	r.sTargetVersion = tgtRes[0][0].as!string;
 
 	r.bAgree = (r.sSrcVersion == r.sTargetVersion);
+	auto vo = cmpVersion(r.sTargetVersion, r.sSrcVersion);  // target vs source
+	r.bParsed = vo.bParsed;
+	r.nCmp    = vo.nCmp;
 	return r;
 }
 
@@ -3534,10 +3589,18 @@ private int cmdDiff(string[] pArgs){
 		auto vc = checkVersions(temp, target);
 		if(vc.bAgree){
 			infof("version check: both sides on dasTelem %s -- OK", vc.sSrcVersion);
+		} else if(vc.bParsed && vc.nCmp > 0){
+			warnf("dasTelem versions differ: target %s ahead of source %s "~
+			      "(upgrade direction -- merge would proceed)",
+			      vc.sTargetVersion, vc.sSrcVersion);
+		} else if(vc.bParsed && vc.nCmp < 0){
+			warnf("dasTelem versions differ: target %s BEHIND source %s "~
+			      "(downgrade -- merge would refuse without --force)",
+			      vc.sTargetVersion, vc.sSrcVersion);
 		} else {
-			warnf("dasTelem version mismatch:");
-			warnf("  source: %s (TEMP_DB %s)", vc.sSrcVersion, sTempDb);
-			warnf("  target: %s (TARG_DB %s)", vc.sTargetVersion, sTargDb);
+			warnf("dasTelem version mismatch (uncomparable): "~
+			      "source %s (TEMP_DB %s), target %s (TARG_DB %s)",
+			      vc.sSrcVersion, sTempDb, vc.sTargetVersion, sTargDb);
 		}
 	} catch(Exception e){
 		warnf("version check could not run: %s", e.msg);
@@ -3795,7 +3858,14 @@ private int cmdMerge(string[] pArgs){
 		return 3;
 	}
 
-	// SAFETY GATE 1: dasTelem version match
+	// SAFETY GATE 1: dasTelem version DIRECTION (not strict equality).
+	// Equal or target-ahead-of-source is the upgrade direction and is
+	// allowed -- the staged upstream dump (source) may lag this science
+	// DB (target), and across every in-scope version (0.6.1..0.7.0) the
+	// L0 column shape is identical, which GATE 2 re-verifies below before
+	// any row moves.  Target BEHIND source is a downgrade: this tool does
+	// not transform row data on the way in, so refuse it.  Versions that
+	// can't be ordered numerically are also refused (conservative).
 	VersionCheckResult vc;
 	try {
 		vc = checkVersions(temp, target);
@@ -3803,17 +3873,33 @@ private int cmdMerge(string[] pArgs){
 		errorf("%s", e.msg);
 		return 3;
 	}
-	if(!vc.bAgree){
-		errorf("dasTelem version mismatch:");
+	if(vc.bAgree){
+		infof("version check: both sides on dasTelem %s -- OK", vc.sSrcVersion);
+	} else if(!vc.bParsed){
+		errorf("dasTelem version mismatch (uncomparable):");
 		errorf("  source:  %s   (in TEMP_DB %s)", vc.sSrcVersion, sTempDb);
 		errorf("  target:  %s   (in TARG_DB %s)", vc.sTargetVersion, sTargDb);
 		if(!bForce){
-			errorf("Upgrade the lagging side and re-stage.  --force overrides.");
+			errorf("Versions differ and could not be ordered.  --force overrides.");
 			return 4;
 		}
-		warnf("--force in effect; proceeding past version mismatch");
+		warnf("--force in effect; proceeding past uncomparable versions");
+	} else if(vc.nCmp < 0){
+		errorf("dasTelem version downgrade refused:");
+		errorf("  source:  %s   (in TEMP_DB %s, upstream producer)",
+		       vc.sSrcVersion, sTempDb);
+		errorf("  target:  %s   (in TARG_DB %s)", vc.sTargetVersion, sTargDb);
+		if(!bForce){
+			errorf("Target is behind the upstream dump; this tool does not "~
+			       "downgrade data.  Upgrade TARG_DB and re-run.  --force "~
+			       "overrides.");
+			return 4;
+		}
+		warnf("--force in effect; proceeding past version downgrade");
 	} else {
-		infof("version check: both sides on dasTelem %s -- OK", vc.sSrcVersion);
+		warnf("dasTelem versions differ: target %s ahead of source %s "~
+		      "(upgrade direction); in-scope columns checked next, proceeding",
+		      vc.sTargetVersion, vc.sSrcVersion);
 	}
 
 	// Classify in-scope tables
