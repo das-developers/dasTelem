@@ -253,6 +253,100 @@ call notifyInsert('unittest', 'tt_ts_t');
 call notifyInsert('unittest', 'tt_text_t');
 
 -- ========================================================================= --
+-- High-rank collection (UT_L2_RANK)                                          --
+--                                                                           --
+-- An EPD-shaped rank-3 dataset, scaled down for hand-checkable data.  One    --
+-- record (one |Pd|) is a 4 (energy) x 3 (anode) = 12-value flux array.       --
+-- Decomposed by what actually varies per record vs. what is a dataset        --
+-- constant (the high-rank economy -- see docs/l2db_reader/70_high_rank.md):  --
+--                                                                           --
+--   quantity          das index    datasrc  per-row storage                  --
+--   time reference     *;-;-       col      1 col (t_ref, TT2000 ns)         --
+--   time offset        -;4;-       seq      0  (header <sequence>)           --
+--   energy (center)    -;4;-       vals     0  (header <values>)            --
+--   anode  (center)    -;-;3       seq      0  (header <sequence>)           --
+--   flux   (center)    *;4;3       col      1 col (smallint[12], wire order) --
+--                                                                           --
+-- This one fixture exercises every rank-N path at once: a bulk multi-axis    --
+-- array column (flux), the <values> and <sequence> header sources, the       --
+-- reference+offset time composition (offset sweeps with the energy index,    --
+-- exactly like real EPD), and -- via dastlm_l2db_reader2 -- the das2.2        --
+-- hard-stop, since v2.2 has no rank>=2 representation.                        --
+--                                                                           --
+-- Canonical adjacency: the flux array is stored row-major in das3 WIRE order, --
+-- so the innermost das axis (anode) is the contiguous PG subscript: element   --
+-- index = energy*3 + anode.  The reader streams it in place, no transpose.    --
+-- smallint (int2) storage is legal because flux is meaningful as an integer   --
+-- in its unit (counts); the reader applies no scale/offset.                   --
+-- ========================================================================= --
+
+create table unittest.rank_epd_t(
+	t_ref bigint   not null primary key,  -- TT2000 ns, per-record reference time
+	flux  smallint[]                      -- energy(4) x anode(3) = 12, anode contiguous
+);
+
+insert into tset_t(collection, dbschema, _comment) values
+	('UT_L2_RANK', 'unittest', 'High-rank (rank-3) reader unit test; EPD-shaped flux array')
+;
+
+insert into tset_prop_t(collection, pname, ptype, pval) values
+	('UT_L2_RANK', 'title', 's', 'L2 Reader High-Rank Unit Test')
+;
+
+insert into tset_inst_t(collection, instance, _comment) values
+	('UT_L2_RANK', '_', 'Singleton instance for the unit test')
+;
+
+insert into tset_ds_t(collection, dataset, _comment) values
+	('UT_L2_RANK', 'EpdLike', 'rank-3 *;4;3 flux; ref+offset time; vals/seq inner axes')
+;
+
+insert into tset_ds_inst_t(collection, dataset, instance, datable, l2id) values
+	('UT_L2_RANK', 'EpdLike', '_', 'rank_epd_t', 30)
+;
+
+insert into tset_ds_prop_t(collection, dataset, pname, ptype, pval) values
+	('UT_L2_RANK', 'EpdLike', 'title',   's', 'EPD-like Particle Flux'),
+	('UT_L2_RANK', 'EpdLike', 'summary', 's', 'Rank-3 flux: 4 energies x 3 anodes per record')
+;
+
+-- time/energy/anode are coordinates (the flux depends on all three); flux is the
+-- data.  Plot axes x/y/z are independent of the das index axes -- energy varies
+-- on index axis 2, anode on axis 3 (see the shapes in tset_ds_var_t below).
+insert into tset_ds_dim_t(collection, dataset, pdim, param, coord, axis) values
+	('UT_L2_RANK', 'EpdLike', 'time',   'time',   true,  'x'  ),
+	('UT_L2_RANK', 'EpdLike', 'energy', 'energy', true,  'y'  ),
+	('UT_L2_RANK', 'EpdLike', 'anode',  'anode',  true,  'z'  ),
+	('UT_L2_RANK', 'EpdLike', 'flux',   'flux',   false, null )
+;
+
+insert into tset_ds_dim_prop_t(collection, dataset, param, pname, ptype, pval) values
+	('UT_L2_RANK', 'EpdLike', 'time',   'title', 's', 'Sample Time'),
+	('UT_L2_RANK', 'EpdLike', 'energy', 'title', 's', 'Energy'),
+	('UT_L2_RANK', 'EpdLike', 'anode',  'title', 's', 'Anode'),
+	('UT_L2_RANK', 'EpdLike', 'flux',   'title', 's', 'Particle Flux')
+;
+
+-- shape is the PER-PACKET footprint (see tset_ds_var_t doc in level2.sql):
+-- slot 0 is the in-packet flag (col -> 1, seq/vals -> 0), inner slots are extents.
+insert into tset_ds_var_t
+	(collection, dataset, param, use, comps, cnames, semantic, units, frame, compsys, dirs, datasrc, vardata, shape)
+values
+	-- time: a per-record reference (col) plus an energy-indexed offset (seq).
+	-- Composed consumer-side; the reader emits both and composes nothing.
+	('UT_L2_RANK', 'EpdLike', 'time', 'reference', 1, null, 'datetime', 'TT2000', null, null, null, 'col', '{"t_ref"}',                          '{1,0,0}'),
+	('UT_L2_RANK', 'EpdLike', 'time', 'offset',    1, null, 'integer',  'ns',     null, null, null, 'seq', '{"0","1000000"}',                    '{0,4,0}'),
+	-- energy: a 4-entry <values> list on index axis 2.
+	('UT_L2_RANK', 'EpdLike', 'energy', 'center',  1, null, 'real',     'eV',     null, null, null, 'vals', '{"10.0","20.0","40.0","80.0"}',     '{0,4,0}'),
+	-- anode: a 3-step <sequence> (0,1,2) on index axis 3.
+	('UT_L2_RANK', 'EpdLike', 'anode',  'center',  1, null, 'integer',  '',       null, null, null, 'seq',  '{"0","1"}',                         '{0,0,3}'),
+	-- flux: the rank-3 bulk, one smallint[12] array column in wire order.
+	('UT_L2_RANK', 'EpdLike', 'flux',   'center',  1, null, 'integer',  '',       null, null, null, 'col',  '{"flux"}',                          '{1,4,3}')
+;
+
+call notifyInsert('unittest', 'rank_epd_t');
+
+-- ========================================================================= --
 -- Grants: tlm_reader (via the tlm_read group it inherits) gets full row-level --
 -- access inside 'unittest' so the feeder and ad-hoc tests can run as the same  --
 -- read role that already owns the DASTELEM connection string.  trig_notify is  --

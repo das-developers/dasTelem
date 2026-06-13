@@ -1,42 +1,97 @@
 #!/usr/bin/env bash
-# l2db_reader_high-rank.sh -- STUB / reference point, NOT YET IMPLEMENTED.
+# l2db_reader_high-rank.sh -- exercise the L2 reader's rank>=2 path against the
+# UT_L2_RANK fixture (an EPD-shaped rank-3 dataset) registered by test_setup.sql.
 #
-# Tests the encoding of data SHAPES (beyond rank-1 scalars) and the das2-vs-das3
-# divergence: das3 carries shapes das2 cannot, so the same dataset must EMIT
-# under das3 and HARD STOP under das2 where das2 has no representation.  Per the
-# ground-data policy (see apps/dastlm_l2db_reader.d), a shape das2 can't express
-# is a structural fault -> client-visible |Ex| + non-zero exit, never a silent
-# short stream.  Design notes: docs/l2db_reader/60_vectors_and_waveforms.md and
-# 70_high_rank.md.
+# AUTHOR: Chris Piker <chris-piker@uiowa.edu> via Claude Opus 4.8 (1M context)
 #
-# ---------------------------------------------------------------------------
-# Buildable NOW (against a future UT_L2_RANK fixture in test_setup.sql):
+# Prereq: the unittest schema + UT_L2_RANK metadata exist (run `make test_setup`
+# once as the DB admin).  This script loads/streams/clears data as tlm_reader.
 #
-#   * geometric vector as DATA (comps<=3, e.g. b_gsm):
-#       das3 -> one <vector components=3>;  das2 -> split into named <y> planes
-#       (b_gsm_Bx/By/Bz).  BOTH emit (different forms).  Two storage layouts to
-#       cover: N scalar columns (bx,by,bz) and one real[3] array column.
+# What it checks (see docs/l2db_reader/70_high_rank.md):
+#   1. das3: the rank-3 stream validates (das_verify) and the |Hx| header carries
+#      the right shapes -- dataset index="*;4;3", flux numItems="12", the energy
+#      <values> list, and the anode/time-offset <sequence> elements.  The latter
+#      two prove the seq/vals (header-constant) sources and the reference+offset
+#      time composition (offset sweeps with the energy index, like real EPD).
+#   2. das2: dastlm_l2db_reader2 HARD STOPS (|Ex| + non-zero exit) -- das2.2 has
+#      no rank>=2 representation, and per the ground-data policy that is a
+#      structural fault, never a silent short stream.
 #
-#   * geometric vector as COORDINATE (e.g. a GSE position):
-#       das3 -> <coord><vector>;  das2 -> HARD STOP (no vector-coordinate form).
-#       This is the canonical "das3 gets it right, das2 fails" case.
-#
-# ---------------------------------------------------------------------------
-# Deferred (true rank >= 2 -- a new milestone, see 70_high_rank.md):
-#
-#   The ionospheric sounder ../das2C/test/ex12_sounder_xyz.d3t -- rank-3,
-#   index="*;160;80": each record is a 160 (frequency) x 80 (altitude) array
-#   (12800 values).  Only time + an altitude reference are per-record columns;
-#   frequency is a constant <values> and the altitude offset a <sequence> (both
-#   metadata, datasrc 'vals'/'seq', not per-row).  The reader today HARD STOPS
-#   on any inner shape axis > 0 (the milestone-1 safeguard), so this stays red
-#   until rank>=2 emit + datasrc seq/vals + a bulk multi-axis array column land.
-#   DB expectation (70_high_rank.md): store the bulk as one row-major array
-#   column whose innermost/contiguous PG subscript is the fastest das axis, so
-#   it streams in place; int2 storage (1/6 the utf8 size) only if the value is
-#   meaningful as an integer in its declared unit (e.g. dB), since the reader
-#   applies no scale/offset.
-# ---------------------------------------------------------------------------
+# Deferred (separate sessions, per the high-rank plan): decoding the binary flux
+# payload to value-check it needs das3_text (no text das3 dumper yet); ragged
+# (variable items/packet) emit; the d3x document form.
 
-echo "l2db_reader_high-rank.sh: not yet implemented (reference stub)." >&2
-exit 0
+set -u
+
+BD="${BD:-build.$(uname -m)}"
+READER="${READER:-$BD/dastlm_l2db_reader}"
+READER2="${READER2:-$BD/dastlm_l2db_reader2}"
+: "${DASTELEM:?set DASTELEM to a connection string with read+write on unittest}"
+
+DAS_VERIFY="${DAS_VERIFY:-../das2py/test_venv/bin/das_verify}"
+
+TMPD="$(mktemp -d "${TMPDIR:-/tmp}/l2hr.XXXXXX")"
+cleanup(){
+	psql "$DASTELEM" -q -c "delete from unittest.rank_epd_t;" >/dev/null 2>&1
+	rm -rf "$TMPD"
+}
+trap cleanup EXIT
+
+FAILED=0
+check(){  # check "label" <test-command...>
+	local label="$1"; shift
+	if "$@"; then printf '  ok   %s\n' "$label"
+	else          printf '  FAIL %s\n' "$label"; FAILED=1; fi
+}
+
+T0='2026-05-11T06:00:00'
+T1='2026-05-11T06:02:00'   # half-open: [T0, T1) catches both rows below
+
+# ---------------------------------------------------------------------------
+# Load two records.  flux value = record*100 + energy*10 + anode, in das3 WIRE
+# order (anode contiguous, the innermost axis): element index = energy*3 + anode.
+# So the pattern is trivially eyeball-checkable once a text dumper exists.
+# ---------------------------------------------------------------------------
+echo "# loading 2 records into unittest.rank_epd_t"
+psql "$DASTELEM" -q <<SQL || { echo "load failed"; exit 1; }
+delete from unittest.rank_epd_t;
+insert into unittest.rank_epd_t(t_ref, flux) values
+  (to_tt2k(timestamp '2026-05-11T06:00:00'),
+     '{0,1,2, 10,11,12, 20,21,22, 30,31,32}'::smallint[]),
+  (to_tt2k(timestamp '2026-05-11T06:01:00'),
+     '{100,101,102, 110,111,112, 120,121,122, 130,131,132}'::smallint[]);
+SQL
+
+# ---------------------------------------------------------------------------
+# 1. das3
+# ---------------------------------------------------------------------------
+echo "# das3 (rank-3) stream"
+D3="$TMPD/rank.d3b"
+"$READER" UT_L2_RANK "$T0" "$T1" > "$D3" 2> "$TMPD/r3.err"
+rc=$?
+check "das3 reader exits 0"            test "$rc" -eq 0
+HDR="$(strings "$D3" | sed -n '1,80p')"
+check "dataset index=*;4;3 rank=3"     grep -q 'rank="3" index="\*;4;3"' <<<"$HDR"
+check "flux packet numItems=12"        grep -q 'numItems="12"' <<<"$HDR"
+check "energy <values> list emitted"   grep -q '<values>10.0 20.0 40.0 80.0</values>' <<<"$HDR"
+check "anode/offset <sequence> emitted" grep -q '<sequence ' <<<"$HDR"
+check "flux index=*;4;3 on the var"    grep -q 'index="\*;4;3"' <<<"$HDR"
+if [ -x "$DAS_VERIFY" ]; then
+	check "das3 validates (das_verify)" sh -c '"$0" "$1" 2>&1 | grep -q "validates as a das-basic-stream version 3.0"' "$DAS_VERIFY" "$D3"
+else
+	echo "  skip das_verify (no das2py venv at $DAS_VERIFY)"
+fi
+
+# ---------------------------------------------------------------------------
+# 2. das2 must HARD STOP (no rank>=2 representation in v2.2)
+# ---------------------------------------------------------------------------
+echo "# das2 (must hard-stop)"
+D2="$TMPD/rank.d2s"
+"$READER2" UT_L2_RANK "$T0" "$T1" > "$D2" 2> "$TMPD/r2.err"
+rc=$?
+check "das2 reader exits non-zero"     test "$rc" -ne 0
+check "das2 emits a rank>=2 |Ex|"      grep -q 'das2.2 cannot represent' "$D2"
+
+echo
+if [ "$FAILED" -eq 0 ]; then echo "l2db_reader_high-rank.sh: PASS"; else echo "l2db_reader_high-rank.sh: FAIL"; fi
+exit "$FAILED"

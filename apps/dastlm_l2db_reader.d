@@ -24,18 +24,18 @@
 
 import core.stdc.stdlib: exit;
 
-import std.algorithm: map, sort, any;
+import std.algorithm: map, sort, any, countUntil;
 import std.ascii:     isAlphaNum;
 import std.array:     array, replicate;
 import std.conv:      to;
 import std.process:   environment;
 import std.range:     tee;
-import std.string:    format, join, split, strip, toUpper;
-import std.stdio:     writeln;
+import std.string:    format, join, split, strip, toUpper, rightJustify, leftJustify, indexOf, wrap;
+import std.stdio:     write, writeln, writefln;
 
 import das2.log:      loglevel, debugf, infof, errorf;
-import das2.producer: getRdrOpts, StreamExc, StreamFmt, writeStreamHeader, 
-                      flushBinWriter, writeException;
+import das2.producer: getRdrOpts, StreamExc, StreamFmt, writeStreamHeader,
+                      flushBinWriter, writeException, termSize;
 import das2.time:     DasTime;
 
 import dastelem.dbase;
@@ -370,6 +370,60 @@ void writeListVal(string sIndent, string sPrefix, string sValue, string sSep){
 		writeln(sIndent ~ sPrefix ~ sValue);
 }
 
+/* --- -L gutter: an aligned left rail of das index shapes ------------------- *
+ + Every shaped row (the dataset line + each var line) carries a fixed-width
+ + "[ ... ]" gutter built from shapeTokens(); the column letters i,j,k,... label
+ + the ARRAY indices (distinct from the X/Y/Z plot axes in the dim headers).
+ + Reading a gutter column top-to-bottom shows which vars vary with which index
+ + -- i.e. the dataset's broadcast/degeneracy structure at a glance. */
+
+// Per-slot column widths across all shapes in a dataset (min 1; '-' and '*'
+// are 1 wide, an extent like "48" is 2).
+int[] slotWidths(const(int[])[] shapes, const(int)[] combined){
+	int[] w; w.length = combined.length;
+	foreach(ref x; w) x = 1;
+	void acc(const(int)[] s){
+		foreach(i, tok; shapeTokens(s))
+			if(i < w.length && cast(int)tok.length > w[i]) w[i] = cast(int)tok.length;
+	}
+	acc(combined);
+	foreach(s; shapes) acc(s);
+	return w;
+}
+
+// Total rendered width of a gutter for the given slot widths.
+int railW(const(int)[] w){
+	int n = cast(int)w.length;
+	int sum = 0; foreach(x; w) sum += x;
+	return 2 + sum + (n > 0 ? n - 1 : 0);   // '[' + slots + (n-1) gaps + ']'
+}
+
+// Width of the internal-index marker column ([V3]/[S*]/...) that follows the
+// external gutter on a var line.
+enum INT_MARKER_W = 5;
+
+// Column where ALL text (names, roles, descriptions) begins -- past the external
+// shape gutter AND the internal marker, so prose never sits directly above or
+// below the index depiction.  Every row type leads to this column.
+int textLead(const(int)[] w){ return railW(w) + INT_MARKER_W + 2; }
+
+// Render a shape into the aligned gutter; a short shape pads with '-'.
+string gutter(const(int)[] pShape, const(int)[] aWidth){
+	auto toks = shapeTokens(pShape);
+	string s = "[";
+	foreach(i, wd; aWidth)
+		s ~= (i ? " " : "") ~ rightJustify(i < toks.length ? toks[i] : "-", wd);
+	return s ~ "]";
+}
+
+// The "i j k ..." index-letter legend aligned over the gutter columns.
+string gutterLegend(const(int)[] aWidth){
+	string s = " ";   // under '['
+	foreach(i, wd; aWidth)
+		s ~= (i ? " " : "") ~ rightJustify("" ~ cast(char)('i' + i), wd);
+	return s;
+}
+
 struct VarInfo{
 	short nComps;
 	int[] pShape;
@@ -378,19 +432,38 @@ struct VarInfo{
 	string sFrame;
 	string sCompSys;
 	string sUnits;
+	string sDataSrc;   // col | seq | vals
 
-	void print(string sUse, string sIndent){
-
-		string sShape = format!"[*;%s]"(pShape.map!(n => format!"%s"(n)).join(";").array);
-		string sFrom  = to!string(pCol.join(";").array);
-		if(pComps.length > 0){
-			writeln(format!"%s %s values from col \"%s\" as %s in %s with shape %s"(
-				sIndent,sUse,sFrom,sUnits,sFrame,sShape
-			));
+	// A var line: <gutter>    <use>  <kind>  (units)  <source>.  The gutter (the
+	// shared shapeTokens, aligned to aWidth) is the left rail; the source mirrors
+	// the stream's element -- col backing column(s), seq min/step, vals list.
+	void print(string sUse, const(int)[] aWidth){
+		// Kind = the INTERNAL index marker (uppercase, per the das external/internal
+		// convention: lowercase i,j,k = external gutter; uppercase = internal).  A
+		// geometric vector is [V<comps>] -- the marker is compsys (a frame'd vector,
+		// even 1-component like EFI-EHF [V1]), NOT comps>1.  Scalars have no internal
+		// index, so no bracket (absence == plain scalar).  [S<N>]/[S*] string and
+		// [B<N>] blob slot in here once the listing query carries semantic.
+		string sKind = sCompSys.length ? format!"[V%d]"(nComps) : "";
+		// () == units; dimensionless is the empty unit, shown as "( )" (CDAWeb style).
+		string sUnit = sUnits.length ? "(" ~ sUnits ~ ")" : "( )";
+		string sFrom;
+		switch(sDataSrc){
+		case "seq":
+			sFrom = (pCol.length >= 2)
+				? format!"seq   min=%s, step=%s"(pCol[0], pCol[1]) : "seq   (?)";
+			break;
+		case "vals":
+			sFrom = format!"vals  %s"(pCol.join(", "));
+			break;
+		default: // col
+			sFrom = format!"col   %s"(pCol.join(", "));
 		}
-		else{
-			writeln(format!"%s %s values from col \"%s\" as %s with shape %s"(sIndent,sUse,sFrom,sUnits,sShape));
-		}
+		// external shape and internal marker ADJACENT == the item's full index
+		// signature "[external][internal]"; then use, units, source, all starting
+		// at textLead (past both index columns).
+		writefln("%s%s  %-10s %-14s %s",
+			gutter(pShape, aWidth), leftJustify(sKind, INT_MARKER_W), sUse, sUnit, sFrom);
 	}
 }
 
@@ -402,19 +475,40 @@ struct DimInfo{
 	VarInfo[string] mVars;
 	this(string _pdim){ sPhysDim = _pdim; }
 
-	void print(string sName, string sIndent){
-		if(sAxis.length > 0)
-			writeln(format!"\n%s%s: %s [%s] - %s"(sIndent, sAxis.toUpper(), sName, sPhysDim, sTitle));
+	// A dimension header (unshaped -- the gutter is a blank rail here; shapes ride
+	// the var lines below).  sRole is coord/annot/data; sAxisLabel is the plot
+	// axis letter (X..W) for coords/annotations, empty for data.
+	void print(string sName, const(int)[] aWidth, string sRole, string sAxisLabel){
+		// The plot axis joins the role word in {}: "{X} coord" / "{Y} annot", with
+		// plain "data" when there's no axis.  It sits in the column right after the
+		// index shape -- near enough to the array index to compare, but a distinct
+		// column and a {} (plotting) vs [] (structure) enclosure, so the reader never
+		// fuses "axis" with "index" (the ISTP DEPEND_n mistake das refuses).  {} also
+		// wraps the physical dimension (the cross-dataset composability key).
+		string sRoleAx = sAxisLabel.length ? format!"{%s} %s"(sAxisLabel, sRole) : sRole;
+		string sFr;
+		foreach(_, ref v; mVars) if(v.sFrame.length){ sFr = " frame " ~ v.sFrame; break; }
+		string sT = sTitle.length ? "\"" ~ sTitle ~ "\"" : "";
+		writefln("\n%s%-11s %-8s {%s}%s  %s",
+			replicate(" ", textLead(aWidth)), sRoleAx, sName, sPhysDim, sFr, sT);
 
-		// TODO: actually calculate the data axis, don't assume it's Y!
-		else
-			writeln(format!"\n%sY: %s [%s] - %s"(sIndent, sName, sPhysDim, sTitle));
-
-		foreach(sUse, ref VarInfo var; mVars){
-			var.print(sUse, sIndent ~ "  ");
-		}
-
+		foreach(sUse; orderedUses(mVars.keys))
+			mVars[sUse].print(sUse, aWidth);
 	}
+}
+
+// Order var roles for display: the composing pair first (reference, offset),
+// then center, then derived aspects.  Unknown roles fall to the end, alphabetical.
+string[] orderedUses(string[] uses){
+	static immutable order = ["reference","offset","center","width","norm",
+	                          "std_dev","min","max","average","count"];
+	uses.sort!((a, b){
+		auto ia = order.countUntil(a); auto ib = order.countUntil(b);
+		if(ia < 0) ia = int.max; if(ib < 0) ib = int.max;
+		if(ia != ib) return ia < ib;
+		return a < b;
+	});
+	return uses;
 }
 
 struct DsInfo{
@@ -426,37 +520,64 @@ struct DsInfo{
 	DimInfo[string] mDims;
 
 	void print(string sName, string sIndent){
-		writeln(format!"\n%s%s - %s"(sIndent, sName, sTitle));
+		// Gather every var shape, fold to the dataset shape, size the gutter.
+		int[][] aShapes;
+		foreach(_, ref dim; mDims) foreach(__, ref v; dim.mVars) aShapes ~= v.pShape;
+		int[] aComb  = combineShapes(cast(const(int[])[])aShapes);
+		int[] aWidth = slotWidths(cast(const(int[])[])aShapes, aComb);
+		string sRail = replicate(" ", railW(aWidth));
+		string sTab  = mTables.byValue().join(", ");
 
-		if(sSummary.length > 1)
-			writeln(format!"%s   %s"(sIndent, sSummary));
-		if(sSource.length > 1)
-			writeListVal(sIndent, "   From:   ", sSource, sSourceSep);
+		// The i/j/k legend labels the array-index gutter columns; the plot axes
+		// show as [X]/[Y]/... on the dim headers, so the letters alone carry the
+		// distinction (no warning text needed).  Table is NOT parenthesized -- ()
+		// is reserved for units.
+		// Wrap prose to the real terminal width (0 on a pipe -> fall back to 80),
+		// hanging-indented under the rail.  Descriptions ride in "double quotes" so
+		// they stand out from the fixed structural elements; double (not single) so
+		// an apostrophe in the prose ("Trattner's") doesn't collide with the quote.
+		int nCols = termSize()[0]; if(nCols < 40) nCols = 80;
+		string sHang = replicate(" ", textLead(aWidth));   // all text aligns here
 
-		// If this is a single instance table set only print the lone
-		// table
-		if(mTables.length == 1){
-			foreach(sInst, sTable; mTables){
-				writeln(format!"%s   Table:  %s"(sIndent, sTable));
-				break;
-			}
+		writeln("");
+		writeln(gutterLegend(aWidth));
+		writefln("%s%s%s   rank %d   \"%s\"",
+			gutter(aComb, aWidth), replicate(" ", INT_MARKER_W + 2), sName,
+			aComb.length, sTitle);
+		if(sSummary.length > 1) write(wrap("\"" ~ sSummary ~ "\"", nCols, sHang, sHang));
+		writefln("%stable %s", sHang, sTab);
+		if(sSource.length > 1){
+			if(sSourceSep.length) writeListVal(sHang, "from ", sSource, sSourceSep);
+			else write(wrap("from \"" ~ sSource ~ "\"", nCols, sHang, sHang));
 		}
-		else{
-			writeln(format!"%s   Tables: %s"(sIndent, mTables.byValue().join( ", ")));
-		}
 
-		// The mDims AA is unordered; print coords first, then data, each by seq,
-		// mirroring the das3 stream's element order.
+		// Order: coords by plot axis (x,y,z,u,v,w) then seq, data last.  The first
+		// coord on a given axis is the primary (coord X); later ones annotate it
+		// (annot X) -- mirrors the stream's axis= vs annotation= split.
 		auto aDims = mDims.keys;
 		aDims.sort!((a, b){
-			bool ca = mDims[a].sAxis.length > 0;
-			bool cb = mDims[b].sAxis.length > 0;
-			if(ca != cb)                       return ca;
+			bool ca = mDims[a].sAxis.length > 0, cb = mDims[b].sAxis.length > 0;
+			if(ca != cb) return ca;
+			if(ca){
+				auto ia = "xyzuvw".indexOf(mDims[a].sAxis[0]);
+				auto ib = "xyzuvw".indexOf(mDims[b].sAxis[0]);
+				if(ia != ib) return ia < ib;
+			}
 			if(mDims[a].iSeq != mDims[b].iSeq) return mDims[a].iSeq < mDims[b].iSeq;
 			return a < b;
 		});
-		foreach(sDim; aDims)
-			mDims[sDim].print(sDim, sIndent ~ "   ");
+		bool[string] mAxisSeen;
+		foreach(sDim; aDims){
+			string sAxis = mDims[sDim].sAxis;
+			string sRole, sAxisLabel;
+			if(sAxis.length){
+				sAxisLabel = sAxis.toUpper();
+				if(sAxis in mAxisSeen){ sRole = "annot"; }
+				else { sRole = "coord"; mAxisSeen[sAxis] = true; }
+			}
+			else sRole = "data";
+			mDims[sDim].print(sDim, aWidth, sRole, sAxisLabel);
+		}
 	}
 }
 
@@ -746,7 +867,8 @@ int listDatasetDetail(ref Connection pConn, ListFilter filter)
 
 			string sPropVal  = _s(row["pval"]);
 			switch(_s(row["pname"])){
-			case "title":  coll.mDs[sDs].sTitle = sPropVal; break;
+			case "title":   coll.mDs[sDs].sTitle = sPropVal; break;
+			case "summary": coll.mDs[sDs].sSummary = sPropVal; break;
 			case "source":
 				coll.mDs[sDs].sSource = sPropVal;
 				coll.mDs[sDs].sSourceSep = row["psep"].isNull ? "" : _s(row["psep"]);
@@ -799,10 +921,13 @@ order by dataset, param, pname;", sColl, filter.sDataset);
 	// NOTE: We have postgresql casting the varchar(N)[] array as general text
 	//       so that we can put data in string[] instead of char[32][].
 	foreach(sColl, ref CollInfo coll; mColls){
+		// All datasrc kinds are listed: 'col' rides in the packet, 'seq'/'vals'
+		// are header constants (sequence/values) the stream also emits, so the
+		// overview must show them too (the old datasrc='col' filter hid them).
 		p.query("select
-dataset,param,use,comps,cnames::text[],vardata as col, units, shape, frame, compsys, dirs
+dataset,param,use,comps,cnames::text[],datasrc,vardata as col, units, shape, frame, compsys, dirs
 from tset_ds_var_t where collection = $1 and ($2 = '' or dataset = $2)
-  and datasrc = 'col' order by dataset,param,use;", sColl, filter.sDataset);
+  order by dataset,param,use;", sColl, filter.sDataset);
 
 		foreach(row; pConn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
@@ -813,15 +938,17 @@ from tset_ds_var_t where collection = $1 and ($2 = '' or dataset = $2)
 				coll.mDs[sDs].mDims[sDim].mVars[sUse] = VarInfo();
 			VarInfo* pInfo = &(coll.mDs[sDs].mDims[sDim].mVars[sUse]);
 
+			pInfo.sDataSrc = _s(row["datasrc"]);
 			pInfo.pCol   = row["col"].as!(string[]);
 			pInfo.pShape = row["shape"].as!(int[]);
 			pInfo.nComps = row["comps"].isNull() ? 1 : row["comps"].as!short;
 			pInfo.sUnits = _s(row["units"]);
-			if(!row["dirs"].isNull()){
-				pInfo.pComps = row["cnames"].as!(string[]);
-				pInfo.sFrame = _s(row["frame"]);
-				pInfo.sCompSys = _s(row["compsys"]);
-			}
+			// compsys is the vector marker (read it even when dirs is null, so a
+			// single-component vector like EFI-EHF still reads as [V1]); cnames/frame
+			// are the labels/frame that ride along.
+			if(!row["compsys"].isNull()) pInfo.sCompSys = _s(row["compsys"]);
+			if(!row["frame"].isNull())   pInfo.sFrame   = _s(row["frame"]);
+			if(!row["cnames"].isNull())  pInfo.pComps   = row["cnames"].as!(string[]);
 		}
 	}
 

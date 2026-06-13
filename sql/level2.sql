@@ -284,14 +284,22 @@ create table tset_ds_var_t (
 	vardata text[],  -- can be use same as seqdata in ds_var_chan_t
 
 	units varchar(32) not null default '',
-	-- Define the shape of a variable per packet.  Thus if only one 
-	-- value is emitted per packet the shape is: [1]
-	-- If the shape within the packet is defined by something else
-	-- (say the channel) then use -1  for example
+	-- PER-PACKET footprint of this var (NOT the whole-dataset extent).  Maps to
+	-- the das3 wire index= string:
 	--
-	--   array[1, -1]      <-- in var
-	--   8, array[0, 1800] <-- in channel
+	--   wire   slot 0    inner slot k
+	--    *      1         -1  (ragged; -1 == das2C DASIDX_RAGGED, array.h)
+	--    -      0          0  (degenerate)
+	--    N      --         N  (fixed)
 	--
+	-- e.g. EPD flux {1,50,21} == "*;50;21"; energy seq {0,50,0} == "-;50;-".
+	-- Slot 0 is a flag tracking datasrc: col -> 1 (in packet), seq/vals -> 0
+	-- (header constant).  Only slot 0 differs from das2C's in-memory view (which
+	-- would write -1 there); a streaming producer never assembles the cube.
+	--
+	-- Keep 'shape' (don't infer from PG array dims): degenerate axes have no
+	-- column to measure, and ragged axes can't live in a rectangular PG array at
+	-- all.  So bulk 'col' data is flat 1-D, row-major, innermost das axis last.
 	shape int[] not null default array[1],
 	
 	-- If more then one component, have a component label

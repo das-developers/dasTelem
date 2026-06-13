@@ -151,6 +151,41 @@ ColEnc colEnc(ColInfo ci){
 	return e;
 }
 
+// Tokenize a per-packet shape into its das index slots: slot 0 is the in-packet
+// flag (1 -> '*', 0 -> '-'); inner slots are extents (N -> N, 0 -> '-', -1 ->
+// '*' ragged).  SINGLE SOURCE OF TRUTH for the index across the codebase: the
+// stream wire string, the dataset index=, and the -L listing gutter all derive
+// from these tokens, so the views cannot drift.  Empty shape == rank-1 scalar.
+// See the shape doc on tset_ds_var_t in level2.sql.
+string[] shapeTokens(const(int)[] pShape){
+	if(pShape.length == 0) return ["*"];
+	string[] t = [ (pShape[0] != 0) ? "*" : "-" ];
+	foreach(ext; pShape[1 .. $])
+		t ~= (ext > 0) ? to!string(ext) : (ext < 0 ? "*" : "-");
+	return t;
+}
+
+// das3 wire index string (the `;`-joined tokens).
+string dasIndex(const(int)[] pShape){ return shapeTokens(pShape).join(";"); }
+
+// Combine per-var shapes into the dataset's overall shape, element-wise: slot 0
+// '*' if any var rides the packet stream; an inner slot takes the fixed extent
+// if any var fixes it, '*' if only ragged, '-' if all degenerate.  Shared by the
+// stream's dataset index= and the -L listing's dataset gutter.
+int[] combineShapes(const(int[])[] shapes){
+	int[] a;
+	foreach(s; shapes){
+		if(s.length > a.length) a.length = s.length;
+		foreach(i, ext; s){
+			if(i == 0){ if(ext != 0) a[0] = 1; }
+			else if(ext > 0)                   a[i] = ext > a[i] ? ext : a[i];
+			else if(ext < 0 && a[i] == 0)      a[i] = -1;
+		}
+	}
+	if(a.length == 0) a = [1];
+	return a;
+}
+
 
 /* ************************************************************************* */
 /* One variable (a single param+use): pure row -> bytes, knows nothing about
@@ -162,10 +197,15 @@ struct VarEmitter {
 	string   sUnits;
 	short    nComps = 1;  // 1 for a scalar; component count for a vector
 	bool     bVector;
-	int[]    pShape;      // {record[,sample]}; inner sample axis > 0 == waveform
+	int[]    pShape;      // per-packet shape, slot 0 = in-packet flag (see level2.sql)
 	string   sSystem;     // pre-formatted: system="cartesian"   (vector only)
 	string   sDirs;       // pre-formatted: sysorder="0;1;2"     (vector only)
-	string   sIndex = "*";// external index shape (rank 1 -> "*")
+	string   sIndex = "*";// das3 per-variable index= string, built from pShape
+	string   sDataSrc = "col"; // col -> <packet>; seq -> <sequence>; vals -> <values>
+	string[] pVardata;    // seq: [minval, interval]; vals: [v0..vN-1] (col: see pSrcCols)
+	size_t   nItems = 1;  // scalars per packet for a col var = product(inner extents)*nComps
+	string   sNumItems = "1"; // numItems= attr; "*" when an inner axis is ragged
+	bool     bHighRank;   // has a non-trivial inner shape axis -> bulk stored in wire order
 	ColEnc   enc;
 	string[] pSrcCols;    // source column name(s), in component order (transient:
 	                      // resolved to enc + pColIdx once table types are known)
@@ -198,11 +238,25 @@ struct VarEmitter {
 			pkt.write("\n      </properties>\n".representation);
 		}
 
-		// All milestone-1 vars are datasrc='col' -> a <packet> source element.
-		// (Sequence/inline-value sources would go here for seq/vals vars.)
-		pkt.writef!"      <packet numItems=\"%d\" itemBytes=\"%d\" encoding=\"%s\" fill=\"%s\"/>\n"(
-			nComps, enc.nBytes, enc.sEnc, enc.sFill
-		);
+		// The source element depends on where the values live.  'col' rides in the
+		// packet (<packet>); 'seq'/'vals' are dataset constants carried once in the
+		// header (<sequence>/<values>) and broadcast over every packet.
+		switch(sDataSrc){
+		case "seq":
+			// vardata = [minval, interval]; the count is implied by the index axis.
+			pkt.writef!"      <sequence minval=\"%s\" interval=\"%s\" />\n"(
+				pVardata[0], pVardata[1]);
+			break;
+		case "vals":
+			pkt.write("      <values>".representation);
+			pkt.write(pVardata.join(" ").representation);
+			pkt.write("</values>\n".representation);
+			break;
+		default: // "col"
+			pkt.writef!"      <packet numItems=\"%s\" itemBytes=\"%d\" encoding=\"%s\" fill=\"%s\"/>\n"(
+				sNumItems, enc.nBytes, enc.sEnc, enc.sFill
+			);
+		}
 
 		pkt.write((bVector ? "    </vector>\n" : "    </scalar>\n").representation);
 	}
@@ -210,6 +264,27 @@ struct VarEmitter {
 	// Write this variable's value(s) for one row, in component order.  SQL NULL
 	// becomes the typed fill so the byte width always matches the header.
 	void writePacket(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row, string sTimeTag){
+		// seq/vals vars are header constants -- nothing rides in the packet.
+		if(sDataSrc != "col") return;
+
+		if(bHighRank){
+			// Bulk multi-axis array stored in das3 wire order (innermost das axis
+			// last == PG's contiguous subscript), so it streams in place with no
+			// transpose.  Expected element count is product(inner extents)*nComps.
+			auto v = row[pColIdx[0]];
+			if(v.isNull){ foreach(_; 0 .. nItems) _writeFill(pkt); return; }
+			auto arr = v.asArray;
+			if(arr.length != nItems)
+				warnf("%s array column '%s' has %d values, expected %d at time=%s (%s)",
+				      sWarnId, pSrcCols[0], arr.length, nItems, sTimeTag,
+				      arr.length < nItems ? "filling the rest" : "ignoring the extras");
+			foreach(p; 0 .. nItems){
+				if(p < arr.length && !arr[p].isNull) _writeValue(pkt, arr[p]);
+				else _writeFill(pkt);
+			}
+			return;
+		}
+
 		if(bArrayCol){
 			// One source column whose per-row array carries all components.
 			auto v = row[pColIdx[0]];
@@ -316,6 +391,7 @@ struct VarEmitter {
 	}
 
 	void writePacketV22(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, Row row){
+		if(sDataSrc != "col") return;  // seq/vals never reach das2 (dataset hard-stops)
 		if(bArrayCol){
 			auto v = row[pColIdx[0]];
 			if(v.isNull){ foreach(_; 0 .. nComps) _das2Fill(pkt); return; }
@@ -420,7 +496,8 @@ struct DsEmitter {
 	short    l2id;        // |Hx| / |Pd| packet id
 	string   sTable;      // schema-qualified backing table
 	string   sPlot;       // cartesian2d, ...
-	int      nRank = 1;   // external index count (milestone 1: always 1)
+	int      nRank = 1;   // index slot count, computed from member-var shapes
+	string   sIndex = "*";// <dataset index=>, element-wise combine of var shapes
 	Property[] pProps;    // dataset-level properties
 	DimEmitter[] pCoords; // coordinate dims, in plot-axis order
 	DimEmitter[] pData;   // data dims, in seq order
@@ -453,8 +530,8 @@ struct DsEmitter {
 		pkt.tag(TagType.Hx, l2id);
 
 	static if(SF == StreamFmt.v30){
-		pkt.writef!"\n<dataset name=\"%s\" plot=\"%s\" rank=\"%d\" index=\"*\">\n"(
-			sName, sPlot, nRank
+		pkt.writef!"\n<dataset name=\"%s\" plot=\"%s\" rank=\"%d\" index=\"%s\">\n"(
+			sName, sPlot, nRank, sIndex
 		);
 
 		if(pProps.length){
@@ -1083,7 +1160,36 @@ private:
 			// NOT an extra dataset index.  Component source columns are read in
 			// `dirs` (sysorder) order.
 			short nComps = row["comps"].isNull ? 1 : row["comps"].as!short;
-			var.pShape = row["shape"].isNull ? [] : row["shape"].as!(int[]);
+			var.pShape   = row["shape"].isNull ? [] : row["shape"].as!(int[]);
+			var.sDataSrc = row["datasrc"].isNull ? "col" : _s(row["datasrc"]);
+
+			// das3 index= string (shared dasIndex, the single source of truth) +
+			// per-packet item count.  bHighRank == an inner axis has a real extent
+			// (fixed or ragged); a merely-degenerate inner axis (0 -> '-') stays a
+			// scalar.  See the shape doc on tset_ds_var_t in level2.sql.
+			var.sIndex = dasIndex(var.pShape);
+			{
+				size_t nItems = nComps;
+				bool bRagged = false;
+				if(var.pShape.length > 1)
+					foreach(ext; var.pShape[1 .. $]){
+						if(ext != 0) var.bHighRank = true;
+						if(ext > 0)  nItems *= ext;
+						else if(ext < 0) bRagged = true;
+					}
+				var.nItems    = nItems;
+				var.sNumItems = bRagged ? "*" : to!string(nItems);
+			}
+
+			// seq/vals are header constants: vardata is the value payload (not column
+			// names) and nothing rides in the packet.  Done -- skip column/vector wiring.
+			if(var.sDataSrc != "col"){
+				var.nComps   = nComps;
+				var.pVardata = row["vardata"].isNull ? [] : row["vardata"].as!(string[]);
+				pDim.pVars ~= var;
+				continue;
+			}
+
 			string[] pCols = row["vardata"].as!(string[]);  // source column names
 			if(nComps > 1){
 				var.bVector = true;
@@ -1139,6 +1245,20 @@ private:
 					)(sDs, sParam, pCols.length, nComps));
 			}
 
+			// High-rank bulk rides in ONE array column stored in das3 wire order
+			// (innermost das axis contiguous).  A vector field puts every component
+			// in that one array too; multi-column high-rank (a separate array per
+			// component) is not supported yet.
+			if(var.bHighRank){
+				if(pCols.length != 1)
+					throw new ProdException(StreamExc.Server, format!(
+						"High-rank variable %s/%s has %d source columns; a rank>=2 var "~
+						"stores its bulk in a single wire-order array column"
+					)(sDs, sParam, pCols.length));
+				var.bArrayCol = true;
+				if(var.sWarnId.length == 0) var.sWarnId = format!"%s/%s"(sDs, sParam);
+			}
+
 			// enc and pColIdx are resolved later, once the backing table's
 			// column types are known.
 			var.pSrcCols = pCols;
@@ -1172,6 +1292,16 @@ private:
 				else { mAxisSeen[c.sAxis] = true; pAxes ~= c.sAxis; }
 			}
 			ds.sPlot = _plotScheme(pAxes);
+
+			// Dataset rank + index = element-wise combine of every member var's
+			// per-packet shape (shared combineShapes; the -L listing builds its
+			// dataset gutter the same way, so they can't disagree).
+			int[][] aShapes;
+			foreach(ref dim; ds.pCoords) foreach(ref var; dim.pVars) aShapes ~= var.pShape;
+			foreach(ref dim; ds.pData)   foreach(ref var; dim.pVars) aShapes ~= var.pShape;
+			int[] aShape = combineShapes(cast(const(int[])[])aShapes);
+			ds.nRank  = cast(int)aShape.length;
+			ds.sIndex = dasIndex(aShape);   // same renderer as the per-var index
 		}
 	}
 
@@ -1197,29 +1327,51 @@ private:
 	void _resolveEncodings(ref DsEmitter ds, ColInfo[string] mColType){
 		void doDim(ref DimEmitter dim){
 			foreach(ref var; dim.pVars){
-				enforce(var.pSrcCols.length > 0, format!(
-					"Variable %s/%s has no source columns"
-				)(dim.sParam, var.sUse));
-				// Milestone-1 safeguards (mirror L1; see docs .../60_vectors_and
-				// _waveforms.md).  A non-trivial inner shape axis == a waveform
-				// (rank-2); >3 components == not a geometric vector.  Both deferred
-				// -- reject cleanly here (caught -> dataset skipped) rather than
-				// mangle a waveform into a giant <vector>.
-				if(var.pShape.length > 1 && var.pShape[1] != 0)
-					throw new DBContentException(format!(
-						"Variable %s/%s is a waveform (shape inner axis %d); "~
-						"rank-2/waveform output is not yet supported"
-					)(dim.sParam, var.sUse, var.pShape[1]));
+				// >3 components is not a geometric vector (item.d Minkowski cap).
 				if(var.bVector && var.nComps > 3)
 					throw new DBContentException(format!(
 						"Variable %s/%s has %d components; vectors are capped at 3"
 					)(dim.sParam, var.sUse, var.nComps));
+
+				// seq/vals are header constants -- no backing column, no enc.  Their
+				// payload is in vardata: a sequence is [minval, interval], a values
+				// list is >=1 entry.  Validate and move on.
+				if(var.sDataSrc != "col"){
+					if(var.sDataSrc == "seq" && var.pVardata.length != 2)
+						throw new DBContentException(format!(
+							"Variable %s/%s is a <sequence> but vardata is not "~
+							"[minval, interval]"
+						)(dim.sParam, var.sUse));
+					if(var.sDataSrc == "vals" && var.pVardata.length == 0)
+						throw new DBContentException(format!(
+							"Variable %s/%s is a <values> list but vardata is empty"
+						)(dim.sParam, var.sUse));
+					continue;
+				}
+
+				enforce(var.pSrcCols.length > 0, format!(
+					"Variable %s/%s has no source columns"
+				)(dim.sParam, var.sUse));
+
+				// Ragged per-packet arrays (variable items/packet, das '*' inner
+				// axis) are representable in the schema but not yet EMITTED -- the
+				// bulk packet path assumes a fixed item count.  Reject cleanly; this
+				// is the fast-follow after fixed rank-N (see 70_high_rank.md).
+				if(var.pShape.length > 1)
+					foreach(ext; var.pShape[1 .. $])
+						if(ext < 0)
+							throw new DBContentException(format!(
+								"Variable %s/%s has a ragged inner axis (variable "~
+								"items/packet); ragged 'col' output is not yet emitted"
+							)(dim.sParam, var.sUse));
+
 				auto pci = var.pSrcCols[0] in mColType;
 				if(pci is null)
 					throw new DBContentException(format!(
 						"Column '%s' not found in table %s"
 					)(var.pSrcCols[0], ds.sTable));
 				// An array-sourced var must back an array column, and vice versa.
+				// (vector with one bulk column, or high-rank bulk -> array column.)
 				bool bArrayType = (pci.dataType == "ARRAY");
 				if(bArrayType != var.bArrayCol)
 					throw new DBContentException(format!(
@@ -1227,7 +1379,7 @@ private:
 						"%s"
 					)(dim.sParam, var.sUse, var.pSrcCols[0],
 					  bArrayType ? "an array" : "a scalar",
-					  var.bArrayCol ? "an array (1 col, >1 component)"
+					  var.bArrayCol ? "an array (vector or high-rank bulk)"
 					                : "a scalar/per-component column"));
 				// The datetime coordinate is resolved specially: it carries the
 				// stream's time epoch and comparison store, and some storage types
@@ -1330,6 +1482,24 @@ private:
 	}
 
 	static void _checkDas2Compat(ref DsEmitter ds){
+		// das2.2 has no rank>=2 representation: no high-rank arrays, and no
+		// <sequence>/<values> inner axes (seq/vals).  The single-component <yscan>
+		// waveform kludge is deferred.  Per the ground-data policy a shape das2
+		// cannot express is a structural fault -> hard stop (|Ex| + non-zero exit),
+		// NOT a silent short stream.  das3 is the path for these.
+		foreach(ref dim; ds.pCoords) foreach(ref var; dim.pVars)
+			if(var.bHighRank || var.sDataSrc != "col")
+				throw new DBContentException(format!(
+					"Coordinate %s/%s is rank>=2 (high-rank/sequence); das2.2 cannot "~
+					"represent it -- use the das3 output"
+				)(dim.sParam, var.sUse));
+		foreach(ref dim; ds.pData) foreach(ref var; dim.pVars)
+			if(var.bHighRank || var.sDataSrc != "col")
+				throw new DBContentException(format!(
+					"Variable %s/%s is rank>=2 (high-rank/sequence); das2.2 cannot "~
+					"represent it -- use the das3 output"
+				)(dim.sParam, var.sUse));
+
 		// das2's <x> is mandatory.  das3 may drop the time coord from output (it is
 		// just an annotation there), but das2 has no stream without its X axis.
 		bool bTimeEmitted = false;
