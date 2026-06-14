@@ -268,20 +268,50 @@ struct VarEmitter {
 		if(sDataSrc != "col") return;
 
 		if(bHighRank){
-			// Bulk multi-axis array stored in das3 wire order (innermost das axis
-			// last == PG's contiguous subscript), so it streams in place with no
-			// transpose.  Expected element count is product(inner extents)*nComps.
-			auto v = row[pColIdx[0]];
-			if(v.isNull){ foreach(_; 0 .. nItems) _writeFill(pkt); return; }
-			auto arr = v.asArray;
-			if(arr.length != nItems)
-				warnf("%s array column '%s' has %d values, expected %d at time=%s (%s)",
-				      sWarnId, pSrcCols[0], arr.length, nItems, sTimeTag,
-				      arr.length < nItems ? "filling the rest" : "ignoring the extras");
-			foreach(p; 0 .. nItems){
-				if(p < arr.length && !arr[p].isNull) _writeValue(pkt, arr[p]);
-				else _writeFill(pkt);
+			// One source column: the whole bulk rides in a single array stored in
+			// das3 wire order (innermost das axis last == PG's contiguous subscript),
+			// so it streams in place with no transpose.  Expected element count is
+			// product(inner extents)*nComps.
+			if(pColIdx.length == 1){
+				auto v = row[pColIdx[0]];
+				if(v.isNull){ foreach(_; 0 .. nItems) _writeFill(pkt); return; }
+				auto arr = v.asArray;
+				if(arr.length != nItems)
+					warnf("%s array column '%s' has %d values, expected %d at time=%s (%s)",
+					      sWarnId, pSrcCols[0], arr.length, nItems, sTimeTag,
+					      arr.length < nItems ? "filling the rest" : "ignoring the extras");
+				foreach(p; 0 .. nItems){
+					if(p < arr.length && !arr[p].isNull) _writeValue(pkt, arr[p]);
+					else _writeFill(pkt);
+				}
+				return;
 			}
+
+			// Multi-column high-rank: one array column PER vector component, each
+			// carrying product(inner extents) values.  Emit component-innermost
+			// (contiguous) so the bytes match the single-column wire order exactly:
+			// for each inner position, hop across the component columns in dirs
+			// order (pColIdx is already dirs-ordered).  nInner = nItems / nComps.
+			immutable size_t nInner = nItems / nComps;
+			// Warn once per component on a wrong-length array (the single-column
+			// rule); a whole-NULL column is a silently-absent component (all fill).
+			foreach(c; 0 .. nComps){
+				auto v = row[pColIdx[c]];
+				if(v.isNull) continue;
+				auto len = v.asArray.length;
+				if(len != nInner)
+					warnf("%s component column '%s' has %d values, expected %d at time=%s (%s)",
+					      sWarnId, pSrcCols[c], len, nInner, sTimeTag,
+					      len < nInner ? "filling the rest" : "ignoring the extras");
+			}
+			foreach(p; 0 .. nInner)
+				foreach(c; 0 .. nComps){
+					auto v = row[pColIdx[c]];
+					if(v.isNull){ _writeFill(pkt); continue; }
+					auto arr = v.asArray;
+					if(p < arr.length && !arr[p].isNull) _writeValue(pkt, arr[p]);
+					else _writeFill(pkt);
+				}
 			return;
 		}
 
@@ -1245,17 +1275,23 @@ private:
 					)(sDs, sParam, pCols.length, nComps));
 			}
 
-			// High-rank bulk rides in ONE array column stored in das3 wire order
-			// (innermost das axis contiguous).  A vector field puts every component
-			// in that one array too; multi-column high-rank (a separate array per
-			// component) is not supported yet.
+			// High-rank bulk: either ONE array column carrying the whole bulk in
+			// das3 wire order (all components interleaved), or -- for a vector --
+			// one array column PER component (each holding product(inner) values,
+			// emitted component-innermost to match the single-column wire order).
 			if(var.bHighRank){
-				if(pCols.length != 1)
+				if(pCols.length == 1)
+					var.bArrayCol = true;        // one array carries the whole bulk
+				else if(var.bVector && pCols.length == nComps){
+					// multi-column high-rank: pCols is already in dirs order; the
+					// >1 column count is what writePacket keys on.  NOT bArrayCol --
+					// that means a single array holding every component.
+				}
+				else
 					throw new ProdException(StreamExc.Server, format!(
-						"High-rank variable %s/%s has %d source columns; a rank>=2 var "~
-						"stores its bulk in a single wire-order array column"
-					)(sDs, sParam, pCols.length));
-				var.bArrayCol = true;
+						"High-rank variable %s/%s has %d source columns; expected one "~
+						"wire-order array column, or one array column per component (%d)"
+					)(sDs, sParam, pCols.length, nComps));
 				if(var.sWarnId.length == 0) var.sWarnId = format!"%s/%s"(sDs, sParam);
 			}
 
@@ -1365,30 +1401,50 @@ private:
 								"items/packet); ragged 'col' output is not yet emitted"
 							)(dim.sParam, var.sUse));
 
+				// An array-sourced var must back array column(s), and vice versa.
+				// One array carries all comps (bArrayCol) or the whole high-rank
+				// bulk; multi-column high-rank backs one ARRAY per component; a plain
+				// scalar/per-component var backs scalar columns.  Validate EVERY
+				// source column, not just the first.
+				bool bExpectArray = var.bArrayCol
+				                 || (var.bHighRank && var.pSrcCols.length > 1);
+				foreach(sCol; var.pSrcCols){
+					auto pcii = sCol in mColType;
+					if(pcii is null)
+						throw new DBContentException(format!(
+							"Column '%s' not found in table %s"
+						)(sCol, ds.sTable));
+					bool bArrayType = (pcii.dataType == "ARRAY");
+					if(bArrayType != bExpectArray)
+						throw new DBContentException(format!(
+							"Variable %s/%s: column '%s' is %s but the metadata implies %s"
+						)(dim.sParam, var.sUse, sCol,
+						  bArrayType ? "an array" : "a scalar",
+						  bExpectArray ? "an array (vector, high-rank bulk, or per-component)"
+						               : "a scalar/per-component column"));
+				}
 				auto pci = var.pSrcCols[0] in mColType;
-				if(pci is null)
-					throw new DBContentException(format!(
-						"Column '%s' not found in table %s"
-					)(var.pSrcCols[0], ds.sTable));
-				// An array-sourced var must back an array column, and vice versa.
-				// (vector with one bulk column, or high-rank bulk -> array column.)
-				bool bArrayType = (pci.dataType == "ARRAY");
-				if(bArrayType != var.bArrayCol)
-					throw new DBContentException(format!(
-						"Variable %s/%s: column '%s' is %s but the metadata implies "~
-						"%s"
-					)(dim.sParam, var.sUse, var.pSrcCols[0],
-					  bArrayType ? "an array" : "a scalar",
-					  var.bArrayCol ? "an array (vector or high-rank bulk)"
-					                : "a scalar/per-component column"));
 				// The datetime coordinate is resolved specially: it carries the
 				// stream's time epoch and comparison store, and some storage types
 				// (timestamp, UTC string) map to the wire differently than a plain
 				// numeric data column.
 				if(dim.bCoord && var.sSemantic == "datetime")
 					_resolveTimeCol(ds, var, *pci);
-				else
+				else{
 					var.enc = colEnc(*pci);
+					// Multi-column high-rank: every component column must share one
+					// element type, else we'd write one component's values under
+					// another's byte width.  udtName is the concrete element type
+					// (e.g. _int2 vs _int4).
+					if(var.bHighRank && var.pSrcCols.length > 1)
+						foreach(sCol; var.pSrcCols[1 .. $])
+							if(mColType[sCol].udtName != pci.udtName)
+								throw new DBContentException(format!(
+									"Variable %s/%s: component column '%s' (%s) differs in "~
+									"type from '%s' (%s); all components share one encoding"
+								)(dim.sParam, var.sUse, sCol, mColType[sCol].udtName,
+								  var.pSrcCols[0], pci.udtName));
+				}
 			}
 		}
 		foreach(ref dim; ds.pCoords) doDim(dim);

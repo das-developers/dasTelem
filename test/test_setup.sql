@@ -347,6 +347,90 @@ values
 call notifyInsert('unittest', 'rank_epd_t');
 
 -- ========================================================================= --
+-- High-rank VECTOR collection (UT_L2_VRANK) -- multi-column form              --
+--                                                                           --
+-- Same rank-N machinery as UT_L2_RANK, but the inner structure is a GEOMETRIC --
+-- VECTOR (internal, 3 components) instead of an external index axis, and the   --
+-- bulk is stored as ONE ARRAY COLUMN PER COMPONENT (the multi-column high-rank --
+-- form) rather than a single interleaved wire-order array.                    --
+--                                                                           --
+--   quantity          das index    datasrc  per-row storage                  --
+--   time reference     *;-         col      1 col (t_ref, TT2000 ns)         --
+--   time offset        -;4         seq      0  (header <sequence>)           --
+--   energy (center)    -;4         vals     0  (header <values>)            --
+--   vflux  (center)    *;4 + 3-vec col      3 cols (vfx/vfy/vfz, smallint[4]) --
+--                                                                           --
+-- dataset rank = 2 (index "*;4"); the 3 vector components are INTERNAL, not a  --
+-- third index axis (contrast UT_L2_RANK's rank-3 "*;4;3", where anode IS an    --
+-- axis).  numItems = 3 components x 4 energies = 12.                          --
+--                                                                           --
+-- Wire order is component-INNERMOST (canonical adjacency: components are the   --
+-- fastest/contiguous axis), so for each energy the reader hops vfx,vfy,vfz.    --
+-- Values are flux = record*100 + energy*10 + component (x=0,y=1,z=2), so the   --
+-- emitted payload is byte-IDENTICAL to UT_L2_RANK's: record 0 ->              --
+-- 0,1,2,10,11,12,20,21,22,30,31,32.  That parity -- same payload, a vector    --
+-- read from N columns vs a scalar axis read from one array -- is the check.    --
+-- ========================================================================= --
+
+create table unittest.vrank_epd_t(
+	t_ref bigint   not null primary key,  -- TT2000 ns, per-record reference time
+	vfx   smallint[],                     -- x-component flux, one value per energy (4)
+	vfy   smallint[],                     -- y-component flux, one value per energy (4)
+	vfz   smallint[]                      -- z-component flux, one value per energy (4)
+);
+
+insert into tset_t(collection, dbschema, _comment) values
+	('UT_L2_VRANK', 'unittest', 'High-rank VECTOR reader unit test; multi-column (one array per component)')
+;
+
+insert into tset_prop_t(collection, pname, ptype, pval) values
+	('UT_L2_VRANK', 'title', 's', 'L2 Reader High-Rank Vector Unit Test')
+;
+
+insert into tset_inst_t(collection, instance, _comment) values
+	('UT_L2_VRANK', '_', 'Singleton instance for the unit test')
+;
+
+insert into tset_ds_t(collection, dataset, _comment) values
+	('UT_L2_VRANK', 'VfRank', 'rank-2 *;4 flux 3-vector; multi-column bulk; ref+offset time')
+;
+
+insert into tset_ds_inst_t(collection, dataset, instance, datable, l2id) values
+	('UT_L2_VRANK', 'VfRank', '_', 'vrank_epd_t', 33)
+;
+
+insert into tset_ds_prop_t(collection, dataset, pname, ptype, pval) values
+	('UT_L2_VRANK', 'VfRank', 'title',   's', 'EPD-like Vector Flux'),
+	('UT_L2_VRANK', 'VfRank', 'summary', 's', 'Rank-2 flux 3-vector: 3 comps x 4 energies per record')
+;
+
+insert into tset_ds_dim_t(collection, dataset, pdim, param, coord, axis) values
+	('UT_L2_VRANK', 'VfRank', 'time',   'time',   true,  'x'  ),
+	('UT_L2_VRANK', 'VfRank', 'energy', 'energy', true,  'y'  ),
+	('UT_L2_VRANK', 'VfRank', 'vflux',  'vflux',  false, null )
+;
+
+insert into tset_ds_dim_prop_t(collection, dataset, param, pname, ptype, pval) values
+	('UT_L2_VRANK', 'VfRank', 'time',   'title', 's', 'Sample Time'),
+	('UT_L2_VRANK', 'VfRank', 'energy', 'title', 's', 'Energy'),
+	('UT_L2_VRANK', 'VfRank', 'vflux',  'title', 's', 'Vector Particle Flux')
+;
+
+-- shape is the PER-PACKET footprint: slot 0 in-packet flag, slot 1 energy (4).
+-- The vector's 3 components are INTERNAL (not in shape); numItems = comps*4 = 12.
+insert into tset_ds_var_t
+	(collection, dataset, param, use, comps, cnames, semantic, units, frame, compsys, dirs, datasrc, vardata, shape)
+values
+	('UT_L2_VRANK', 'VfRank', 'time', 'reference', 1, null,                  'datetime', 'TT2000', null, null,        null,      'col', '{"t_ref"}',                     '{1,0}'),
+	('UT_L2_VRANK', 'VfRank', 'time', 'offset',    1, null,                  'integer',  'ns',     null, null,        null,      'seq', '{"0","1000000"}',               '{0,4}'),
+	('UT_L2_VRANK', 'VfRank', 'energy', 'center',  1, null,                  'real',     'eV',     null, null,        null,      'vals','{"10.0","20.0","40.0","80.0"}', '{0,4}'),
+	-- vflux: the rank-2 bulk 3-vector, ONE array column PER component (vfx/vfy/vfz).
+	('UT_L2_VRANK', 'VfRank', 'vflux', 'center',   3, '{"Vfx","Vfy","Vfz"}', 'integer',  '',       null, 'cartesian', '{0,1,2}', 'col', '{"vfx","vfy","vfz"}',           '{1,4}')
+;
+
+call notifyInsert('unittest', 'vrank_epd_t');
+
+-- ========================================================================= --
 -- Grants: tlm_reader (via the tlm_read group it inherits) gets full row-level --
 -- access inside 'unittest' so the feeder and ad-hoc tests can run as the same  --
 -- read role that already owns the DASTELEM connection string.  trig_notify is  --
