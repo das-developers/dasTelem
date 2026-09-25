@@ -1,0 +1,36 @@
+# dastlm_admin configuration.  Flat TOML: key = value, one per line.
+#
+# Search order when -c is not given:
+#   1. ../etc/dastlm_admin.conf relative to the binary's directory
+#   2. dastlm_admin.conf next to the binary
+
+# Connection for anonymous (read-only) visitors.  Give a password here,
+# or leave it out and let libpq find one in ~/.pgpass of the account
+# running the daemon.  Logged-in visitors reuse everything but the
+# user and password parts of this string.
+db = "postgresql://tlm_reader@localhost/tracers_sci"
+
+# Loopback only unless a TLS proxy fronts the daemon: logins are plain HTTP.
+listen_host = "127.0.0.1"
+port = 8080
+
+# Idle minutes before a login's database connection is closed.
+session_minutes = 30
+
+# Shown in the header.  Defaults to the database name.
+title = "TRACERS"
+
+# Language for column labels and tips, from ui_t (load sql/ui_en.sql).
+lang = "en"
+
+# Anonymous only.  Hides the Log in control and answers 404 at /login, so
+# the whole instance is whatever the db role above may do.  The -n flag
+# turns this on for one run without editing the file.
+no_login = false
+
+# Path this daemon appears under when a web server proxies it into a larger
+# site, e.g. "/dastlm" for https://example.edu/dastlm.  Leave empty when it
+# owns the whole host.  Apache side, keep the slashes matched:
+#   ProxyPass        /dastlm/ http://127.0.0.1:8080/
+#   ProxyPassReverse /dastlm/ http://127.0.0.1:8080/
+url_prefix = ""

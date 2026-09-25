@@ -559,3 +559,21 @@ indicates the table was in-scope but not merged this run, typically due
 to schema mismatch between source and target (use --force to merge anyway).';
 
 grant select on merge_tbl_t to tlm_read;
+
+
+-- ------------------------------------------------------------------------- --
+-- User Interface strings                                                    --
+-- ------------------------------------------------------------------------- --
+
+-- User interface text by language.  Tools such as dastlm_admin read this
+-- to label columns and tables for non-programmers.  Data rows live in
+-- sql/ui_LANG.sql (ui_en.sql to start); this file only defines the table.
+create table ui_t (
+	class varchar(32) not null,  -- 'column', 'table'; others as tools need them
+	item   varchar(64) not null,  -- a column name, a table name, ...
+	lang  char(2) not null,      -- ISO 639-1 code
+	label text not null,         -- short, for column headers and tight spaces
+	title text,                  -- longer, for headings and record views
+	tip   text,                  -- hover help
+	primary key (class, item, lang)
+);

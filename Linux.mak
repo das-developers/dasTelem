@@ -9,7 +9,7 @@
 
 BINS=dastlm_l2db_reader dastlm_l2db_reader2 dastlm_l0db_meta dastlm_l0db_reader \
  dastlm_l1db_reader dastlm_l1db_reader2 dastlm_l1db_report dastlm_l0db_cover \
- dastlm_l0db_cover2 dastlm_l1db_monitor dastlm_db_curate tt2k_utc
+ dastlm_l0db_cover2 dastlm_l1db_monitor dastlm_db_curate tt2k_utc dastlm_admin
 
 # What it depends on ####################################################### #
 LIB_SRC=calib.d codec.d config.d dbase.d decode.d decomp.d dtypes.d encode.d \
