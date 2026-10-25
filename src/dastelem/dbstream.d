@@ -31,13 +31,13 @@ import std.socket:    Socket, SocketSet;
 import std.conv:      to;
 import std.exception: enforce;
 import std.format:    format;
-import std.string:    representation, split;
+import std.string:    representation, split, toUpper;
 import std.typecons:  Rebindable;
 
 import das2.log:       loglevel, debugf, infof, warnf, DASLOG_DEBUG;
 import das2.time:      DasTime;
 import das2.units:     Units, UNIT_US2000;
-import das2.producer:  Frame, Property, PktBuf, ProdException, StreamExc,
+import das2.producer:  Property, PktBuf, ProdException, StreamExc,
                        StreamFmt, TagType, USE_HEAP, writeStreamHeader;
 
 import dastelem.dbase: Answer, Connection, DBContentException, QueryParams,
@@ -113,14 +113,21 @@ private static immutable string[] aCoOrder = ["x","y","ρ","r","θ","φ","z","a"
  + the stream is both faithful and bandwidth-cheap.  Host is little-endian and
  + das clients byte-swap as needed, so everything goes out LE. */
 
-enum PgKind { F4, F8, I2, I4, I8, TXT, UNKNOWN }
+enum PgKind { F4, F8, I2, I4, I8, BOOL, TXT, UNKNOWN }
 
 struct ColEnc {
 	PgKind kind = PgKind.UNKNOWN;
-	string sEnc;     // das encoding token: LEreal | LEint | utf8
-	int    nBytes;   // itemBytes; -1 means variable length (text)
+	string sEnc;     // das encoding token: LEreal | LEint | byte | utf8
+	int    nBytes;   // itemBytes; -1 means variable length ({N}-prefixed utf8)
 	string sFill;    // fill string for the <packet> header
+	string sSelCast; // SQL cast appended to the column in the SELECT list, or ""
 }
+
+// Wire form of a boolean: one signed byte, 1/0, with -1 as fill.  das3 v3.0
+// has no boolean encoding of its own, semantic="bool" on a byte is the form.
+// The fill is stated numerically because a binary reader sees bytes, not the
+// T/F/* glyphs a utf8 bool would use.
+private enum byte BOOL_FILL = -1;
 
 // information_schema.columns surface for one column.  udt_name carries the
 // concrete storage type (float4/int8/...) and, for an array column, the element
@@ -130,7 +137,7 @@ struct ColInfo { string dataType; string udtName; int charMaxLen = -1; }
 // Resolve the per-element encoding from a column's udt_name.  Array columns map
 // to their *element* encoding (the array-ness is tracked on the VarEmitter);
 // itemBytes is therefore the element width either way.
-ColEnc colEnc(ColInfo ci){
+ColEnc colEnc(ColInfo ci, string sCol = ""){
 	string udt = (ci.dataType == "ARRAY" && ci.udtName.length && ci.udtName[0] == '_')
 		? ci.udtName[1 .. $] : ci.udtName;
 	ColEnc e;
@@ -140,15 +147,61 @@ ColEnc colEnc(ColInfo ci){
 	case "int2":   e = ColEnc(PgKind.I2, "LEint",  2, to!string(short.min)); break;
 	case "int4":   e = ColEnc(PgKind.I4, "LEint",  4, to!string(int.min));   break;
 	case "int8":   e = ColEnc(PgKind.I8, "LEint",  8, to!string(long.min));  break;
-	case "text":
+	case "bool":   e = ColEnc(PgKind.BOOL, "byte", 1, to!string(BOOL_FILL)); break;
+	case "numeric":
+		// Arbitrary-precision decimal; das has no such type, so it is read as
+		// float8 via a cast in the SELECT (dpq2 can't hand us binary numeric
+		// as a double).  Precision beyond ~16 digits is lost, which is the
+		// same loss any plotting client would take anyway.
+		e = ColEnc(PgKind.F8, "LEreal", 8, "NaN",
+		           (ci.dataType == "ARRAY") ? "::float8[]" : "::float8");
+		break;
 	case "varchar":
-	case "bpchar": e = ColEnc(PgKind.TXT, "utf8", -1, ""); break;
+	case "bpchar":
+		// Bounded varchar(N) ships FIXED width on purpose: it is chosen for short
+		// token-like fields, the trailing space pad costs little on the wire,
+		// and clients strip it before display.  N is characters, used here as
+		// bytes; a longer multi-byte UTF-8 value is truncated at a character
+		// boundary in _writeStr.  Free text belongs in an unbounded column.
+		if(ci.charMaxLen > 0){
+			e = ColEnc(PgKind.TXT, "utf8", ci.charMaxLen, "");
+			break;
+		}
+		goto case "text";
+	case "text":
+		// Unbounded text goes out as itemBytes="*" with NO valTerm, which in das3
+		// v3.0 means every value carries a {N} byte-count prefix.  No terminator
+		// has to be found that is absent from the data, so free text with spaces,
+		// ';', quotes or newlines is fine.  A var-width string may only have the
+		// empty fill; a NULL becomes "{0}".  PG text can't hold 0x00, the one byte
+		// the {N} form forbids.
+		e = ColEnc(PgKind.TXT, "utf8", -1, "");
+		break;
 	default:
 		throw new DBContentException(format!(
-			"Backing-table column type '%s' (udt %s) is not supported by the L2 reader"
-		)(ci.dataType, ci.udtName));
+			"Backing-table column '%s' type '%s' (udt %s) is not supported by the L2 reader"
+		)(sCol, ci.dataType, ci.udtName));
 	}
 	return e;
+}
+
+unittest{
+	// Bounded varchar keeps the fixed-width path; unbounded text and varchar go
+	// out {N}-prefixed with the empty fill the das3 header rules require.
+	ColEnc e = colEnc(ColInfo("character varying", "varchar", 6));
+	assert(e.kind == PgKind.TXT && e.nBytes == 6 && e.sEnc == "utf8");
+	e = colEnc(ColInfo("character varying", "varchar", -1));
+	assert(e.kind == PgKind.TXT && e.nBytes < 0 && e.sFill == "");
+	e = colEnc(ColInfo("text", "text", -1));
+	assert(e.kind == PgKind.TXT && e.nBytes < 0 && e.sEnc == "utf8" && e.sFill == "");
+	e = colEnc(ColInfo("ARRAY", "_float4", -1));
+	assert(e.kind == PgKind.F4 && e.nBytes == 4 && e.sSelCast == "");
+	e = colEnc(ColInfo("boolean", "bool", -1));
+	assert(e.kind == PgKind.BOOL && e.nBytes == 1 && e.sEnc == "byte" && e.sFill == "-1");
+	e = colEnc(ColInfo("numeric", "numeric", -1));
+	assert(e.kind == PgKind.F8 && e.nBytes == 8 && e.sSelCast == "::float8");
+	e = colEnc(ColInfo("ARRAY", "_numeric", -1));
+	assert(e.kind == PgKind.F8 && e.sSelCast == "::float8[]");
 }
 
 // Tokenize a per-packet shape into its das index slots: slot 0 is the in-packet
@@ -200,6 +253,10 @@ struct VarEmitter {
 	int[]    pShape;      // per-packet shape, slot 0 = in-packet flag (see level2.sql)
 	string   sSystem;     // pre-formatted: system="cartesian"   (vector only)
 	string   sDirs;       // pre-formatted: sysorder="0;1;2"     (vector only)
+	string   sOps;        // pre-formatted <ops .../> element, "" for none
+	Property[] pDas2Frm;  // frame, origin, surface, fixed: das2 only, das3 says these on <ops>
+	bool     bFrmInStrm;  // das2: the frame props went in the stream header instead
+	bool     bAnglesOnly; // spherical/centric w/o the radius: das3 units="" (das2 keeps sUnits)
 	string   sIndex = "*";// das3 per-variable index= string, built from pShape
 	string   sDataSrc = "col"; // col -> <packet>; seq -> <sequence>; vals -> <values>
 	string[] pVardata;    // seq: [minval, interval]; vals: [v0..vN-1] (col: see pSrcCols)
@@ -223,10 +280,16 @@ struct VarEmitter {
 
 	void writeHeader(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
 		string sShape = format!" index=\"%s\""(sIndex);
-		if(bVector)
+		// Strings are byte runs in das3, not a scalar semantic, and a <bytes>
+		// variable can only be fed from packets
+		bool bBytes = (sSemantic == "string");
+		if(bBytes){
+			pkt.writef!"    <bytes use=\"%s\"%s>\n"(sUse, sShape);
+		}
+		else if(bVector)
 			pkt.writef!(
-				"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\"%s %s %s units=\"%s\">\n"
-			)(nComps, sUse, sSemantic, sShape, sSystem, sDirs, sUnits);
+				"    <composite intern=\"%d\" use=\"%s\" semantic=\"%s\"%s units=\"%s\">\n"
+			)(nComps, sUse, sSemantic, sShape, bAnglesOnly ? "" : sUnits);
 		else
 			pkt.writef!"    <scalar use=\"%s\" semantic=\"%s\"%s units=\"%s\">\n"(
 				sUse, sSemantic, sShape, sUnits
@@ -237,6 +300,8 @@ struct VarEmitter {
 			pkt.write(pProps.map!(p => p.toXmlStr!SF()).join("\n        ").representation);
 			pkt.write("\n      </properties>\n".representation);
 		}
+
+		if(sOps.length) pkt.writef!"      %s\n"(sOps);
 
 		// The source element depends on where the values live.  'col' rides in the
 		// packet (<packet>); 'seq'/'vals' are dataset constants carried once in the
@@ -253,12 +318,15 @@ struct VarEmitter {
 			pkt.write("</values>\n".representation);
 			break;
 		default: // "col"
-			pkt.writef!"      <packet numItems=\"%s\" itemBytes=\"%d\" encoding=\"%s\" fill=\"%s\"/>\n"(
-				sNumItems, enc.nBytes, enc.sEnc, enc.sFill
+			// nBytes < 0 is {N}-prefixed utf8 (see colEnc), and deliberately has no
+			// valTerm: an absent valTerm on itemBytes="*" is what selects the
+			// length-prefix form in das3 v3.0.
+			pkt.writef!"      <packet numItems=\"%s\" itemBytes=\"%s\" encoding=\"%s\" fill=\"%s\"/>\n"(
+				sNumItems, enc.nBytes < 0 ? "*" : to!string(enc.nBytes), enc.sEnc, enc.sFill
 			);
 		}
 
-		pkt.write((bVector ? "    </vector>\n" : "    </scalar>\n").representation);
+		pkt.write((bBytes ? "    </bytes>\n" : bVector ? "    </composite>\n" : "    </scalar>\n").representation);
 	}
 
 	// Write this variable's value(s) for one row, in component order.  SQL NULL
@@ -354,20 +422,34 @@ struct VarEmitter {
 		case PgKind.I2: pkt.write(v.as!short);  break;
 		case PgKind.I4: pkt.write(v.as!int);    break;
 		case PgKind.I8: pkt.write(v.as!long);   break;
-		case PgKind.TXT: _writeStr(pkt, v.as!string); break;  // fixed-width utf8
+		case PgKind.BOOL: _writeBool(pkt, v.as!bool ? 1 : 0); break;
+		case PgKind.TXT: _writeStr(pkt, v.as!string); break;
 		case PgKind.UNKNOWN:
 			throw new ProdException(StreamExc.Server,
 				"column type is not supported by the L2 reader");
 		}
 	}
 
-	// Write a string as a fixed enc.nBytes-wide utf8 field, space-padded or
-	// truncated -- the das fixed-width text/time field convention.
+	private void _writeBool(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, byte b){
+		ubyte[1] buf = [cast(ubyte)b];
+		pkt.write(buf[]);
+	}
+
+	// Write a string either {N}-prefixed (enc.nBytes < 0) or as a fixed
+	// enc.nBytes-wide utf8 field, space-padded or truncated -- the das
+	// fixed-width text/time field convention.  N counts bytes, not characters.
 	private void _writeStr(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt, string s){
+		if(enc.nBytes < 0){
+			pkt.writef!"{%d}"(s.length);
+			pkt.write(s.representation);
+			return;
+		}
 		char[] buf;
 		buf.length = enc.nBytes;
 		buf[] = ' ';
 		size_t n = s.length < cast(size_t)enc.nBytes ? s.length : cast(size_t)enc.nBytes;
+		// Don't split a multi-byte UTF-8 character, back up to its lead byte
+		if(n < s.length) while((n > 0) && ((s[n] & 0xC0) == 0x80)) --n;
 		buf[0 .. n] = s[0 .. n];
 		pkt.write(buf.representation);
 	}
@@ -379,7 +461,8 @@ struct VarEmitter {
 		case PgKind.I2: pkt.write(short.min);  break;
 		case PgKind.I4: pkt.write(int.min);    break;
 		case PgKind.I8: pkt.write(long.min);   break;
-		case PgKind.TXT: _writeStr(pkt, "");   break;  // all spaces
+		case PgKind.BOOL: _writeBool(pkt, BOOL_FILL); break;
+		case PgKind.TXT: _writeStr(pkt, "");   break;  // all spaces, or {0}
 		case PgKind.UNKNOWN:
 			throw new ProdException(StreamExc.Server,
 				"column type is not supported by the L2 reader");
@@ -400,11 +483,14 @@ struct VarEmitter {
 		// compLabel is the das3 vector-component label set; das2 splits into named
 		// planes instead, so drop it here and label each plane by its component.
 		Property[] pVarProps = pProps.filter!(p => p.name != "compLabel").array;
+		if(bFrmInStrm) pVarProps = pVarProps.filter!(p => p.name != "frameInfo").array;
 		if(bVector){
 			foreach(c; 0 .. nComps){
 				string sCname = (c < pCnames.length) ? pCnames[c] : format!"%d"(c);
-				Property[] pPlane = _mergeProps(_mergeProps(pDimProps, pVarProps),
-				                                [Property("label", sCname)]);
+				// das2 has no <ops>, so the frame can only ride along as properties
+				Property[] pOver = [Property("label", sCname)];
+				if(!bFrmInStrm) pOver ~= pDas2Frm;
+				Property[] pPlane = _mergeProps(_mergeProps(pDimProps, pVarProps), pOver);
 				pkt.writef!"  <y name=\"%s_%s\" type=\"%s\" units=\"%s\" >\n"(
 					sBase, sCname, sType, sUnits);
 				pkt.write(_legacyPropsV22(pPlane, "y", "    ").representation);
@@ -447,6 +533,7 @@ struct VarEmitter {
 		case PgKind.I2: pkt.write(cast(double)v.as!short); break;
 		case PgKind.I4: pkt.write(cast(double)v.as!int);   break;
 		case PgKind.I8: pkt.write(cast(double)v.as!long);  break;
+		case PgKind.BOOL: pkt.write(v.as!bool ? 1.0 : 0.0); break;  // das2 has no bool
 		case PgKind.TXT:
 		case PgKind.UNKNOWN:
 			throw new ProdException(StreamExc.Server,
@@ -474,7 +561,6 @@ struct DimEmitter {
 	bool     bAnnotation;// secondary coord on its axis: emit annotation=, not axis=
 	bool     bEmit = true;// -P output selection; a datetime coord may be loaded for
 	                     // time-ordering yet not emitted (das3 can drop coords)
-	string   sFrame;     // frame name if any var carries one ("" otherwise)
 	Property[] pProps;   // dimension-level properties
 	VarEmitter[] pVars;  // in emit order == packet byte order
 
@@ -486,19 +572,18 @@ struct DimEmitter {
 	}
 
 	void writeHeader(StreamFmt SF)(ref PktBuf!(USE_HEAP, SF) pkt){
-		string sFrmAttr = sFrame.length ? format!"frame=\"%s\" "(sFrame) : "";
 		if(bCoord){
 			// One coordinate per plot axis carries axis=; further coordinates on
 			// the same axis are annotations (extra tick labels), per the das3
 			// schema (das-basic-stream-v3.0.xsd: annotation, type PlotDirection).
 			string sAxAttr = bAnnotation ? "annotation" : "axis";
-			pkt.writef!"  <coord %s=\"%s\" name=\"%s\" physDim=\"%s\" %s>\n"(
-				sAxAttr, sAxis, sParam, sPhysDim, sFrmAttr
+			pkt.writef!"  <coord %s=\"%s\" name=\"%s\" physDim=\"%s\">\n"(
+				sAxAttr, sAxis, sParam, sPhysDim
 			);
 		}
 		else
-			pkt.writef!"  <data name=\"%s\" physDim=\"%s\" %s>\n"(
-				sParam, sPhysDim, sFrmAttr
+			pkt.writef!"  <data name=\"%s\" physDim=\"%s\">\n"(
+				sParam, sPhysDim
 			);
 
 		if(pProps.length == 1)
@@ -553,6 +638,18 @@ struct DsEmitter {
 						var.pProps.filter!(p => p.name != "compLabel").array
 					);
 		return [];
+	}
+
+	// The one framed vector whose components are every das2 <y> plane, else
+	// null.  das2 properties cascade, so its frame can go in the stream header.
+	VarEmitter* das2SoleFrame(){
+		VarEmitter*[] aY;
+		foreach(ref dim; pCoords)
+			if(!dim.hasDatetime && dim.bEmit) foreach(ref var; dim.pVars) aY ~= &var;
+		foreach(ref dim; pData)
+			if(dim.bEmit) foreach(ref var; dim.pVars) aY ~= &var;
+		if((aY.length == 1) && aY[0].bVector && aY[0].pDas2Frm.length) return aY[0];
+		return null;
 	}
 
 	ubyte[] buildHeader(StreamFmt SF)(){
@@ -764,7 +861,6 @@ struct DbStreamer(StreamFmt SF) {
 private:
 	Connection   _conn;
 	Property[]   _strmProps;
-	Frame[]      _frames;
 	DsEmitter[]  _emitters;
 	TableReader[] _readers;
 	ubyte[]      _outBuf;
@@ -1142,7 +1238,7 @@ private:
 		string sSel =
 "select dataset, coord, pdim, param, axis, seq, use, datasrc, semantic,"~
 " vardata, units, comps, shape, cnames::text[] as cnames, frame, compsys, dirs,"~
-" refbody, bodyfixed, summary from tset_ds_var_t"~
+" spkfrm, refbody, bodyfixed, summary, origin, surface from tset_ds_var_t"~
 " left join tset_ds_dim_t using (collection,dataset,param)"~
 " left join cal_frame_t using (frame) where collection = $1";
 		if(pDs.length)    sSel ~= format!" and dataset in ('%s')"(pDs.join("','"));
@@ -1155,7 +1251,6 @@ private:
 		sSel ~= " order by dataset, coord desc, seq, use";
 		p.query(sSel, sColl);
 
-		bool[string] mFrameSeen;
 		// Track the current dim per dataset so consecutive var rows accrete.
 		foreach(row; _conn.execParams(p).rangify()){
 			string sDs = _s(row["dataset"]);
@@ -1185,6 +1280,8 @@ private:
 			var.sSemantic = _s(row["semantic"]);
 			var.sUnits    = row["units"].isNull ? "" : _s(row["units"]);
 			var.pProps    = mVarProps.get(sDs~"\x1f"~sParam~"\x1f"~var.sUse, []);
+			// All datetimes are affine (points), not just the time coordinate
+			if(var.sSemantic == "datetime") var.sOps = `<ops kind="point"/>`;
 
 			// Vector vs scalar.  A vector carries its components internally; it is
 			// NOT an extra dataset index.  Component source columns are read in
@@ -1214,6 +1311,10 @@ private:
 			// seq/vals are header constants: vardata is the value payload (not column
 			// names) and nothing rides in the packet.  Done -- skip column/vector wiring.
 			if(var.sDataSrc != "col"){
+				if(var.sSemantic == "string")
+					throw new DBContentException(format!(
+						"%s/%s/%s: das3 strings must come from a column, not header values"
+					)(sDs, sParam, var.sUse));
 				var.nComps   = nComps;
 				var.pVardata = row["vardata"].isNull ? [] : row["vardata"].as!(string[]);
 				pDim.pVars ~= var;
@@ -1225,20 +1326,68 @@ private:
 				var.bVector = true;
 				var.nComps  = nComps;
 				string sCompSys = row["compsys"].isNull ? "cartesian" : _s(row["compsys"]);
+				// Ellipsoidal systems are measured on a body, so only positions may use them
+				if(((sCompSys == "detic") || (sCompSys == "graphic")) && row["origin"].isNull)
+					throw new ProdException(StreamExc.Server, format!(
+						"%s/%s/%s: component system '%s' is only valid for a position, but "~
+						"frame entry '%s' has no origin"
+					)(sDs, sParam, var.sUse, sCompSys, row["frame"].isNull ? "" : _s(row["frame"])));
 				int[] pDirs = row["dirs"].isNull ? [] : row["dirs"].as!(int[]);
 				if(pDirs.length == 0) foreach(k; 0 .. nComps) pDirs ~= cast(int)k;
 				var.sSystem = format!"system=\"%s\""(sCompSys);
 				var.sDirs   = format!"sysorder=\"%s\""(pDirs.map!(d => to!string(d)).join(";"));
-				// Carry a frame up to the dimension element (das3 puts frame= on
-				// <coord>/<data>, not on the <vector>).
+				// das3 units= always describe the radius, angles are implicitly degrees.
+				// An angles-only direction has an implied unit radius, so degree units
+				// must not be read as the radius units.
+				var.bAnglesOnly = ["spherical","centric"].canFind(sCompSys) && !pDirs.canFind(0)
+					&& ["deg","degree","degrees","°"].canFind(var.sUnits);
+				// Frames bind per variable on <ops kind="vector">.  das3 has no frame
+				// registry, so what no kernel would say rides along in frameInfo.
+				string sFrmAttr;
 				if(!row["frame"].isNull && _s(row["frame"]).length){
-					string sFrame = _s(row["frame"]);
-					pDim.sFrame = sFrame;
-					if(!(sFrame in mFrameSeen)){
-						mFrameSeen[sFrame] = true;
-						_frames ~= _makeFrame(sFrame, row);
+					string sFrame = _s(row["spkfrm"]);
+					sFrmAttr = format!` frame="%s"`(sFrame);
+					var.pDas2Frm = [Property("frame", sFrame)];
+					string[] aInfo;
+					if(!row["summary"].isNull){
+						// Summaries are written as phrases, but a sentence follows here
+						string sSum = _s(row["summary"]);
+						if(sSum.length && (sSum[$-1] != '.')) sSum ~= ".";
+						aInfo ~= sSum;
 					}
+					// Unknown rotation is left unsaid rather than guessed
+					if(!row["refbody"].isNull && !row["bodyfixed"].isNull)
+						aInfo ~= row["bodyfixed"].as!bool ? format!(
+							"%s is fixed in orientation to body %s."
+						)(sFrame, _s(row["refbody"])) : format!(
+							"%s is centered on body %s but does not rotate with it."
+						)(sFrame, _s(row["refbody"]));
+					if(aInfo.length)
+						var.pProps ~= Property("frameInfo", aInfo.join("  "));
 				}
+				// A frame entry with an origin makes this a position (das3 <ops
+				// kind="position">).  Rotation with the origin is only known when the
+				// origin is the frame's own body, otherwise leave it unsaid.
+				if(!row["origin"].isNull){
+					string sOrigin = _s(row["origin"]);
+					string sPosAttr;
+					var.pDas2Frm ~= Property("origin", sOrigin);
+					if(!row["surface"].isNull){
+						sPosAttr = format!` surface="%s"`(_s(row["surface"]));
+						var.pDas2Frm ~= Property("surface", _s(row["surface"]));
+					}
+					if(!row["refbody"].isNull && !row["bodyfixed"].isNull
+						&& (_s(row["refbody"]) == sOrigin)
+					){
+						sPosAttr ~= format!` fixed="%s"`(row["bodyfixed"].as!bool);
+						var.pDas2Frm ~= Property("fixed", row["bodyfixed"].as!bool);
+					}
+					var.sOps = format!`<ops kind="position" body="%s"%s%s %s %s/>`(
+						sOrigin, sFrmAttr, sPosAttr, var.sSystem, var.sDirs
+					);
+				}
+				else
+					var.sOps = format!`<ops kind="vector"%s %s %s/>`(sFrmAttr, var.sSystem, var.sDirs);
 				// compLabel from cnames, packed in dirs order.
 				if(!row["cnames"].isNull){
 					string[] pCnames = row["cnames"].as!(string[]);
@@ -1349,15 +1498,6 @@ private:
 		return &(*pBucket)[$ - 1];
 	}
 
-	Frame _makeFrame(string sFrame, Row row){
-		string sBody = row["refbody"].isNull ? "" : _s(row["refbody"]);
-		bool   bFixed = !row["bodyfixed"].isNull && row["bodyfixed"].as!bool;
-		Property[] pProps;
-		if(!row["summary"].isNull && _s(row["summary"]).length)
-			pProps ~= Property("summary", _s(row["summary"]));
-		return Frame(sFrame, sBody, bFixed, pProps);
-	}
-
 	/* --- encoding / query column resolution ------------------------------ */
 
 	void _resolveEncodings(ref DsEmitter ds, ColInfo[string] mColType){
@@ -1431,7 +1571,15 @@ private:
 				if(dim.bCoord && var.sSemantic == "datetime")
 					_resolveTimeCol(ds, var, *pci);
 				else{
-					var.enc = colEnc(*pci);
+					var.enc = colEnc(*pci, ds.sTable~"."~var.pSrcCols[0]);
+					// das2C reads {N}-prefixed utf8 only into <bytes>; a <scalar>
+					// with itemBytes="*" and no valTerm is a bad header.  Catch it
+					// here so the dataset is skipped instead of the stream failing.
+					if(var.enc.nBytes < 0 && var.sSemantic != "string")
+						throw new DBContentException(format!(
+							"%s/%s/%s: unbounded text column '%s' needs semantic "~
+							"'string' (das3 <bytes>), not '%s'"
+						)(ds.sName, dim.sParam, var.sUse, var.pSrcCols[0], var.sSemantic));
 					// Multi-column high-rank: every component column must share one
 					// element type, else we'd write one component's values under
 					// another's byte width.  udtName is the concrete element type
@@ -1602,7 +1750,7 @@ private:
 					ds.sTimePdim  = dim.sPhysDim;
 				}
 
-		// Build the unique SELECT column list (time column first), then resolve
+		// Build the unique select column list (time column first), then resolve
 		// each var's component columns to row indices.
 		string[] pCols = [ds.sTimeCol];
 		int[string] mIdx;
@@ -1613,7 +1761,10 @@ private:
 				foreach(sCol; var.pSrcCols){
 					if(!(sCol in mIdx)){
 						mIdx[sCol] = cast(int)pCols.length;
-						pCols ~= sCol;
+						// Row values are read by position, so a cast needs no alias.
+						// The cast is a per-column fact (see colEnc numeric), so two
+						// vars sharing a column agree on it.
+						pCols ~= sCol ~ var.enc.sSelCast;
 					}
 					pIdx ~= mIdx[sCol];
 				}
@@ -1637,10 +1788,20 @@ private:
 		// collection).  Multi-dataset das2 streams have nowhere to put them -> drop.
 		Property[] pStrm = (_emitters.length == 1)
 			? _strmProps ~ _emitters[0].pProps : _strmProps;
-		writeStreamHeader!SF(buf, pStrm, _frames);
+		if(_emitters.length == 1){
+			VarEmitter* pVar = _emitters[0].das2SoleFrame();
+			if(pVar !is null){
+				foreach(p; pVar.pDas2Frm ~ pVar.pProps.filter!(p => p.name == "frameInfo").array){
+					p.name = "y" ~ p.name[0..1].toUpper ~ p.name[1..$];
+					pStrm ~= p;
+				}
+				pVar.bFrmInStrm = true;
+			}
+		}
+		writeStreamHeader!SF(buf, pStrm);
 	}
 	else
-		writeStreamHeader!SF(buf, _strmProps, _frames);
+		writeStreamHeader!SF(buf, _strmProps);
 		foreach(ref ds; _emitters)
 			buf.put(ds.buildHeader!SF());
 		return buf[];

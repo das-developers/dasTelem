@@ -166,7 +166,7 @@ create table pkt_type_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(l0id, pname)
 );

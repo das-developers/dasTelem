@@ -231,7 +231,13 @@ insert into ui_t (class, item, lang, label, title, tip) values
 
 -- Calibration ----------------------------------------------------------- --
 
-('column', 'frame', 'en', 'Frame', 'Coordinate frame', 'Vector reference frame, usually a SPICE frame name.'),
+('column', 'frame', 'en', 'Frame', 'Coordinate frame',
+ 'Our key for a frame entry, lower case.  The entry names the SPICE frame and, for positions, the origin.'),
+('column', 'spkfrm', 'en', 'SPICE frame', 'SPICE frame name', 'The frame name output in das3 streams.'),
+('column', 'origin', 'en', 'Origin', 'Origin body',
+ 'Set for positions, the body the values are measured from.  Null for free vectors.'),
+('column', 'surface', 'en', 'Surface', 'Reference surface',
+ 'Ellipsoid for the detic and graphic systems, ex: WGS84 or BODY399_RADII.'),
 ('column', 'compsys', 'en', 'Comp. system', 'Component system',
  'Vector component system: cartesian, spherical ...  Null for scalars.'),
 ('column', 'dirs', 'en', 'Directions', 'Component directions', 'Which component of the system each value represents.'),
@@ -243,7 +249,6 @@ insert into ui_t (class, item, lang, label, title, tip) values
 ('column', 'extdate', 'en', 'Source date', 'External source date', 'When the calibration was copied from its source.'),
 ('column', 'bodyfixed', 'en', 'Body fixed', 'Body fixed', 'True when the frame rotates with its reference body.'),
 ('column', 'refbody', 'en', 'Ref. body', 'Reference body', null),
-('column', 'refsurf', 'en', 'Ref. surface', 'Reference surface', null),
 ('column', 'needref', 'en', 'Needs ref.', 'Needs a reference', null),
 
 -- Level 2 table sets ---------------------------------------------------- --

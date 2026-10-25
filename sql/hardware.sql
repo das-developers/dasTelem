@@ -43,7 +43,7 @@ create table inst_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(instrument, pname)
 );
@@ -87,7 +87,7 @@ create table inst_model_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(instrument, model, pname)
 );
@@ -129,7 +129,7 @@ create table asm_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(assembly, pname)
 );

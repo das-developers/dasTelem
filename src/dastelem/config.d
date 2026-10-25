@@ -823,8 +823,7 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	//return jvConf;
 
 	// STAGE 3: Attach calibration data if this is quicklook.  Some calibrations
-	//   reference a coordinate frame.  Generate top-level coordinate frames as
-	//   encountered.
+	//   reference a coordinate frame, which is attached to that variable's cal.
 	// 
 	//   Try for a model specific calibration if present, if not get a default
 	//   version with model == null
@@ -834,8 +833,6 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 
 	if(g_mDbToDasType.length == 0)
 		_initValType();
-
-	JsonValue jvFrames = parseJson(`{}`);
 
 	/* BUG TO FIX: ************************************************************
 
@@ -850,7 +847,8 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 	sQuery = format!(
 		"select model, dataset, param, use, physdim, caltype, frame, compsys, dirs,"~
 		"caldata::text[][] as caldata, array_length(dirs, 1) as ncomp, "~
-		"units, semantic, extsrc, extdate, refbody, bodyfixed, summary as fsummary "~
+		"units, semantic, extsrc, extdate, spkfrm, refbody, bodyfixed, "~
+		"summary as fsummary, origin, surface "~
 		"from cal_var_t left join cal_frame_t using(frame) where instrument = '%s'"
 	)(sINST);
 	if(sModel.length > 0)
@@ -940,8 +938,19 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 		// If this is a vector, we're going to need a component list
 		if(!mCal["compsys"].isNull){
 			infof("Vector cal");
+			string sSystem = mCal["compsys"].as!string;
+
+			// Ellipsoidal systems are measured on a body, so only positions may use them
+			enforce(
+				((sSystem != "detic") && (sSystem != "graphic")) || !mCal["origin"].isNull,
+				format!(
+					"%s/%s/%s: component system '%s' is only valid for a position, but "~
+					"frame entry '%s' has no origin"
+				)(sDs, sParam, sUse, sSystem, mCal["frame"].isNull ? "" : mCal["frame"].as!string)
+			);
+
 			(*pVarCal)["varType"] = "vector";
-			(*pVarCal)["system"] = mCal["compsys"].as!string;
+			(*pVarCal)["system"] = sSystem;
 
 			JsonValue jvVarComps = parseJson(`[]`);
 			int[] pDirs = mCal["dirs"].as!(int[]);
@@ -1072,41 +1081,27 @@ JsonValue codecConfig(ref Connection pConn, string sInst, string sModel,
 			}
 		}
 
-		// Add frame info if defined.  All vars in a dimension must be in
-		// the same frame
+		// Frames bind per variable in das3 (on <ops kind="vector">), not per
+		// dimension or stream, so two vars in one param may have different frames.
+		// The frame definition rides in the variable's OPerationS set (<ops>) but
+		// a summary sentence is produced here as well.
 		if(!(mCal["frame"].isNull)){
-			string sFrame = mCal["frame"].as!string;
-
-			// If previous var cal in this parameter added a frame, make sure it
-			// was the same one.
-			if("frame" in *pParam){
-				bool bSame = ((*pParam)["frame"].str == sFrame);
-				enforce( bSame, format!(
-					"Reference frame changes between two variables in the same "~
-					"parameter.  In %s both %s and %s are given."
-					)(sParam, (*pParam)["frame"].str, sFrame)
-				);
-			}
-
-			(*pParam)["frame"] = mCal["frame"].as!string;
-
-			// Lazy add of vector frame definition
-			if(!(sFrame in jvFrames)){
-				jvFrames[sFrame] = JsonValue(["name":sFrame]);
-
-				// Go to loop over a dict if more items are added 
-				if(!mCal["bodyfixed"].isNull)
-					jvFrames[sFrame]["bodyFixed"] = mCal["bodyfixed"].as!bool;
-				if(!mCal["fsummary"].isNull)
-					jvFrames[sFrame]["summary"] = mCal["fsummary"].as!string;
-				if(!mCal["refbody"].isNull)
-					jvFrames[sFrame]["refBody"] = mCal["refbody"].as!string;
-			}
+			JsonValue jvFrame = JsonValue(["name":mCal["spkfrm"].as!string]);
+			if(!mCal["bodyfixed"].isNull)
+				jvFrame["bodyFixed"] = mCal["bodyfixed"].as!bool;
+			if(!mCal["fsummary"].isNull)
+				jvFrame["summary"] = mCal["fsummary"].as!string;
+			if(!mCal["refbody"].isNull)
+				jvFrame["refBody"] = mCal["refbody"].as!string;
+			// A frame entry with an origin makes its vectors positions (das3
+			// <ops kind="position">)
+			if(!mCal["origin"].isNull)
+				jvFrame["origin"] = mCal["origin"].as!string;
+			if(!mCal["surface"].isNull)
+				jvFrame["surface"] = mCal["surface"].as!string;
+			(*pVarCal)["frame"] = jvFrame;
 		}
 	}
-
-	if(jvFrames.object.length > 0)
-		jvConf["frames"] = jvFrames;
 
 	return jvConf;
 }

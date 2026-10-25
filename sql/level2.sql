@@ -55,7 +55,7 @@ create table tset_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(collection, pname)
 );
@@ -97,7 +97,7 @@ create table tset_inst_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 	
 	unique(collection, instance, pname)
 );
@@ -175,7 +175,7 @@ create table tset_ds_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(collection,dataset,pname)
 );
@@ -251,7 +251,7 @@ create table tset_ds_dim_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(collection, dataset, param, pname)
 );
@@ -284,8 +284,8 @@ create table tset_ds_var_t (
 	vardata text[],  -- can be use same as seqdata in ds_var_chan_t
 
 	units varchar(32) not null default '',
-	-- PER-PACKET footprint of this var (NOT the whole-dataset extent).  Maps to
-	-- the das3 wire index= string:
+	-- per-packet footprint of this var (not the whole-dataset extent).  Maps to
+	-- the das3 attribute index= :
 	--
 	--   wire   slot 0    inner slot k
 	--    *      1         -1  (ragged; -1 == das2C DASIDX_RAGGED, array.h)
@@ -343,7 +343,7 @@ create table tset_ds_var_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(collection,dataset,param,use,pname)
 );

@@ -8,7 +8,7 @@ module dastelem.codec;
 
 import core.stdc.stdlib: exit;  /* for debugging can remove */
 
-import std.algorithm: canFind, filter, map, sum;
+import std.algorithm: canFind, count, filter, map, sum;
 import std.array:     array, Appender;
 import std.conv:      to;
 import std.format:    format;
@@ -20,7 +20,7 @@ import std.string:    indexOf, join, representation, split, startsWith, toUpper;
 import std.typecons:  tuple, Tuple;
 
 import das2.log:      debugf, warnf, errorf;
-import das2.producer: Frame, PktBuf, Property, StreamFmt, TagType, USE_HEAP,
+import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHeader, ProdException, StreamExc;
 import das2.time:     DasTime;
 
@@ -314,13 +314,18 @@ public:
 		_dtEnd = dtEnd;
 
 		_copyPropsInRange(jvConf, _dtBeg, _dtEnd);
-		_setHeader(jvConf, pExtra, bAllHdrs);  // Set any stream properties
+		_setProps(jvConf, pExtra);  // Set any stream properties
 
 		// Loop over all the datasets creating decoders
 		_dsCodecs.reserve = jvConf["datasets"].object.length;
 
+		// The codecs reshape their configs, das2 may need to start one over
+		JsonValue jvFirst;
+		bool bOneDs = (jvConf["datasets"].object.length == 1);
+
 		foreach(string sDs; jvConf["datasets"].object.byKey()){
 			string sDsPath = format!"%s/%s"(_inst, sDs);
+			if(bOneDs) jvFirst = parseJson(toJson(jvConf["datasets"][sDs]));
 			_dsCodecs ~= [ 
 				DsCodec!(L0PKT, SF)(jvConf["datasets"][sDs], sDsPath, bCalib, _streamProps) 
 			];
@@ -333,6 +338,28 @@ public:
 					++_uL0IdLen;
 				}
 		}
+
+		// das2 properties cascade, so a frame shared by every <y> plane can be
+		// listed once in the stream header.  Which planes come out is only known
+		// after the codec has reshaped its dataset, so rebuild it with the new
+		// stream properties. 
+		static if(SF == StreamFmt.v22){
+			if(bOneDs){
+				Property[] pFrm = _dsCodecs[0].das2SoleFrame();
+				if(pFrm.length){
+					_streamProps ~= pFrm;
+					_dsCodecs[0] = DsCodec!(L0PKT, SF)(
+						jvFirst, _dsCodecs[0]._name, bCalib, _streamProps
+					);
+				}
+			}
+		}
+
+		writeStreamHeader!SF(_outBuf, _streamProps);
+
+		// They have no data, but do have a header
+		if(bAllHdrs)
+			foreach(ref codec; _dsCodecs) codec.writePackets(_outBuf);
 	}
 
 	@property ubyte[] front(){ return _outBuf[]; }
@@ -468,8 +495,8 @@ private:
 		}
 	}
 
-	// Loop through the properties and output a stream header
-	void _setHeader(ref JsonValue jvConf, Property[] pExtra, bool bAllHdrs)
+	// Loop through the properties to make the stream header properties
+	void _setProps(ref JsonValue jvConf, Property[] pExtra)
 	{
 		if("properties" in jvConf){
 
@@ -499,29 +526,6 @@ private:
 		// Go through and handle property substitutions if any are present.
 		// We just substitute from ourselves in this version
 		_valSubstitute(_streamProps);
-
-		// We need to allow from frames as well...
-		Frame[] pFrame;
-		if("frames" in jvConf){
-			foreach(ref jv; jvConf["frames"].object.byValue()){
-				pFrame ~= [Frame(
-					jv["name"].str, 
-					("refBody" in jv)   ? jv["refBody"].str : "",
-					("bodyFixed" in jv) ? jv["bodyFixed"].boolean : false,
-					("summary" in jv) ? [Property("summary","s", jv["summary"].str)] : []
-				)];
-			}
-		}
-
-		writeStreamHeader!SF(_outBuf, _streamProps, pFrame);
-
-		if(bAllHdrs){
-			foreach(ref codec; _dsCodecs){
-
-				// They have no data, but do have a header
-				codec.writePackets(_outBuf);  
-			}
-		}
 	}
 }
 
@@ -551,6 +555,12 @@ private:
 	string  _name; // remember my path for debug purposes
 	ubyte[] _pHeader;
 	bool    _headerSet;
+
+	// das2: frame props (as JSON) of each <y> plane, "" for none, and whether
+	// any other plane type was observed.  See das2SoleFrame.
+	string[] _aPlaneFrm;
+	bool     _bNoHoist;  // if false elevate some properties to the stream header
+	                     // only applies for das2 streams.
 	ushort  _pktId;
 	bool    _calib;  // If true output quicklook data
 
@@ -639,6 +649,21 @@ private:
 	 + complete dataset.
 	 +/
 	public string header(){return cast(string)_pHeader;}
+
+	/++ das2 only: the frame properties shared by every plane but <x>, else empty. +/
+	public Property[] das2SoleFrame(){
+		if(_bNoHoist || (_aPlaneFrm.length == 0) || (_aPlaneFrm[0] == "")
+			|| _aPlaneFrm.canFind!(s => s != _aPlaneFrm[0])
+		)
+			return [];
+
+		Property[] pRet;
+		foreach(ref jv; parseJson(_aPlaneFrm[0]).array){
+			Property p = Property(jv);
+			pRet ~= _addAxis(p, "y");
+		}
+		return pRet;
+	}
 
 	/* Expand vector dims.  Since das2 doesn't understand vectors we have
 	   to take any dims that contain a vector variables and expand that into
@@ -1205,20 +1230,17 @@ static if(SF == StreamFmt.v30){
 	){
 		string sPhysDim = jvParam["physDim"].str;
 
-		string sFrmPart = ("frame" in jvParam) ? 
-			format!"frame=\"%s\" "(jvParam["frame"].str) : "";
-
 		string sParam = pPath[$-1];
 		
 		// Write the header for this parameter
 		if(bCoord){
 			string sAxis = jvParam["axis"].str;
-			packet.writef!"  <coord axis=\"%s\" name=\"%s\" physDim=\"%s\" %s>\n"(
-				sAxis, sParam, sPhysDim, sFrmPart
+			packet.writef!"  <coord axis=\"%s\" name=\"%s\" physDim=\"%s\">\n"(
+				sAxis, sParam, sPhysDim
 			);	
 		}
 		else
-			packet.writef!"  <data name=\"%s\" physDim=\"%s\" %s>\n"(sParam, sPhysDim, sFrmPart);
+			packet.writef!"  <data name=\"%s\" physDim=\"%s\">\n"(sParam, sPhysDim);
 
 		// TODO: handle the case where center is calibrated but the center 
 		//       varible dosen't exist.  Since we can't garuntee that
@@ -1240,7 +1262,7 @@ static if(SF == StreamFmt.v30){
 			}
 
 			// Use less space if only one property
-			if(jvParam["properties"].array.length == 1){
+			if(pProps.length == 1){
 				packet.writef!"    <properties>%s</properties>\n"(pProps[0].toXmlStr!(StreamFmt.v30));
 			}
 			else{
@@ -1274,6 +1296,10 @@ static if(SF == StreamFmt.v30){
 			string sValTerm;
 			string sSystem = "cartesian";
 			string sDirs;
+			string sFrameAttr;  // uncalibrated vectors are frameless, see below
+			string sOrigin;     // non-empty for positions
+			string sFixedAttr;
+			string sSurfAttr;
 			if(bCalib){
 				jvCal = jvParam["cals"][sUse];
 				sUnits = jvCal["units"].str;
@@ -1296,9 +1322,37 @@ static if(SF == StreamFmt.v30){
 						.map!(jv => to!string(jv["dir"].integer))
 						.array
 						.join(";");
+
+					// das3 units always describe the radius, angles are implicitly
+					// degrees.  An angles-only directions have an implied unit radius,
+					// so ditch the degrees
+					if(["spherical","centric"].canFind(sSystem) 
+						&& !sDirs.split(";").canFind("0") && _isDegrees(sUnits)
+					)
+						sUnits = "";
+
+					if("frame" in jvCal){
+						JsonValue jvFrm = jvCal["frame"];
+						sFrameAttr = format!" frame=\"%s\""(jvFrm["name"].str);
+						pCalProps ~= _makeFrameInfo(jvFrm);
+
+						// A frame entry with an origin makes this a position
+						if("origin" in jvFrm) sOrigin = jvFrm["origin"].str;
+						if("surface" in jvFrm)
+							sSurfAttr = format!" surface=\"%s\""(jvFrm["surface"].str);
+
+						// Rotation with the origin is only known when the origin is the
+						// frame's own body, otherwise leave it unsaid.
+						if(sOrigin.length && ("refBody" in jvFrm) && ("bodyFixed" in jvFrm)
+							&& (jvFrm["refBody"].str == sOrigin)
+						)
+							sFixedAttr = format!" fixed=\"%s\""(jvFrm["bodyFixed"].boolean);
+					}
 				}
 			}
 			else{
+				// Raw counts from a multi-axis sensor can be a vector,
+				// but the frame is unknown for uncalibrated output
 				if(!bScalar){
 					nComp = jvVar["components"].array.length.to!int;
 					foreach(i;0..nComp){
@@ -1330,20 +1384,28 @@ static if(SF == StreamFmt.v30){
 				}
 			}
 
-			if(bScalar){
+			// Strings are byte runs in das3, not a simple scalar, current
+			// das-stream spec doesn't allow for string data in <values> elements.
+			// Could be considered a bug in das2C ! -cwp
+			bool bBytes = (sSemantic == "string");
+			if(bBytes){
+				if(("values" in jvVar) || ("sequence" in jvVar))
+					throw new ProdException(StreamExc.Server, format!(
+						"Variable %s/%s: das3 strings must come from packet data, not "~
+						"header values"
+					)(pPath.join("/"), sUse));
+				packet.writef!"    <bytes use=\"%s\" %s>\n"(sUse, _shape(jvVar["shape"]));
+			}
+			else if(bScalar){
 				packet.writef!"    <scalar use=\"%s\" semantic=\"%s\" %s%s units=\"%s\">\n"(
 					sUse, sSemantic, sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
 			else{
-				sSystem=format!"system=\"%s\""(sSystem);
-				sDirs=format!"sysorder=\"%s\""(sDirs);
-
 				packet.writef!(
-					"    <vector components=\"%d\" use=\"%s\" semantic=\"%s\" %s%s %s %s units=\"%s\">\n"
+					"    <composite intern=\"%d\" use=\"%s\" semantic=\"%s\" %s%s units=\"%s\">\n"
 				)(
-					nComp, sUse, sSemantic, sStorage, _shape(jvVar["shape"]), 
-					sSystem, sDirs, sUnits
+					nComp, sUse, sSemantic, sStorage, _shape(jvVar["shape"]), sUnits
 				);
 			}
 
@@ -1366,6 +1428,19 @@ static if(SF == StreamFmt.v30){
 					);
 				packet.write("\n      </properties>\n".rep);
 			}
+
+			// Mathematical formalisms, these go after properties and before data.
+			// All datetimes are affine (points), not just plain linear values.
+			if(!bScalar && sOrigin.length)
+				packet.writef!(
+					"      <ops kind=\"position\" body=\"%s\"%s%s system=\"%s\" sysorder=\"%s\"/>\n"
+				)(sOrigin, sFrameAttr, sSurfAttr ~ sFixedAttr, sSystem, sDirs);
+			else if(!bScalar)
+				packet.writef!"      <ops kind=\"vector\"%s system=\"%s\" sysorder=\"%s\"/>\n"(
+					sFrameAttr, sSystem, sDirs
+				);
+			else if(sSemantic == "datetime")
+				packet.write("      <ops kind=\"point\"/>\n".rep);
 
 			// Data can be header values, a sequence, or packet data
 
@@ -1455,8 +1530,16 @@ static if(SF == StreamFmt.v30){
 				string sValTermAttr = "";
 				if(encoding[1] < 0){
 					sItemBytes = "*";
-					if(sValTerm.length > 0) 
+					if(sValTerm.length > 0){
+						// Only allow the das3-stream schema terminator set
+						if((sValTerm.length != 1) || (sValTerm[0] < ' ') || (sValTerm[0] > '~')
+							|| `()<>[]{}\&"`.canFind(sValTerm[0])
+						)
+							throw new ProdException(StreamExc.Server, format!(
+								"%s/%s: '%s' is not a legal das3 valTerm"
+							)(pPath.join("/"), sUse, sValTerm));
 						sValTermAttr = format!" valTerm=\"%s\""(sValTerm);
+					}
 				}
 
 				packet.writef!("      <packet numItems=\"%d\" itemBytes=\"%s\" encoding=\"%s\"%s %s/>\n")(
@@ -1464,8 +1547,9 @@ static if(SF == StreamFmt.v30){
 				);
 			}
 
-			if(bScalar) packet.write("    </scalar>\n".rep);
-			else packet.write("    </vector>\n".rep);
+			if(bBytes) packet.write("    </bytes>\n".rep);
+			else if(bScalar) packet.write("    </scalar>\n".rep);
+			else packet.write("    </composite>\n".rep);
 		}
 
 		if(bCoord)
@@ -1548,6 +1632,7 @@ else{
 				
 				string sUnits = jvCent["units"].str;
 
+				if(sAxis == "y") _bNoHoist = true;  // no frame for coordinates in das2
 				packet.writef!"  <%s name=\"%s\" units=\"%s\" type=\"%s\">\n"(
 					sAxis, jvAx["physDim"].str, legacyUnits(sUnits), 
 					legacyEncode(encCent)
@@ -1664,6 +1749,25 @@ else{
 						calEncode(jvCent, jvCal, [_name, "data", sParam, "center"])
 					);
 
+				// Don't allow a hand-written property named 'frame' to override the
+				// frame entry for the variable.
+				string sFrmKey;
+				if(bHaveCal && (jvCal["varType"].str != "scalar") && ("frame" in jvCal)){
+					JsonValue[] aFrm = _das2FrameProps(jvCal["frame"]);
+					sFrmKey = JsonValue(aFrm).toString();
+					string[] aNames = aFrm.map!(jv => jv["name"].str).array;
+					JsonValue[] aProps = jvParam["properties"].array
+						.filter!(jv => !aNames.canFind(jv["name"].str)).array;
+					foreach(ref jv; aFrm){
+						Property p = Property(jv);
+						string sVal = p.value;
+						_addAxis(p, "y");
+						if(!pSubst.canFind!(s => (s.name == p.name) && (s.value == sVal)))
+							aProps ~= jv;
+					}
+					jvParam["properties"] = JsonValue(aProps);
+				}
+
 				string sType = legacyEncode(encCent);
 
 				string sUnits = bHaveCal ? jvCal["units"].str : jvCent["units"].str;
@@ -1687,6 +1791,7 @@ else{
 				int nDims = pShape.map!(a => a != 0 ? 1 : 0).sum;
 
 				if(nDims > 1){
+					_bNoHoist = true;
 					packet.writef!"  <yscan name=\"%s\" type=\"%s\" zUnits=\"%s\" %s>\n"(
 						sParam, sType, sUnits, sYScanCoords
 					);
@@ -1735,7 +1840,9 @@ else{
 							sAxis = "z";
 						}
 					}
-					
+					if(sAxis == "y") _aPlaneFrm ~= sFrmKey;
+					else _bNoHoist = true;
+
 					// Single "item" per packet, but if vector split into components
 					if("components" in jvCent){
 						foreach(jvComp; jvCent["components"].array){
@@ -1801,6 +1908,53 @@ T propVal(T)(ref JsonValue jvArray, string sName, T missing = T.init)
 	}
 
 	return missing;
+}
+
+/* das streams have no frame registry, so whatever no kernel would say about a
+   frame rides along as prose in a frameInfo property */
+Property[] _makeFrameInfo(ref JsonValue jvFrm)
+{
+	string[] aSentences;
+	if("summary" in jvFrm){
+		// Summaries are written as phrases, but a sentence follows here
+		string sSum = jvFrm["summary"].str;
+		if(sSum.length && (sSum[$-1] != '.')) sSum ~= ".";
+		aSentences ~= sSum;
+	}
+
+	// Unknown rotation is left unsaid rather than guessed
+	if(("refBody" in jvFrm) && ("bodyFixed" in jvFrm)){
+		aSentences ~= jvFrm["bodyFixed"].boolean ? format!"%s is fixed in orientation to body %s."(
+			jvFrm["name"].str, jvFrm["refBody"].str
+		) : format!"%s is centered on body %s but does not rotate with it."(
+			jvFrm["name"].str, jvFrm["refBody"].str
+		);
+	}
+	if(aSentences.length == 0) return [];
+	return [ Property("frameInfo", aSentences.join("  ")) ];
+}
+
+/* das2 has no <ops>, so a calibrated vector's frame entry can only ride along
+   as properties, the caller adds the axis prefix */
+JsonValue[] _das2FrameProps(ref JsonValue jvFrm)
+{
+	JsonValue[] aProps = [JsonValue(["name":"frame", "value":jvFrm["name"].str])];
+	foreach(p; _makeFrameInfo(jvFrm))
+		aProps ~= JsonValue(["name":p.name, "value":p.value]);
+
+	// Positions are just hints too, das2 can't put one in an <x> plane so they
+	// land in <y> planes like any other vector.
+	if("origin" in jvFrm){
+		string sOrigin = jvFrm["origin"].str;
+		aProps ~= JsonValue(["name":"origin", "value":sOrigin]);
+		if("surface" in jvFrm)
+			aProps ~= JsonValue(["name":"surface", "value":jvFrm["surface"].str]);
+		if(("refBody" in jvFrm) && ("bodyFixed" in jvFrm) && (jvFrm["refBody"].str == sOrigin))
+			aProps ~= JsonValue(["name":"fixed", "type":"bool",
+				"value":(jvFrm["bodyFixed"].boolean ? "true" : "false")
+			]);
+	}
+	return aProps;
 }
 
 ref Property _info2Summary(ref Property p){
@@ -1870,6 +2024,10 @@ void _propUnitsToLbl(ref JsonValue jvParam, string sName, string sUnits)
 			format!`[{"name":"label","value":"%s"}]`(sUnits)
 		);
 	}
+}
+
+bool _isDegrees(string sUnits){
+	return ["deg","degree","degrees","°"].canFind(sUnits);
 }
 
 string _shape(ref JsonValue jvShape){

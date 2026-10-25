@@ -455,7 +455,7 @@ configurations';
 
 -- Update the schema version each time it changes so folks have an idea what is loaded
 insert into version_t (item,applies,version,revdate)
-	values ('dasTelem',null,'0.7.0','2026-06-08');
+	values ('dasTelem',null,'0.7.1','2026-10-23');
 
 
 create table mis_prop_t (
@@ -470,7 +470,7 @@ create table mis_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(pname)
 );

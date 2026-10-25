@@ -146,7 +146,7 @@ Plugin[] loadPlugins(JsonValue jvConf)
 		pPlugins[$-1].pDynObj = dlopen(pPlugins[$-1].sPath.toStringz(), RTLD_LAZY|RTLD_LOCAL);
 		if(!(pPlugins[$-1].pDynObj)){
 			errorf(format!"Dropping packet type %s, could not load %s because %s"(
-				sPktId, pPlugins[$-1].sPath, dlerror()
+				sPktId, pPlugins[$-1].sPath, dlerror().fromStringz
 			));
 			continue;
 		}
@@ -154,8 +154,8 @@ Plugin[] loadPlugins(JsonValue jvConf)
 		char* zError = dlerror();
 		if(zError){
 			errorf(format!(
-				"Dropping packet type %s, could not load function 'configure' from %s"
-			)(sPktId, pPlugins[$-1].sPath));
+				"Dropping packet type %s, could not load function 'configure' from %s because %s"
+			)(sPktId, pPlugins[$-1].sPath, zError.fromStringz));
 			continue;
 		}
 		pPlugins[$-1].dcmpFunc = cast(DecompFunc) dlsym(pPlugins[$-1].pDynObj, "decompress");
@@ -163,7 +163,7 @@ Plugin[] loadPlugins(JsonValue jvConf)
 		if(zError){
 			errorf(format!(
 				"Dropping packet type %s, could not load function 'decompress' from %s because %s"
-			)(sPktId, pPlugins[$-1].sPath, zError));
+			)(sPktId, pPlugins[$-1].sPath, zError.fromStringz));
 			continue;
 		}
 

@@ -1512,14 +1512,14 @@ string listCal(ref Ctx ctx)
 
 	o ~= format!`<h2 id="frames">%s</h2>`(ui("cal.frames", "Coordinate frames")) ~ "\n";
 	o ~= tableOf(ctx.q(`
-		select f.frame, f.refbody, f.bodyfixed, f.summary,
+		select f.frame, f.spkfrm, f.refbody, f.bodyfixed, f.origin, f.surface, f.summary,
 		       (select count(*) from cal_var_t k where k.frame = f.frame) as ql_uses,
 		       (select count(*) from tset_ds_var_t v where v.frame = f.frame) as l2_uses
 		  from cal_frame_t f order by f.frame`), linkCal(""));
 
 	o ~= format!`<h2 id="compsys">%s</h2>`(ui("cal.compsys", "Component systems")) ~ "\n";
 	o ~= tableOf(ctx.q(`
-		select c.compsys, c.dirs, c.needref, c.refsurf, c.summary,
+		select c.compsys, c.dirs, c.needref, c.summary,
 		       (select count(*) from cal_var_t k where k.compsys = c.compsys) as ql_uses
 		  from cal_compsys_t c order by c.compsys`), linkCal(""));
 	return o.data;

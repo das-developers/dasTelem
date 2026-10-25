@@ -21,26 +21,49 @@
 -- ------------------------------------------------------------------------ --
 
 create table cal_frame_t (
-	frame     varchar(32) not null primary key,
-	refbody   varchar(32) not null,
+	-- Our key, lower case so it reads differently from the SPICE names below
+	frame     varchar(32) not null primary key check (frame = lower(frame)),
+	spkfrm    varchar(32) not null,  -- SPICE frame name, output as das3 frame=
+	refbody   varchar(32) not null,  -- informational, see the table comment
 	bodyfixed bool default true,  -- If true rotates with body, if not just centered on it
-	summary text not null
+	origin    varchar(32),  -- see column comment
+	surface   varchar(32),  -- see column comment
+	summary text not null,
+
+	check ((surface is null) or (origin is not null))
 );
 
 comment on table cal_frame_t is 
 'Vectors can calibrate into a coordinate frame.
-this table servers to correlate frame IDs to 
-descriptions.  The full SPICE definition of a 
-frame is not included here, just a way to reference
-it.';
+this table correlates frame IDs to descriptions.
+The full SPICE definition of a frame is not included
+here, just a way to reference it.  Since an entry also
+says how a frame is used (free vectors, or positions
+from an origin), one SPICE frame may have more then
+one entry, ex: gse and gse_pos.  The refbody is
+informational only, for downstream displays and clients
+without SPICE.';
+
+comment on column cal_frame_t.origin is
+'Intended for a SPICE body name.  When set, every
+variable using this entry is a position measured
+from that body.  When null they are free vectors.
+Note that refbody is the notional origin, but spice
+calls allow for any origin to be set (see spkez) so
+a specific choice is needed here for positions.';
+
+comment on column cal_frame_t.surface is
+'The reference ellipsoid for the detic and graphic
+component systems, which are only allowed for
+positions.  For ellipsoids taken from SPICE text
+PCKs, which are never named, use the kernel pool
+variable, ex: BODY399_RADII.';
 
 create table cal_compsys_t (
 	compsys varchar(32) not null primary key,
 	dirs varchar(4)[3]  not null,
 	needref boolean default false,    -- True for coordinate systems that reference a body surface
-	refsurf varchar(32), -- Can be false, thus apps know they need a reference body surface
-	                                  -- This allows for 'virtual' coordinate systems that aren't complete
-	summary text        not null      -- but at least signal the need for an external processing step
+	summary text        not null
 );
 
 comment on table cal_compsys_t is 
@@ -54,9 +77,9 @@ insert into cal_compsys_t (compsys,dirs,needref,summary) values
 	('cartesian',   '{"x","y","z"}', false, 'Standard 3-axis system, the basis for other systems'),
 	('cylindrical', '{"ρ","φ","z"}', false, 'ρ radial dir. in x,y plane, φ = angle from X axis in x,y plane, z unchanged'),
 	('spherical',   '{"r","θ","φ"}', false, 'r is radial out,  θ = colatitude ("north pole" is at 0°), φ angle from X axis in x,y'),
-	('centric',     '{"r","φ","θ"}', false, 'Same as spherical, but θ = latitude (equater is at 0°)'),
-	('detic',       '{"φ","θ","a"}', true,  'Elliptical system θ = latitude (equater is at 0°) and  a = +alt outside reference ellipsoid'),
-	('graphic',     '{"φ","θ","a"}', true,  'Tied to a reference ellipsoid, φ = +long to WEST, θ = lat, a = +alt outside)')
+	('centric',     '{"r","λ","φ"}', false, 'Same as spherical, but λ = longitude and φ = latitude (equator is at 0°)'),
+	('detic',       '{"λ","φ","h"}', true,  'Ellipsoidal, λ = east longitude, φ = latitude (equator is at 0°), h = height above the reference ellipsoid'),
+	('graphic',     '{"φ","λ","h"}', true,  'Ellipsoidal, φ = latitude, λ = WEST longitude, h = height above the reference ellipsoid.  Latitude leads to keep a west longitude right handed')
 ;
 
 -- ------------------------------------------------------------------------- --
@@ -76,7 +99,7 @@ create table cal_frame_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique (frame, pname)
 );
@@ -110,7 +133,7 @@ create table cal_dim_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(instrument, model, dataset, param, pname)
 );
@@ -268,7 +291,7 @@ create table cal_var_prop_t (
 		or
 		(psep is not null and ptype in ('ba','dta','ia','ra','sa'))
 	),
-	check ( psep is null or psep ~ '^[ -{}~]$' or psep in (E'\n', E'\t', E'\r') ),
+	check ( psep is null or psep ~ '^[!#$%''*/;=?@^_`~]$' ),
 
 	unique(instrument, model, dataset, param, use, pname)
 );
