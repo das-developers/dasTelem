@@ -15,8 +15,8 @@ import std.string:    join, toLower, toUpper, replace, split;
 import dpq2: Connection, QueryParams, Answer, Row, Value, Array,
              rangify, as, asArray;
 
-import das2.log:  debugf, infof, warnf, errorf;
-import das2.producer: stdAxisSymbol;
+import das3.log:  debugf, infof, warnf, errorf;
+import das3.producer: stdAxisSymbol;
 
 private alias JsonValue = JSONValue;  // Just a style thing
 private alias parseJson = parseJSON; 

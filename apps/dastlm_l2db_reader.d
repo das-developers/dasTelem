@@ -2,10 +2,10 @@
 /+ dub.sdl:
 
 	name "dastlm_l2db_reader"
-	dependency "das2" version="*" path="../../das2D"
+	dependency "das3d" version="*" path="../../das3d"
 	dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    subConfiguration "dpq2" "static"
    dflags `-defaultlib=libphobos2.so`
    
@@ -33,10 +33,10 @@ import std.range:     tee;
 import std.string:    format, join, split, strip, toUpper, rightJustify, leftJustify, indexOf, wrap;
 import std.stdio:     write, writeln, writefln;
 
-import das2.log:      loglevel, debugf, infof, errorf;
-import das2.producer: getRdrOpts, StreamExc, StreamFmt, writeStreamHeader,
+import das3.log:      loglevel, debugf, infof, errorf;
+import das3.producer: getRdrOpts, StreamExc, StreamFmt, writeStreamHeader,
                       flushBinWriter, writeException, termSize;
-import das2.time:     DasTime;
+import das3.time:     DasTime;
 
 import dastelem.dbase;
 import dastelem.dbstream;

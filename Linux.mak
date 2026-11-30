@@ -35,9 +35,14 @@ PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) $(SET_DB_HOST) $(SET_DB_PORT) -v ON_ERROR
 
 # Get das2C ################################################################ #
 
-ifeq ($(DAS2_LIB),)
-DAS2_LIB=$(INST_NAT_LIB)/libdas3.a
+# das3d's dub recipe reads both from the environment
+ifeq ($(DAS_LIB),)
+DAS_LIB=$(INST_NAT_LIB)/libdas3.a
 endif
+ifeq ($(DAS_INC),)
+DAS_INC=$(PREFIX)/include
+endif
+export DAS_LIB DAS_INC
 
 # File Patterns ############################################################ #
 
@@ -54,22 +59,22 @@ $(INST_NAT_BIN)/%:$(BD)/%
 $(INST_NAT_BIN)/%:apps/%
 	install -D -m 775 $< $@
 
-#env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard $<
+#dub build --single --skip-registry=standard $<
 $(BD)/%:apps/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
+	dub build --single $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
 
-#env DAS2_LIB=$(DAS2_LIB) dub build --single --skip-registry=standard -c das2 $<
+#dub build --single --skip-registry=standard -c das2 $<
 $(BD)/%2:apps/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single -c das2 $<
+	dub build --single -c das2 $<
 	mv $(subst .d,2,$<) $@
 
 # Single-file test programs live in test/ (e.g. the real-time feeder).  apps/
 # has no match for these, so make falls through to this rule for $(BD)/<name>.
 $(BD)/%:test/%.d $(LIB_SRC_FILES)
-	env DAS2_LIB=$(DAS2_LIB) dub build --single $<
+	dub build --single $<
 	-mv $(subst .d,,$< ) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
@@ -96,7 +101,7 @@ init_db: $(SQL_FILES)
 
 # Test basic operations, but don't change anything in the database
 test:
-	env DAS2_LIB=$(DAS2_LIB) dub test
+	dub test
 
 # Privileged (DB superuser): one-time create of the 'unittest' schema, its
 # tables, tset_* metadata, NOTIFY triggers, and the tlm_reader data-plane

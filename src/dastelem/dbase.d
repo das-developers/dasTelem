@@ -17,9 +17,9 @@ import std.stdio:     stderr;
 import std.string:    join, representation, indexOf, split, toLower, toUpper;
 import std.typecons:  Tuple, tuple;
 
-import das2.log:      debugf, infof, errorf;
-import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
+import das3.log:      debugf, infof, errorf;
+import das3.time:     DasTime;
+import das3.units:    UNIT_TT2000;
 
 import dastelem.packet;
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 	name "dastlm_l0db_reader"
-	dependency "das2" version="*" path="../../das2D"
+	dependency "das3d" version="*" path="../../das3d"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    subConfiguration "dpq2" "static"
    dflags `-defaultlib=libphobos2.so`
 +/
@@ -21,10 +21,10 @@ import std.range:     tee;
 import std.stdio:     stdout, writeln;
 import std.string:    join, split, startsWith, strip, toLower, toUpper;
 
-import das2.log:      loglevel, infof, errorf;
-import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
-import das2.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
+import das3.log:      loglevel, infof, errorf;
+import das3.time:     DasTime;
+import das3.units:    UNIT_TT2000;
+import das3.producer:  getCmdOpts, Property, propType, PropType, StreamFmt;
 
 import dastelem.packet;
 import dastelem.dbase;

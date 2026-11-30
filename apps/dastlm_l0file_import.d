@@ -1,9 +1,9 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-	dependency "das2" version="*" path="../../das2D"
+	dependency "das3d" version="*" path="../../das3d"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    subConfiguration "dpq2" "static"
 +/
 

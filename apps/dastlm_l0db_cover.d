@@ -1,9 +1,9 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
-	dependency "das2" version="*" path="../../das2D"
+	dependency "das3d" version="*" path="../../das3d"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    subConfiguration "dpq2" "static"
 
    configuration "das3" {
@@ -26,11 +26,11 @@ import std.process:   environment;
 import std.stdio:     stdout, stderr;
 import std.string:    join, toLower, toUpper, representation;
 
-import das2.log:      loglevel, debugf, infof, errorf;
-import das2.producer: getRdrOpts, PktBuf, Property, StreamFmt, StreamExc, 
+import das3.log:      loglevel, debugf, infof, errorf;
+import das3.producer: getRdrOpts, PktBuf, Property, StreamFmt, StreamExc, 
                       TagType, writeStreamHeader, writeException, USE_HEAP;
-import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000, UNIT_US2000, UNIT_DIMENSIONLESS;
+import das3.time:     DasTime;
+import das3.units:    UNIT_TT2000, UNIT_US2000, UNIT_DIMENSIONLESS;
 
 import dastelem.dbase: as, rangify, Answer, Result, Connection, QueryParams, 
                        checkModel, isInstrument, getL0Table;

@@ -12,7 +12,7 @@ import std.json:      JSONValue;
 import std.range:     ElementType, isInputRange;
 import std.string:    toLower;
 
-import das2.log:      errorf, warnf;
+import das3.log:      errorf, warnf;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.dtypes: jval;

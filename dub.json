@@ -10,11 +10,11 @@
 	"sourcePaths":["src"],
 	"importPaths":["src"],
 	"dependencies":{
-		"das2": {"version":"*", "path":"../das2D"},
+		"das3d": {"version":"*", "path":"../das3d"},
 		"dpq2": {"version":"*", "path":"../dpq2"}
 	},
 	"subConfigurations":{
-		"das2":"spice",
+		"das3d":"dft",
 		"dpq2":"static"
 	}
 }

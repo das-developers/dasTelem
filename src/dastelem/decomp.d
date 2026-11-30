@@ -14,10 +14,10 @@ import std.json:   JSONValue;
 import std.range:  ElementType, isInputRange;
 import std.string: toStringz, fromStringz;
 
-import das2c.log:     daslog;
-import das2.log:      errorf, loglevel;
-import das2.producer: Property, propType, PropType;
-import das2.units:    UNIT_DIMENSIONLESS;
+static import das3c;
+import das3.log:    errorf, loglevel;
+import das3.producer: Property, propType, PropType;
+import das3.units:    UNIT_DIMENSIONLESS;
 
 
 import dastelem.packet: L0Pkt, isUsableL0Pkt;
@@ -52,7 +52,7 @@ extern(C) int logWrite(int nLevel, const char* srcfile, int line, const char* ms
 {
 	int nCurLevel = loglevel();
 	if(nLevel > nCurLevel)
-		daslog(nLevel, srcfile, line, msg);	
+		das3c.daslog_funcf(nLevel, srcfile, null, line, "%s", msg);
 	
 	return nCurLevel;
 }

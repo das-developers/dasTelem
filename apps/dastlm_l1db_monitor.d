@@ -15,10 +15,10 @@ import std.process:   environment;
 import std.stdio:     File, stderr, stdout, write, writeln, writef;
 import std.string:    format, indexOf, join, toLower, toUpper;
 
-import das2.log:      loglevel, infof, errorf, debugf;
-import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
-import das2.producer: getCmdOpts;
+import das3.log:      loglevel, infof, errorf, debugf;
+import das3.time:     DasTime;
+import das3.units:    UNIT_TT2000;
+import das3.producer: getCmdOpts;
 
 import dastelem.dbase:   as, rangify, Answer, Connection, QueryParams,
                          PktSrcId, lv0DbReader;

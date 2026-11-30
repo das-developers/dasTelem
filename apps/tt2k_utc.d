@@ -1,8 +1,8 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 	name "tt2k_utc"
-	dependency "das2" version="*" path="../../das2D"
-	subConfiguration "das2" "spice"
+	dependency "das3d" version="*" path="../../das3d"
+	subConfiguration "das3d" "dft"
 +/
 
 import std.algorithm: equal;
@@ -10,8 +10,8 @@ import std.conv:   to;
 import std.format: format;
 import std.stdio:  stderr, writeln;
 
-import das2.time:  DasTime;
-import das2.units: UNIT_TT2000;
+import das3.time:  DasTime;
+import das3.units: UNIT_TT2000;
 
 int main(string[] argv){
 

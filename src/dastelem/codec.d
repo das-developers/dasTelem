@@ -19,12 +19,12 @@ import std.stdio:     stderr;
 import std.string:    indexOf, join, representation, split, startsWith, toUpper;
 import std.typecons:  tuple, Tuple;
 
-import das2.log:      debugf, warnf, errorf;
-import das2.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
+import das3.log:      debugf, warnf, errorf;
+import das3.producer: PktBuf, Property, StreamFmt, TagType, USE_HEAP,
                       writeStreamHeader, ProdException, StreamExc;
-import das2.time:     DasTime;
+import das3.time:     DasTime;
 
-import das2.units:    Units;
+import das3.units:    Units;
 
 import dastelem.packet: isUsableL0Pkt, SegState, NOT_SEGMENTED;
 import dastelem.encode: VarEncoder, fillValue, chanEncode, calEncode, valEncode, 

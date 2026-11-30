@@ -16,12 +16,12 @@ import std.typecons:  Tuple, tuple;
 
 alias rep = representation;
 
-import das2.producer: LE, BE, ProdException, StreamExc, StreamFmt;
+import das3.producer: LE, BE, ProdException, StreamExc, StreamFmt;
 
-import das2.units:   Units, UNIT_TT2000, UNIT_US2000;
-import das2.time:    DasTime;
+import das3.units:   Units, UNIT_TT2000, UNIT_US2000;
+import das3.time:    DasTime;
 
-import das2.log:      debugf;
+import das3.log:      debugf;
 
 import dastelem.dtypes: jval, dval;
 public import dastelem.dtypes: Encoding, EncodingType, encodingType, toString;

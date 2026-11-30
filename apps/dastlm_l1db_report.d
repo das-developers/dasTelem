@@ -1,10 +1,10 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 	name "dastlm_l1db_report"
-	dependency "das2" version="*" path="../../das2D"
+	dependency "das3d" version="*" path="../../das3d"
    dependency "dpq2" version="*" path="../../dpq2"
    dependency "dastelem" version="*" path="../"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    subConfiguration "dpq2" "static"
 +/
 
@@ -18,10 +18,10 @@ import std.process:   environment;
 import std.stdio:     writeln;
 import std.string:    join, split, replace, startsWith, strip, toLower, toUpper;
 
-import das2.log:      loglevel, debugf, infof, warnf, errorf;
-import das2.producer: getCmdOpts;
-import das2.time:     DasTime;
-import das2.units:    UNIT_TT2000;
+import das3.log:      loglevel, debugf, infof, warnf, errorf;
+import das3.producer: getCmdOpts;
+import das3.time:     DasTime;
+import das3.units:    UNIT_TT2000;
 
 import dastelem.dbase: as, rangify, Answer, Connection, isInstrument, 
                        QueryParams, setsByInst;

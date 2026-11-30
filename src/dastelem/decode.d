@@ -10,8 +10,8 @@ import std.format:    format;
 import std.string:    join, replace, strip;
 import std.typecons:  Tuple, tuple;
 
-import das2.log:        warnf;
-import das2.producer:   ProdException, StreamExc;
+import das3.log:        warnf;
+import das3.producer:   ProdException, StreamExc;
 
 import dastelem.dtypes: jval, JsonValue, 
                         dval, EncodingType, encIsNumeric, encodingType;

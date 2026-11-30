@@ -13,10 +13,10 @@ import std.range:     ElementType, isInputRange;
 import std.stdio:     File;
 import std.string:    indexOf, join, endsWith;
 
-import das2.log:      debugf, warnf, infof, errorf, loglevel, DASLOG_DEBUG;
-import das2.producer: ProdException, StreamExc, StreamFmt;
-import das2.time:     DasTime;
-import das2.units:    Units;
+import das3.log:      debugf, warnf, infof, errorf, loglevel, DASLOG_DEBUG;
+import das3.producer: ProdException, StreamExc, StreamFmt;
+import das3.time:     DasTime;
+import das3.units:    Units;
 
 import dastelem.calib:  VarCalib;
 import dastelem.packet: isUsableL0Pkt, NOT_SEGMENTED;

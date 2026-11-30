@@ -16,9 +16,9 @@ import std.string:    split, startsWith, strip, toLower;
 import std.system:    Endian;
 import std.traits:    EnumMembers, hasMember;
 
-import das2.log:      warnf;
-import das2.units:    UNIT_T1970, UNIT_TT2000;
-import das2.time:     DasTime;
+import das3.log:      warnf;
+import das3.units:    UNIT_T1970, UNIT_TT2000;
+import das3.time:     DasTime;
 
 
 alias BE = Endian.bigEndian;

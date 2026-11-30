@@ -2,20 +2,20 @@
 /+ dub.sdl:
    name "dastlm_l0db_meta"
    dependency "dpq2" version="*" path="../../dpq2"
-   dependency "das2" version="*" path="../../das2D"
+   dependency "das3d" version="*" path="../../das3d"
    dependency "dastelem" version="*" path="../"
    subConfiguration "dpq2" "static"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
 +/
 
 import std.format: format;
 import std.stdio:  File, stdout, stderr;
 import std.process: environment;
 
-import das2.log:   loglevel, infof;
-import das2.time:  DasTime;
-import das2.units: UNIT_TT2000;
-import das2.producer: getCmdOpts;
+import das3.log:   loglevel, infof;
+import das3.time:  DasTime;
+import das3.units: UNIT_TT2000;
+import das3.producer: getCmdOpts;
 
 import dastelem.dbase: Connection, QueryParams, addPassword, as, rangify,
                        listAssemblies;

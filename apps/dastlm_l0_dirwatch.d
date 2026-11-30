@@ -3,10 +3,10 @@
    name "tis_l0_dirwatch"
    dependency "l0tracers" version="*" path=".."
    dependency "dinotify" version="0.4.0"
-   dependency "das2d" version="*" path="../../deps/das2D"
+   dependency "das3d" version="*" path="../../das3d"
    dependency "dpq2" version="*" path="../../deps/dpq2"
    subConfiguration "dpq2" "static"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
 +/
 
 import std.stdio:  File, writeln;

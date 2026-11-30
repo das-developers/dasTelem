@@ -4,10 +4,10 @@
    targetName "TestRealtime"
    targetType "executable"
    dependency "dpq2" version="*" path="../../dpq2"
-   dependency "das2" version="*" path="../../das2D"
+   dependency "das3d" version="*" path="../../das3d"
    dependency "dastelem" version="*" path="../"
    subConfiguration "dpq2" "static"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
 +/
 
 /++ TestRealtime -- feed the L2 reader unit-test tables with live rows.

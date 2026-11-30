@@ -15,7 +15,7 @@ import std.string:    join, representation, strip, stripRight;
 import std.sumtype:   SumType, match;
 import std.traits:    isArray;
 
-import das2.producer:  ProdException, StreamExc;
+import das3.producer:  ProdException, StreamExc;
 
 import dastelem.dtypes: EncodingType, Encoding, jval, JsonValue;
 import dastelem.item:   Item, VAR_ITEM_LEN;

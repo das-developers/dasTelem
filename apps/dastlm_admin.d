@@ -2,10 +2,10 @@
 /+ dub.sdl:
    name "dastlm_admin"
    dependency "dpq2" version="*" path="../../dpq2"
-   dependency "das2" version="*" path="../../das2D"
+   dependency "das3d" version="*" path="../../das3d"
    dependency "dastelem" version="*" path="../"
    subConfiguration "dpq2" "static"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    versions "embedded_httpd_threads"
    stringImportPaths "../static" "../js"
 +/
@@ -55,8 +55,8 @@ import arsd.cgi;
 
 import dpq2: Answer, Connection, OidType, QueryParams, Row, ValueFormat, as;
 
-import das2.log:      loglevel, debugf, infof, warnf, errorf;
-import das2.producer: getCmdOpts;
+import das3.log:      loglevel, debugf, infof, warnf, errorf;
+import das3.producer: getCmdOpts;
 
 enum VERSION = "0.2.0";
 enum COOKIE  = "dastlm_sid";

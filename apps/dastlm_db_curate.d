@@ -2,10 +2,10 @@
 /+ dub.sdl:
    name "dastlm_db_curate"
    dependency "dpq2" version="*" path="../../dpq2"
-   dependency "das2" version="*" path="../../das2D"
+   dependency "das3d" version="*" path="../../das3d"
    dependency "dastelem" version="*" path="../"
    subConfiguration "dpq2" "static"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
 +/
 
 // Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
@@ -353,9 +353,9 @@ import std.stdio:             File, stderr, stdin, stdout, writef, writefln,
                               writeln;
 import std.string:            empty, indexOf, split;
 
-import das2.log:              loglevel, infof, warnf, errorf;
-import das2.producer:         getCmdOpts;
-import das2.time:             DasTime;
+import das3.log:              loglevel, infof, warnf, errorf;
+import das3.producer:         getCmdOpts;
+import das3.time:             DasTime;
 
 // Re-exports dpq2's Connection plus dasTelem-side helpers; matches the
 // pattern used by the other dastlm_* scripts.

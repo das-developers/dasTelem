@@ -34,10 +34,10 @@ import std.format:    format;
 import std.string:    representation, split, toUpper;
 import std.typecons:  Rebindable;
 
-import das2.log:       loglevel, debugf, infof, warnf, DASLOG_DEBUG;
-import das2.time:      DasTime;
-import das2.units:     Units, UNIT_US2000;
-import das2.producer:  Property, PktBuf, ProdException, StreamExc,
+import das3.log:       loglevel, debugf, infof, warnf, DASLOG_DEBUG;
+import das3.time:      DasTime;
+import das3.units:     Units, UNIT_US2000;
+import das3.producer:  Property, PktBuf, ProdException, StreamExc,
                        StreamFmt, TagType, USE_HEAP, writeStreamHeader;
 
 import dastelem.dbase: Answer, Connection, DBContentException, QueryParams,

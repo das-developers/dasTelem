@@ -2,10 +2,10 @@
 /+ dub.sdl:
    name "probe_array_null"
    dependency "dpq2" version="*" path="../../dpq2"
-   dependency "das2" version="*" path="../../das2D"
+   dependency "das3d" version="*" path="../../das3d"
    dependency "dastelem" version="*" path="../"
    subConfiguration "dpq2" "static"
-   subConfiguration "das2" "spice"
+   subConfiguration "das3d" "dft"
    dflags `-defaultlib=libphobos2.so`
 +/
 

@@ -37,8 +37,8 @@ import std.conv:      to;
 import std.datetime:  DateTime;
 import std.sumtype:   SumType, match;
 
-import das2.time:     DasTime;
-import das2.units:    Units;
+import das3.time:     DasTime;
+import das3.units:    Units;
 
 import dastelem.dbase: Row, as;
 
