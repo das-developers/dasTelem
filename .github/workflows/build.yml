@@ -41,3 +41,6 @@ jobs:
 
       - name: Unit tests
         run: make test
+
+      - name: Each program starts and prints its help
+        run: make test_help

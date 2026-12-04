@@ -126,9 +126,11 @@ psql -U postgres -d MISSION_DB -h localhost -1 -f sql/ui_en.sql
 
 *This section is incomplete.*
 
-Unit tests, no database needed:
+Unit tests, and a check that every program starts and prints its
+`--help`, no database needed:
 ```bash
 make test
+make test_help
 ```
 
 Look over a mission database in the web view, read only:

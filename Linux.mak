@@ -103,7 +103,7 @@ $(BD)/%:test/%.d $(LIB_SRC_FILES) $(DAS_DEP)
 # ########################################################################## #
 # Explicit Rules
 
-.PHONY: test vars install test clean build set_local test_setup test_remove test_rt FORCE
+.PHONY: test vars install test clean build set_local test_setup test_remove test_rt test_help FORCE
 
 FORCE:
 
@@ -125,6 +125,17 @@ init_db: $(SQL_FILES)
 # Test basic operations, but don't change anything in the database
 test: $(DAS_DEP)
 	dub test $(DUB_FLAGS)
+
+# Spot check that each program starts: --help must exit 0 and print
+# something.  Catches link and load failures (a missing shared library, a
+# bad libphobos2.so) that building alone does not, and needs no database.
+test_help: $(BUILD_BINS)
+	@fail=0; for b in $(BUILD_BINS); do \
+		out=$$($$b --help 2>&1 </dev/null); rc=$$?; \
+		if [ $$rc -ne 0 ] || [ -z "$$out" ]; then \
+			echo "FAIL $$b (exit $$rc)"; fail=1; \
+		else echo "ok   $$b"; fi; \
+	done; exit $$fail
 
 # Privileged (DB superuser): one-time create of the 'unittest' schema, its
 # tables, tset_* metadata, NOTIFY triggers, and the tlm_reader data-plane
