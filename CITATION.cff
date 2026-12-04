@@ -18,10 +18,12 @@ authors:
     affiliation: "University of Iowa"
     orcid: "https://orcid.org/0000-0002-0075-4705"
 repository-code: "https://github.com/das-developers/dasTelem"
-license:
-  - GPL-3.0-only
-  - MIT
-  - MIT-0
+# One identifier only.  A CFF license list means "any one of these" (OR),
+# which is not the split described in the README, and Zenodo has rejected
+# releases whose CITATION.cff carried a list.  The programs are GPL, so that
+# is the license of the work as a whole; sql/ and the support files keep
+# their more permissive licenses per their SPDX headers.
+license: GPL-3.0-only
 keywords:
   - telemetry
   - CCSDS
@@ -34,6 +36,6 @@ keywords:
   - D language
 # Added at first release.  Zenodo's GitHub hookup takes the version from the
 # release tag; the DOI below should be the concept DOI ("cite all versions").
-# version: 0.7.1
-# date-released: YYYY-MM-DD
+version: 0.7.1
+date-released: 2026-12-04
 # doi: 10.5281/zenodo.NNNNNNN
