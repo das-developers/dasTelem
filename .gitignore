@@ -1,5 +1,5 @@
 dub.selections.json
-build.*
+/build.*/
 *.d2s
 *.d3b
 *.d2t

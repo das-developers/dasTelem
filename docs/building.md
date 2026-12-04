@@ -6,8 +6,8 @@ database, and testing.
 
 ## Requirements
 
-- GNU make, gcc, and the dmd D compiler with dub (tested with dmd 2.109.1
-  and dub 1.38.1)
+- GNU make, gcc, and the dmd D compiler with dub.  dasTelem targets dmd
+  2.112, which the continuous integration build uses; 2.109 works too.
 - the development packages for libpq, expat, OpenSSL, zlib and FFTW 3
 - a PostgreSQL 12 or newer server to load the schema into
 

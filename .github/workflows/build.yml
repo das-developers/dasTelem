@@ -1,0 +1,43 @@
+# Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+# SPDX-License-Identifier: MIT-0
+# AUTHOR: Chris Piker <chris-piker@uiowa.edu> via Claude Opus 5.5
+#
+# Build dasTelem on Ubuntu and run the unit tests.  No database is needed.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      # All D dependencies and das2C are submodules, and the makefile runs dub
+      # with --skip-registry=all, so a submodule missing here fails the build
+      # instead of being fetched from code.dlang.org.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev libexpat1-dev libssl-dev \
+            zlib1g-dev libfftw3-dev
+
+      # The dmd release dasTelem targets.  The readers link the
+      # shared D runtime for decompressor plugins, so the release matters.
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: dmd-2.112.1
+
+      - name: Build
+        run: make
+
+      - name: Unit tests
+        run: make test
