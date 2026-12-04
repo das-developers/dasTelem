@@ -1,5 +1,8 @@
 ![dasTelem](static/logo.png)
 
+[![build](https://github.com/das-developers/dasTelem/actions/workflows/build.yml/badge.svg)](https://github.com/das-developers/dasTelem/actions/workflows/build.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24838772.svg)](https://doi.org/10.5281/zenodo.24838772)
+
 > One das reader per data level for a whole mission? Yea, it's possible.
 > Welcome to dasTelem.
 
