@@ -116,9 +116,7 @@ dasTelem is licensed in three parts:
 
 * **Database schema** -- everything under `sql/` and `migrate/` -- is
   licensed under the MIT License (`MIT`), so that other projects may
-  adopt the schema freely.  See `LICENSE-MIT`.  The full license text is
-  also stored in the database itself, as the comment on table
-  `version_t`, so that it travels with every dump of a dasTelem database.
+  adopt the schema freely.  See `LICENSE-MIT`.
 
 * **Tests, web front-end assets and small support scripts** -- `test/`,
   `js/`, `static/` and `apps/psql_backup.sh` -- are licensed under the
