@@ -5,6 +5,10 @@
 #INCS=-I$(INST_INC)
 #DEFS=-version=Dpq2_Static
 
+# Plain make builds the apps.  Said outright because make otherwise takes the
+# first explicit target in the file, wherever a new rule happens to land.
+.DEFAULT_GOAL:=build
+
 # What I'm building ######################################################## #
 
 BINS=dastlm_l2db_reader dastlm_l2db_reader2 dastlm_l0db_meta dastlm_l0db_reader \
@@ -35,23 +39,42 @@ PSQL=psql -U $(DB_ADMIN) -d $(DB_NAME) $(SET_DB_HOST) $(SET_DB_PORT) -v ON_ERROR
 
 # Get das2C ################################################################ #
 
-# das3d's dub recipe reads both from the environment
+# das3d's dub recipe reads both from the environment.  By default libdas3 is
+# built from the deps/das2C submodule; only the static library is needed, so
+# CSPICE and CDF (which das2C would otherwise download) are switched off.
+# Set DAS_LIB and DAS_INC to use an installed das2C instead.
+DAS2C_DIR:=$(CURDIR)/deps/das2C
 ifeq ($(DAS_LIB),)
-DAS_LIB=$(INST_NAT_LIB)/libdas3.a
+DAS_LIB=$(DAS2C_DIR)/build.$(N_ARCH)/libdas3.a
+BUILD_DAS2C=1
 endif
 ifeq ($(DAS_INC),)
-DAS_INC=$(PREFIX)/include
+DAS_INC=$(DAS2C_DIR)
 endif
 export DAS_LIB DAS_INC
+
+# All D dependencies are git submodules under deps/, pinned by path in
+# dub.json and the single-file app headers.  Skipping the registry makes a
+# missing one an error instead of a silent download (or a stale hit from
+# ~/.dub), and lets the build run on hosts without network access.
+DUB_FLAGS=--skip-registry=all
 
 # File Patterns ############################################################ #
 
 BUILD_BINS=$(patsubst %, $(BD)/%, $(BINS))
 INST_BINS=$(patsubst %, $(INST_NAT_BIN)/%, $(BINS))
-PY_SCRIPTS=dastlm_src_update
-INST_SCRIPTS=$(patsubst %, $(INST_NAT_BIN)/%, $(PY_SCRIPTS))
+INST_SCRIPTS=
 
 # Pattern Rules ############################################################ #
+
+ifeq ($(BUILD_DAS2C),1)
+# Always ask das2C's own make; it rewrites libdas3.a only when an object
+# changed, so the apps relink only after a real das2C change.
+$(DAS_LIB): FORCE
+	$(MAKE) -C $(DAS2C_DIR) SPICE=no CDF=no N_ARCH=$(N_ARCH) build.$(N_ARCH)/libdas3.a
+
+DAS_DEP=$(DAS_LIB)
+endif
 
 $(INST_NAT_BIN)/%:$(BD)/%
 	install -D -m 775 $< $@
@@ -59,22 +82,20 @@ $(INST_NAT_BIN)/%:$(BD)/%
 $(INST_NAT_BIN)/%:apps/%
 	install -D -m 775 $< $@
 
-#dub build --single --skip-registry=standard $<
-$(BD)/%:apps/%.d $(LIB_SRC_FILES)
-	dub build --single $<
+$(BD)/%:apps/%.d $(LIB_SRC_FILES) $(DAS_DEP)
+	dub build $(DUB_FLAGS) --single $<
 	-mv $(subst .d,,$< ) $@
 
 # Build using -c das2 (version(das2) in code)
 
-#dub build --single --skip-registry=standard -c das2 $<
-$(BD)/%2:apps/%.d $(LIB_SRC_FILES)
-	dub build --single -c das2 $<
+$(BD)/%2:apps/%.d $(LIB_SRC_FILES) $(DAS_DEP)
+	dub build $(DUB_FLAGS) --single -c das2 $<
 	mv $(subst .d,2,$<) $@
 
 # Single-file test programs live in test/ (e.g. the real-time feeder).  apps/
 # has no match for these, so make falls through to this rule for $(BD)/<name>.
-$(BD)/%:test/%.d $(LIB_SRC_FILES)
-	dub build --single $<
+$(BD)/%:test/%.d $(LIB_SRC_FILES) $(DAS_DEP)
+	dub build $(DUB_FLAGS) --single $<
 	-mv $(subst .d,,$< ) $@
 
 # $(DC) -i $(DEFS) $(INCS) -od=$(BD) -of=$@ $^
@@ -82,7 +103,9 @@ $(BD)/%:test/%.d $(LIB_SRC_FILES)
 # ########################################################################## #
 # Explicit Rules
 
-.PHONY: test vars install test clean build set_local test_setup test_remove test_rt
+.PHONY: test vars install test clean build set_local test_setup test_remove test_rt FORCE
+
+FORCE:
 
 build: $(BD) $(BUILD_BINS)
 
@@ -100,8 +123,8 @@ init_db: $(SQL_FILES)
 	$(PSQL) -1 $(SQL_ARGS_LIST)
 
 # Test basic operations, but don't change anything in the database
-test:
-	dub test
+test: $(DAS_DEP)
+	dub test $(DUB_FLAGS)
 
 # Privileged (DB superuser): one-time create of the 'unittest' schema, its
 # tables, tset_* metadata, NOTIFY triggers, and the tlm_reader data-plane

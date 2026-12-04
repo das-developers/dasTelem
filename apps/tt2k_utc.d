@@ -1,7 +1,7 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 	name "tt2k_utc"
-	dependency "das3d" version="*" path="../../das3d"
+	dependency "das3d" version="*" path="../deps/das3d"
 	subConfiguration "das3d" "dft"
 +/
 

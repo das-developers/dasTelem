@@ -10,8 +10,14 @@
 	"sourcePaths":["src"],
 	"importPaths":["src"],
 	"dependencies":{
-		"das3d": {"version":"*", "path":"../das3d"},
-		"dpq2": {"version":"*", "path":"../dpq2"}
+		"das3d": {"version":"*", "path":"deps/das3d"},
+		"dpq2": {"version":"*", "path":"deps/dpq2"},
+		"derelict-pq": {"version":"*", "path":"deps/derelict-pq"},
+		"derelict-util": {"version":"*", "path":"deps/derelict-util"},
+		"money": {"version":"*", "path":"deps/d-money"},
+		"vibe-serialization": {"version":"*", "path":"deps/vibe-serialization"},
+		"vibe-container": {"version":"*", "path":"deps/vibe-container"},
+		"stdx-allocator": {"version":"*", "path":"deps/stdx-allocator"}
 	},
 	"subConfigurations":{
 		"das3d":"dft",

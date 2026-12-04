@@ -1,7 +1,7 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
    name "dastlm_l1db_monitor"
-   dependency "dpq2" version="*" path="../../dpq2"
+   dependency "dpq2" version="*" path="../deps/dpq2"
    dependency "dastelem" version="*" path="../"
 +/
 

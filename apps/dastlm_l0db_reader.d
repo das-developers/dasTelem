@@ -1,8 +1,8 @@
 #!/usr/bin/env dub
 /+ dub.sdl:
 	name "dastlm_l0db_reader"
-	dependency "das3d" version="*" path="../../das3d"
-   dependency "dpq2" version="*" path="../../dpq2"
+	dependency "das3d" version="*" path="../deps/das3d"
+   dependency "dpq2" version="*" path="../deps/dpq2"
    dependency "dastelem" version="*" path="../"
    subConfiguration "das3d" "dft"
    subConfiguration "dpq2" "static"

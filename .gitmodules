@@ -28,6 +28,3 @@
 [submodule "deps/stdx-allocator"]
 	path = deps/stdx-allocator
 	url = https://github.com/dlang-community/stdx-allocator.git
-[submodule "deps/mir-core"]
-	path = deps/mir-core
-	url = https://github.com/libmir/mir-core.git
