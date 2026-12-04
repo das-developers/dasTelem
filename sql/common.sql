@@ -1,18 +1,27 @@
--- Copyright (C) 2024 Chris Piker <chris-piker@uiowa.edu>
+-- Copyright (C) 2024-2026 Chris Piker <chris-piker@uiowa.edu>
 --
 -- This file is part of dasTelem, a space mission telemetry handling system
--- 
--- Licensed under the Apache License, Version 2.0 (the "License");
--- you may not use this file except in compliance with the License.
--- You may obtain a copy of the License at
--- 
---    http://www.apache.org/licenses/LICENSE-2.0
--- 
--- Unless required by applicable law or agreed to in writing, software
--- distributed under the License is distributed on an "AS IS" BASIS,
--- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
--- See the License for the specific language governing permissions and
--- limitations under the License.
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a
+-- copy of this software and associated documentation files (the
+-- "Software"), to deal in the Software without restriction, including
+-- without limitation the rights to use, copy, modify, merge, publish,
+-- distribute, sublicense, and/or sell copies of the Software, and to
+-- permit persons to whom the Software is furnished to do so, subject to
+-- the following conditions:
+--
+-- The above copyright notice and this permission notice shall be included
+-- in all copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+-- OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+-- MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+-- IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+-- CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+-- TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+--
+-- SPDX-License-Identifier: MIT
 
 -- ------------------------------------------------------------------------ --
 --                                                                          --
@@ -450,8 +459,8 @@ create table version_t (
 comment on table version_t is 
 'Holds version numbers of components within the
 database.  There is usually one entry for the 
-base schema, and then others for instrument 
-configurations';
+base schema, and then others for instrument
+configurations.';
 
 -- Update the schema version each time it changes so folks have an idea what is loaded
 insert into version_t (item,applies,version,revdate)
@@ -512,16 +521,9 @@ create table merge_t (
 );
 
 comment on table merge_t is
-'One row per dastlm_db_curate merge invocation.  src_db identifies the
-source database the merged rows came from -- typically a tag of the form
-''tracers_tlm@sandwich.priv:5433'' supplied via --source on stage and
-read from the staged DB''s stage_manifest_t at merge time, or the fallback
-''pgrestore:/absolute/path/to/dir/'' when no tag was supplied.  The row
-lives in the target database, so the target identity is implicit: which
-DB you queried to see this row IS the target.  mode is ''merge'' for now;
-the check is in place so future verbs (e.g. cleanup) can extend it via
-ALTER TABLE.  cmdline holds the full argv (with any password redacted to
-''***'') for postmortem.';
+'History of dastlm_db_curate merge runs, one row per run.  src_db names
+the upstream database or backup the rows came from; status and error_msg
+record how the run ended.  See dastlm_db_curate for details.';
 
 grant select on merge_t            to tlm_read;
 grant select on merge_t_run_id_seq to tlm_read;  -- bigserial under run_id
@@ -546,17 +548,9 @@ create table merge_tbl_t (
 );
 
 comment on table merge_tbl_t is
-'One row per table touched per merge run.  Conflict policy varies by
-table class: for L0 bulk tables (matching ''l0%_t''), the merge uses
-INSERT ... ON CONFLICT(tt2k) DO NOTHING -- TT2000 is the bulk PK and
-source rows that already exist in the target are counted in rows_skipped.
-For dasTelem metadata tables (everything else in the in-scope universe
-named by common/hardware/level0/level1/quicklook.sql), the merge uses
-INSERT ... ON CONFLICT(pk) DO UPDATE -- source wins on overlap, counted
-in rows_updated.  Target-only rows are never deleted, so downstream
-databases keep their own additions across merges.  status=''skipped''
-indicates the table was in-scope but not merged this run, typically due
-to schema mismatch between source and target (use --force to merge anyway).';
+'Per-table results of each dastlm_db_curate merge run: row counts and
+status.  A status of ''skipped'' means the table was not merged, usually
+because its schema differs between source and target.';
 
 grant select on merge_tbl_t to tlm_read;
 

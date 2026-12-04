@@ -1,3 +1,22 @@
+// Copyright (C) 2025-2026 Chris Piker <chris-piker@uiowa.edu>
+//
+// This file is part of dasTelem, a space mission telemetry handling system
+//
+// dasTelem is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 3 as
+// published by the Free Software Foundation.
+//
+// dasTelem is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License
+// version 3 along with dasTelem; see the file COPYING.  If not, see
+// <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
 /++ Monitoring data for range violations +/
 
 module dastelem.monitor;

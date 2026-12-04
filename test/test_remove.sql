@@ -1,3 +1,6 @@
+-- Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+-- SPDX-License-Identifier: MIT-0
+
 -- test_remove.sql -- privileged teardown of the dasTelem L2 reader unit-test
 -- fixtures.  Run by someone with the DB admin (superuser) password when testing
 -- is finished (may be days after test_setup):

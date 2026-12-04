@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+message: "If you use dasTelem in your work, please cite it as below."
+title: "dasTelem"
+type: software
+abstract: >-
+  dasTelem is a multi-mission spacecraft telemetry storage and conversion
+  system built on PostgreSQL.  The decisions that usually end up hard-coded
+  in procedural telemetry software (packet layouts, field types,
+  calibrations, instrument-to-packet mapping) are instead stored as
+  populated database tables, giving a queryable, self-documenting
+  telemetry base that can be configured and extended without new code.
+  It provides Level 0 packet storage through Level 1 and QuickLook
+  products, and serves as a back-end data source for dasFlex servers via
+  das2/das3 streams.
+authors:
+  - family-names: Piker
+    given-names: Chris
+    affiliation: "University of Iowa"
+    orcid: "https://orcid.org/0000-0002-0075-4705"
+repository-code: "https://github.com/das-developers/dasTelem"
+license:
+  - GPL-3.0-only
+  - MIT
+  - MIT-0
+keywords:
+  - telemetry
+  - CCSDS
+  - PostgreSQL
+  - spacecraft
+  - heliophysics
+  - TRACERS
+  - das2
+  - das3
+  - D language
+# Added at first release.  Zenodo's GitHub hookup takes the version from the
+# release tag; the DOI below should be the concept DOI ("cite all versions").
+# version: 0.7.1
+# date-released: YYYY-MM-DD
+# doi: 10.5281/zenodo.NNNNNNN

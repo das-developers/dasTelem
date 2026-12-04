@@ -12,17 +12,20 @@
 //
 // This file is part of dasTelem, a space mission telemetry handling system
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// dasTelem is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 3 as
+// published by the Free Software Foundation.
 //
-//    http://www.apache.org/licenses/LICENSE-2.0
+// dasTelem is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// You should have received a copy of the GNU General Public License
+// version 3 along with dasTelem; see the file COPYING.  If not, see
+// <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-only
 
 /* ************************************************************************* *
  * dastlm_db_curate: dasTelem database curation tool.
@@ -814,9 +817,9 @@ private string[] tailLogLines(string sLogPath, size_t nLines){
 //
 // pg_restore is noisy even on the happy path -- every restored object
 // gets a line, plus the known-harmless errors (missing roles, btree_gist
-// extension not installed, ACL grants on btree_gist functions; see
-// docs/tracers_sci_db_update.md).  We redirect both stdout and stderr to
-// sLogPath so the operator's terminal stays readable; on a non-zero exit
+// extension not installed, ACL grants on btree_gist functions).  We
+// redirect both stdout and stderr to sLogPath so the operator's
+// terminal stays readable; on a non-zero exit
 // we tail the last 30 lines to stderr for immediate context and point
 // the operator at the full file.  Even on success the log path is logged
 // so the operator can review warnings if curious.
@@ -2568,7 +2571,7 @@ private int cmdSave(string[] pArgs){
 		\v
 		\fRemote cluster, read-only role, explicit backup volume:\v
 		\v
-		\f    "~PROG_NAME~" save -U tlm_reader -H harlak.priv -p 5433 \\\v
+		\f    "~PROG_NAME~" save -U tlm_reader -H dbhost -p 5433 \\\v
 		\f                       -o /backups tracers_tlm\v
 		\v
 		ENVIRONMENT\v
@@ -3306,13 +3309,13 @@ private int cmdStage(string[] pArgs){
 		\fStage a backup into a temp DB named tlm_scratch, tagging the\v
 		\fupstream identity and intended merge target:\v
 		\v
-		\f    "~PROG_NAME~" stage --source 'tracers_tlm@sandwich.priv:5433' \\\v
+		\f    "~PROG_NAME~" stage --source 'tracers_tlm@upstream-host:5433' \\\v
 		\f                       --target-hint tracers_sci \\\v
 		\f                       ./bak_dir tlm_scratch\v
 		\v
 		\fStage to a remote cluster with credential overrides:\v
 		\v
-		\f    "~PROG_NAME~" stage -U postgres -H harlak.priv -p 5433 \\\v
+		\f    "~PROG_NAME~" stage -U postgres -H dbhost -p 5433 \\\v
 		\f                       ./bak_dir tlm_scratch\v
 		\v
 		ENVIRONMENT\v
@@ -3342,7 +3345,7 @@ private int cmdStage(string[] pArgs){
 
 		"source|s",
 		"Free-form tag identifying the upstream database the backup came
-		from (e.g. 'tracers_tlm@sandwich.priv:5433'). Recorded in
+		from (e.g. 'tracers_tlm@upstream-host:5433'). Recorded in
 		stage_manifest_t.source_tag and copied to merge_t.src_db when a
 		later merge consumes this stage. Optional but recommended for
 		durable audit history.",

@@ -9,6 +9,25 @@
    subConfiguration "das3d" "dft"
 +/
 
+// Copyright (C) 2023-2026 Chris Piker <chris-piker@uiowa.edu>
+//
+// This file is part of dasTelem, a space mission telemetry handling system
+//
+// dasTelem is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 3 as
+// published by the Free Software Foundation.
+//
+// dasTelem is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License
+// version 3 along with dasTelem; see the file COPYING.  If not, see
+// <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
 import std.stdio:  File, writeln;
 import std.traits: EnumMembers;
 
@@ -42,7 +61,7 @@ struct InstId {
 
 int main(string[] aArgs){
 	string prog = "tis_l0_dirwatch";
-	string sDest = "128.255.96.144:52240";
+	string sDest = "localhost:52240";
 	bool bListIds = false;
 
 	if(! getCmdOpts(

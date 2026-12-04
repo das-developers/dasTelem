@@ -1,3 +1,22 @@
+// Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+//
+// This file is part of dasTelem, a space mission telemetry handling system
+//
+// dasTelem is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 3 as
+// published by the Free Software Foundation.
+//
+// dasTelem is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License
+// version 3 along with dasTelem; see the file COPYING.  If not, see
+// <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
 /++ Time-coordinate handling for the L2 DB reader.
  +
  +  Three jobs, all keyed on a time column's (das Units, PG storage type):
@@ -25,8 +44,7 @@
  +  non-i8epoch columns) are written but NOT yet tested against a real non-tt2k
  +  time column -- no such L2 table is loaded.  The unittests below cover the
  +  DB-free logic (key ordering incl. DasTime, variant selection, tt2k bound
- +  formatting, storage mapping).  See docs/l2db_reader/50_time_handling.md for
- +  the close-out test plan.
+ +  formatting, storage mapping).
  +
  +  AUTHOR: Chris Piker <chris-piker@uiowa.edu> via Claude Opus 4.8 (1M context)
  +/
@@ -191,8 +209,7 @@ KeyVariant chooseVariant(const(TimeCoord)[] coords){
 
 /* ************************************************************************* */
 /* Unittests -- the DB-free logic.  The Row-driven arms (dtOf/keyOf/boundOfRow
- + for non-i8epoch columns) need a fixture table and are covered at close-out;
- + see docs/l2db_reader/50_time_handling.md. */
+ + for non-i8epoch columns) need a fixture table and are covered at close-out. */
 
 unittest {  // keyLess, same-variant ordering (pure, no das2 init needed)
 	assert( keyLess(TimeKey(1L), TimeKey(2L)));

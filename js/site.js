@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+// SPDX-License-Identifier: MIT-0
+
 /* site.js - the one page-wide script for dastlm_admin.
  *
  * Job: when a link points at a folded group on a landing page, such as

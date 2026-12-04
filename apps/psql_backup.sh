@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Copyright (C) 2023-2026 Chris Piker <chris-piker@uiowa.edu>
+# SPDX-License-Identifier: MIT-0
+
 # Run script as user postgres
 
 umask 0027

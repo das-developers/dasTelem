@@ -1,0 +1,19 @@
+Third-party code included in dasTelem
+=====================================
+
+The following files were not written for dasTelem.  They are included
+unmodified under their own licenses, which differ from the rest of the
+repository (see README.md, "License").
+
+
+src/arsd/cgi.d
+src/arsd/core.d
+
+    Source:    Adam D. Ruppe's arsd library, https://github.com/adamdruppe/arsd
+    Copyright: Copyright (C) 2008-2023 Adam D. Ruppe
+    License:   Boost Software License 1.0 (SPDX: BSL-1.0)
+               Full text: src/arsd/LICENSE_1_0.txt
+
+    cgi.d states its copyright and license in its own documentation
+    comments.  core.d, as copied, carries no notice of its own; it is part
+    of the same library and is covered by the same license.

@@ -1,3 +1,22 @@
+// Copyright (C) 2025-2026 Chris Piker <chris-piker@uiowa.edu>
+//
+// This file is part of dasTelem, a space mission telemetry handling system
+//
+// dasTelem is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 3 as
+// published by the Free Software Foundation.
+//
+// dasTelem is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License
+// version 3 along with dasTelem; see the file COPYING.  If not, see
+// <https://www.gnu.org/licenses/>.
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
 /++ Stream pre-parsed (Level 2) time-series table data from the database as a
  +  das2/das3 stream.
  +
@@ -11,7 +30,7 @@
  +  (e.g. a GSM 3-vector), multiple `use` roles per dimension, heterogeneous
  +  multi-dataset streams via a client-side k-way time merge, batch (time-sorted)
  +  output.  Real-time (-w) and das2 output are architected for but not built
- +  here; see docs/l2db_reader/.
+ +  here.
  +
  +  Composition (reference+offset -> value, norm = magnitude, min/max/std_dev =
  +  aspects) is the CONSUMER's job, performed per-dimension by role.  This encoder

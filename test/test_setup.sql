@@ -1,3 +1,6 @@
+-- Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+-- SPDX-License-Identifier: MIT-0
+
 -- test_setup.sql -- privileged, one-time setup of the dasTelem Level-2 reader
 -- unit-test fixtures.  Run by someone who knows the DB admin (superuser)
 -- password:
@@ -258,7 +261,7 @@ call notifyInsert('unittest', 'tt_text_t');
 -- An EPD-shaped rank-3 dataset, scaled down for hand-checkable data.  One    --
 -- record (one |Pd|) is a 4 (energy) x 3 (anode) = 12-value flux array.       --
 -- Decomposed by what actually varies per record vs. what is a dataset        --
--- constant (the high-rank economy -- see docs/l2db_reader/70_high_rank.md):  --
+-- constant (the high-rank economy):                                         --
 --                                                                           --
 --   quantity          das index    datasrc  per-row storage                  --
 --   time reference     *;-;-       col      1 col (t_ref, TT2000 ns)         --

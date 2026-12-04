@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+// SPDX-License-Identifier: MIT-0
+
 /* bytemap.js - interaction for the packet byte map on dastlm_admin pages.
  *
  * The server does all the drawing: the SVG with one <rect> per region of

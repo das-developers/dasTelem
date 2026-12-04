@@ -11,4 +11,4 @@ test/*.so
 dastelem-test-library
 scripts/tt2k_utc
 tmp/*
-co_notes
+/c*notes

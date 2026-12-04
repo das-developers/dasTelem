@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+# Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+# SPDX-License-Identifier: MIT-0
+
 # l2db_reader_high-rank.sh -- exercise the L2 reader's rank>=2 path against the
 # UT_L2_RANK fixture (an EPD-shaped rank-3 dataset) registered by test_setup.sql.
 #
@@ -7,7 +11,7 @@
 # Prereq: the unittest schema + UT_L2_RANK metadata exist (run `make test_setup`
 # once as the DB admin).  This script loads/streams/clears data as tlm_reader.
 #
-# What it checks (see docs/l2db_reader/70_high_rank.md):
+# What it checks:
 #   1. das3: the rank-3 stream validates (das_verify) and the |Hx| header carries
 #      the right shapes -- dataset index="*;4;3", flux numItems="12", the energy
 #      <values> list, and the anode/time-offset <sequence> elements.  The latter

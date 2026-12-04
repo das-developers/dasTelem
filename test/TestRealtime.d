@@ -10,6 +10,9 @@
    subConfiguration "das3d" "dft"
 +/
 
+// Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+// SPDX-License-Identifier: MIT-0
+
 /++ TestRealtime -- feed the L2 reader unit-test tables with live rows.
  +
  +  A deliberately dumb table-filler: it knows the two unittest tables it writes

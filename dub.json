@@ -4,7 +4,7 @@
 	],
 	"copyright": "Copyright © 2023 - 2025, Chris Piker",
 	"description": "Multi-mission telemetery database support",
-	"license": "Apache-2.0",
+	"license": "GPL-3.0-only",
 	"name": "dastelem",
 	"targetType":"sourceLibrary",
 	"sourcePaths":["src"],

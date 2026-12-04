@@ -1,3 +1,6 @@
+/* Copyright (C) 2024 Chris Piker <chris-piker@uiowa.edu>
+ * SPDX-License-Identifier: MIT-0 */
+
 /* A null decompressor for testing interfaces the plugin decompression interface.
  * 
  * Assumes CCSDS packets so that the length field can be calculated.

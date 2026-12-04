@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+# Copyright (C) 2026 Chris Piker <chris-piker@uiowa.edu>
+# SPDX-License-Identifier: MIT-0
+
 # l2db_reader_realtime.sh -- exercise the L2 reader against the live-fed
 # 'unittest' schema, in two phases:
 #
