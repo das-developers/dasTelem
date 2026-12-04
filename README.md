@@ -1,7 +1,7 @@
 ![dasTelem](static/logo.png)
 
-> One das reader per data level for a whole mission? Yea, it's possible,
-> welcome to dasTelem.
+> One das reader per data level for a whole mission? Yea, it's possible.
+> Welcome to dasTelem.
 
 Spacecraft telemetry handling where the decisions live in the database.
 
