@@ -1,0 +1,33 @@
+[submodule "deps/das2C"]
+	path = deps/das2C
+	url = https://github.com/das-developers/das2C.git
+[submodule "deps/das3d"]
+	path = deps/das3d
+	url = https://github.com/das-developers/das3d.git
+[submodule "deps/dxml"]
+	path = deps/dxml
+	url = https://github.com/jmdavis/dxml.git
+[submodule "deps/dpq2"]
+	path = deps/dpq2
+	url = https://github.com/cpiker/dpq2.git
+[submodule "deps/derelict-pq"]
+	path = deps/derelict-pq
+	url = https://github.com/DerelictOrg/DerelictPQ.git
+[submodule "deps/derelict-util"]
+	path = deps/derelict-util
+	url = https://github.com/DerelictOrg/DerelictUtil.git
+[submodule "deps/d-money"]
+	path = deps/d-money
+	url = https://github.com/dlang-community/d-money.git
+[submodule "deps/vibe-serialization"]
+	path = deps/vibe-serialization
+	url = https://github.com/vibe-d/vibe-serialization
+[submodule "deps/vibe-container"]
+	path = deps/vibe-container
+	url = https://github.com/vibe-d/vibe-container.git
+[submodule "deps/stdx-allocator"]
+	path = deps/stdx-allocator
+	url = https://github.com/dlang-community/stdx-allocator.git
+[submodule "deps/mir-core"]
+	path = deps/mir-core
+	url = https://github.com/libmir/mir-core.git
